@@ -651,8 +651,9 @@ impl IpRiskProvider for IpApiIsProvider {
 // ---------------------------------------------------------------------------
 // Provider: vpndetection.io
 //
-// No API key. VPN, Tor and relay flags plus the network type (`isp`,
-// `hosting`, `business`, `education`, `government`); no numeric risk score.
+// No API key. VPN, Tor and relay flags, and the network type (`isp`,
+// `hosting`, `business`, `education`, `government`) when the answer has it;
+// no numeric risk score.
 // ---------------------------------------------------------------------------
 
 pub const VPNDETECTION_ENDPOINT: &str = "https://api.vpndetection.io";
