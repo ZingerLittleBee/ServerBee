@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-beta.8] - 2026-11-30
+
 ### Security
 
 - **Member read endpoints redact admin service-monitor and IP Quality secrets** -- `GET /api/service-monitors`, `GET /api/service-monitors/{id}`, `GET /api/service-monitors/{id}/records`, `GET /api/ip-quality/services`, `GET /api/ip-quality/overview`, and `GET /api/ip-quality/servers/{id}` now redact admin-configured credentials and internal rules for non-admin callers while keeping full responses for administrators and preserving Web and iOS client compatibility (#232, reported by @kta1kri). HTTP keyword check errors omit URLs on write, and custom IP Quality service URL validation rejects embedded credentials

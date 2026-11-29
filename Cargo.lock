@@ -3828,7 +3828,7 @@ dependencies = [
 
 [[package]]
 name = "serverbee-agent"
-version = "1.0.0-beta.7"
+version = "1.0.0-beta.8"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3870,7 +3870,7 @@ dependencies = [
 
 [[package]]
 name = "serverbee-common"
-version = "1.0.0-beta.7"
+version = "1.0.0-beta.8"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3884,7 +3884,7 @@ dependencies = [
 
 [[package]]
 name = "serverbee-server"
-version = "1.0.0-beta.7"
+version = "1.0.0-beta.8"
 dependencies = [
  "anyhow",
  "arc-swap",
