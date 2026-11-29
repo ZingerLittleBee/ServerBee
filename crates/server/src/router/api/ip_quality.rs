@@ -1,15 +1,16 @@
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 
 use crate::error::{ApiResponse, AppError, ok};
+use crate::middleware::auth::CurrentUser;
 use crate::service::agent_reconcile::AgentDesiredStateDomain;
 use crate::service::ip_quality::{
     CreateCustomServiceInput, IpQualityService, IpQualitySettingDto, ServerIpQualityData,
-    UnlockEventDto, UpdateServiceInput,
+    UnlockEventDto, UpdateServiceInput, redact_server_data_for_member, redact_service_for_member,
 };
 use crate::state::AppState;
 use serverbee_common::constants::{CAP_IP_QUALITY, has_capability};
@@ -72,8 +73,17 @@ fn default_limit() -> u64 {
 )]
 async fn list_services(
     State(state): State<Arc<AppState>>,
+    Extension(current_user): Extension<CurrentUser>,
 ) -> Result<Json<ApiResponse<Vec<crate::entity::unlock_service::Model>>>, AppError> {
     let services = IpQualityService::list_services(&state.db).await?;
+    let services = if current_user.role == "admin" {
+        services
+    } else {
+        services
+            .into_iter()
+            .map(redact_service_for_member)
+            .collect()
+    };
     ok(services)
 }
 
@@ -105,8 +115,17 @@ async fn get_settings(
 )]
 async fn get_overview(
     State(state): State<Arc<AppState>>,
+    Extension(current_user): Extension<CurrentUser>,
 ) -> Result<Json<ApiResponse<Vec<ServerIpQualityData>>>, AppError> {
     let overview = IpQualityService::get_overview(&state.db).await?;
+    let overview = if current_user.role == "admin" {
+        overview
+    } else {
+        overview
+            .into_iter()
+            .map(redact_server_data_for_member)
+            .collect()
+    };
     ok(overview)
 }
 
@@ -123,9 +142,15 @@ async fn get_overview(
 )]
 async fn get_server_summary(
     State(state): State<Arc<AppState>>,
+    Extension(current_user): Extension<CurrentUser>,
     Path(id): Path<String>,
 ) -> Result<Json<ApiResponse<ServerIpQualityData>>, AppError> {
     let summary = IpQualityService::get_server_summary(&state.db, &id).await?;
+    let summary = if current_user.role == "admin" {
+        summary
+    } else {
+        redact_server_data_for_member(summary)
+    };
     ok(summary)
 }
 

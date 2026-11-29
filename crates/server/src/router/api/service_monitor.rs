@@ -1,16 +1,19 @@
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
+use sea_orm::EntityTrait;
 use serde::{Deserialize, Serialize};
 
 use crate::entity::{service_monitor, service_monitor_record};
 use crate::error::{ApiResponse, AppError, ok};
+use crate::middleware::auth::CurrentUser;
 use crate::service::monitor_check::CheckOutcome;
 use crate::service::service_monitor::{
-    CreateServiceMonitor, ServiceMonitorService, UpdateServiceMonitor,
+    CreateServiceMonitor, ServiceMonitorService, UpdateServiceMonitor, redact_monitor_for_member,
+    redact_record_for_member,
 };
 use crate::state::AppState;
 
@@ -79,9 +82,18 @@ pub struct MonitorWithRecord {
 )]
 async fn list_monitors(
     State(state): State<Arc<AppState>>,
+    Extension(current_user): Extension<CurrentUser>,
     Query(q): Query<ListQuery>,
 ) -> Result<Json<ApiResponse<Vec<service_monitor::Model>>>, AppError> {
     let monitors = ServiceMonitorService::list(&state.db, q.monitor_type.as_deref()).await?;
+    let monitors = if current_user.role == "admin" {
+        monitors
+    } else {
+        monitors
+            .into_iter()
+            .map(redact_monitor_for_member)
+            .collect()
+    };
     ok(monitors)
 }
 
@@ -99,10 +111,20 @@ async fn list_monitors(
 )]
 async fn get_monitor(
     State(state): State<Arc<AppState>>,
+    Extension(current_user): Extension<CurrentUser>,
     Path(id): Path<String>,
 ) -> Result<Json<ApiResponse<MonitorWithRecord>>, AppError> {
     let monitor = ServiceMonitorService::get(&state.db, &id).await?;
     let latest_record = ServiceMonitorService::get_latest_record(&state.db, &id).await?;
+    let (monitor, latest_record) = if current_user.role == "admin" {
+        (monitor, latest_record)
+    } else {
+        let monitor_type = monitor.monitor_type.clone();
+        (
+            redact_monitor_for_member(monitor),
+            latest_record.map(|r| redact_record_for_member(r, &monitor_type)),
+        )
+    };
     ok(MonitorWithRecord {
         monitor,
         latest_record,
@@ -187,11 +209,25 @@ async fn delete_monitor(
 )]
 async fn get_records(
     State(state): State<Arc<AppState>>,
+    Extension(current_user): Extension<CurrentUser>,
     Path(monitor_id): Path<String>,
     Query(q): Query<RecordsQuery>,
 ) -> Result<Json<ApiResponse<Vec<service_monitor_record::Model>>>, AppError> {
     let records =
         ServiceMonitorService::get_records(&state.db, &monitor_id, q.from, q.to, q.limit).await?;
+    let records = if current_user.role == "admin" {
+        records
+    } else {
+        let monitor_type = service_monitor::Entity::find_by_id(&monitor_id)
+            .one(&state.db)
+            .await?
+            .map(|m| m.monitor_type)
+            .unwrap_or_default();
+        records
+            .into_iter()
+            .map(|r| redact_record_for_member(r, &monitor_type))
+            .collect()
+    };
     ok(records)
 }
 

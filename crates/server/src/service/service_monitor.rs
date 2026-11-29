@@ -109,6 +109,61 @@ pub struct UpdateServiceMonitor {
     pub enabled: Option<bool>,
 }
 
+fn strip_url_secrets(raw: &str) -> String {
+    match url::Url::parse(raw) {
+        Ok(mut parsed) => {
+            let _ = parsed.set_username("");
+            let _ = parsed.set_password(None);
+            parsed.set_query(None);
+            parsed.set_fragment(None);
+            parsed.to_string()
+        }
+        Err(_) => raw.split(['?', '#']).next().unwrap_or(raw).to_string(),
+    }
+}
+
+fn redact_urls_in_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest
+        .find("https://")
+        .into_iter()
+        .chain(rest.find("http://"))
+        .min()
+    {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos..];
+        let end = after
+            .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '"' | '\'' | ',' | '>'))
+            .unwrap_or(after.len());
+        out.push_str(&strip_url_secrets(&after[..end]));
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+pub fn redact_monitor_for_member(mut monitor: service_monitor::Model) -> service_monitor::Model {
+    monitor.config_json = "{}".to_string();
+    monitor.notification_group_id = None;
+    if monitor.monitor_type == "http_keyword" {
+        monitor.target = strip_url_secrets(&monitor.target);
+    }
+    monitor
+}
+
+pub fn redact_record_for_member(
+    mut record: service_monitor_record::Model,
+    monitor_type: &str,
+) -> service_monitor_record::Model {
+    if monitor_type == "http_keyword"
+        && let Some(err) = record.error
+    {
+        record.error = Some(redact_urls_in_text(&err));
+    }
+    record
+}
+
 impl ServiceMonitorService {
     /// List all monitors, optionally filtered by monitor_type.
     pub async fn list(

@@ -278,7 +278,7 @@ pub async fn check(target: &str, config: &Value) -> CheckResult {
                         "keyword_found": null,
                         "response_time_ms": latency,
                     }),
-                    error: Some(format!("HTTP request failed: {e}")),
+                    error: Some(format!("HTTP request failed: {}", e.without_url())),
                 };
             }
         };
@@ -334,7 +334,7 @@ pub async fn check(target: &str, config: &Value) -> CheckResult {
                         "keyword_found": null,
                         "response_time_ms": latency,
                     }),
-                    error: Some(format!("Failed to read response body: {e}")),
+                    error: Some(format!("Failed to read response body: {}", e.without_url())),
                 };
             }
         };
