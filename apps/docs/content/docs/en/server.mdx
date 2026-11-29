@@ -41,7 +41,7 @@ docker run -d \
   -p 9527:9527 \
   -v serverbee-data:/data \
   -e SERVERBEE_AUTH__SECURE_COOKIE=false \
-  ghcr.io/zingerlittlebee/serverbee-server:1.0.0-beta.7
+  ghcr.io/zingerlittlebee/serverbee-server:1.0.0-beta.8
 ```
 
 `SERVERBEE_AUTH__SECURE_COOKIE=false` allows browser sign-in over plain HTTP (for example `http://<server-ip>:9527`). Omit it (or set it to `true`) once you place the server behind HTTPS.

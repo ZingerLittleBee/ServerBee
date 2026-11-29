@@ -41,7 +41,7 @@ docker run -d \
   -p 9527:9527 \
   -v serverbee-data:/data \
   -e SERVERBEE_AUTH__SECURE_COOKIE=false \
-  ghcr.io/zingerlittlebee/serverbee-server:1.0.0-beta.7
+  ghcr.io/zingerlittlebee/serverbee-server:1.0.0-beta.8
 ```
 
 `SERVERBEE_AUTH__SECURE_COOKIE=false` 允许在普通 HTTP（如 `http://<服务器IP>:9527`）下登录。部署在 HTTPS 反向代理后请移除该变量或设为 `true`。
