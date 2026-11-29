@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Member read endpoints redact admin service-monitor and IP Quality secrets** -- `GET /api/service-monitors`, `GET /api/service-monitors/{id}`, `GET /api/service-monitors/{id}/records`, `GET /api/ip-quality/services`, `GET /api/ip-quality/overview`, and `GET /api/ip-quality/servers/{id}` now redact admin-configured credentials and internal rules for non-admin callers while keeping full responses for administrators and preserving Web and iOS client compatibility (#232, reported by @kta1kri). HTTP keyword check errors omit URLs on write, and custom IP Quality service URL validation rejects embedded credentials
+
+### Added
+
+- **Standalone Astro landing site** -- Moved the public marketing landing page out of the docs app into a standalone Astro site with mobile layouts, interactive scenes, and dedicated CI checks (#224, #225)
+
+### Changed
+
+- **Server and Agent runtime performance optimizations** -- Replaced idle SQLite polling loops with event-driven wakeups, added SQLite indexes and batched overview/status/traffic/metric writes, enabled HTTP compression and streaming backups, offloaded Argon2 and Agent collectors, bounded security detector maps, cached capability grants and regexes, batched nftables operations, and trimmed Agent `sysinfo` features (#230)
+
+- **Quieter built-in dashboard widgets** -- Restyled built-in stat, metric, gauge, top-N, service status, alert, network quality, uptime timeline, chart, and Tailscale overview widgets with borderless surfaces and cleaner typography (#228)
+
+- **Documentation alignment and Agent resource benchmark** -- Rewrote README positioning, added v1.0.0-beta.7 Agent resource benchmarks and sizing requirements, and synchronized bilingual documentation pages with current Server, Agent, widget SDK, and security contracts (#226, #227, #231)
+
+### Fixed
+
+- **Packet-loss alerts, widget SDK hooks, Agent PTY cleanup, and SQLite lock handling** -- Fixed packet-loss alert evaluation, CSV configuration handling, widget SDK history and Tailscale hooks, nftables batch error handling, Agent PTY reaping, WebSocket auth invalidation, and SQLite read-before-write upgrades during mobile logout (#230, #231)
+
 ## [1.0.0-beta.7] - 2026-11-21
 
 ### Added
