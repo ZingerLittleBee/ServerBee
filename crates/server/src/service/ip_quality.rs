@@ -112,6 +112,20 @@ pub struct IpQualitySettingDto {
     pub check_interval_hours: i32,
 }
 
+pub fn redact_service_for_member(mut service: unlock_service::Model) -> unlock_service::Model {
+    service.detector = None;
+    service.request = None;
+    service.rules = None;
+    service
+}
+
+pub fn redact_server_data_for_member(mut data: ServerIpQualityData) -> ServerIpQualityData {
+    for result in &mut data.unlock_results {
+        result.detail = None;
+    }
+    data
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -152,24 +166,9 @@ fn snapshot_model_to_dto(m: ip_quality_snapshot::Model) -> IpQualitySnapshotData
 /// Validate a URL for use as a custom service endpoint.
 /// Rejects non-http/https schemes and ports other than 80/443.
 fn validate_service_url(url: &str) -> Result<(), AppError> {
-    let parsed = url::Url::parse(url).map_err(|e| {
-        AppError::Validation(format!("Invalid URL: {e}"))
-    })?;
-
-    let scheme = parsed.scheme();
-    if scheme != "http" && scheme != "https" {
-        return Err(AppError::Validation(
-            "URL scheme must be http or https".to_string(),
-        ));
-    }
-
-    if parsed.port().is_some_and(|port| port != 80 && port != 443) {
-        return Err(AppError::Validation(
-            "URL port must be 80 or 443 (or absent)".to_string(),
-        ));
-    }
-
-    Ok(())
+    serverbee_common::ssrf::validate_url(url)
+        .map(|_| ())
+        .map_err(|e| AppError::Validation(e.to_string()))
 }
 
 // ---------------------------------------------------------------------------
