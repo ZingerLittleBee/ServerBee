@@ -1,7 +1,6 @@
 import { Component, memo, type ReactNode, useMemo } from 'react'
 import { DashboardCard } from '@/components/dashboard/dashboard-card'
 import type { ServerMetrics } from '@/lib/server-catalog'
-import { parseConfig } from '@/lib/widget-helpers'
 import type {
   AlertListConfig,
   DashboardWidget,
@@ -23,7 +22,7 @@ import type {
   UptimeTimelineConfig
 } from '@/lib/widget-types'
 import { ModuleWidgetHost } from './module-widget-host'
-import { areWidgetServerDependenciesEqual } from './widget-render-dependencies'
+import { areWidgetServerDependenciesEqual, parseCachedWidgetConfig } from './widget-render-dependencies'
 import { AlertListWidget } from './widgets/alert-list'
 import { DiskIoWidget } from './widgets/disk-io'
 import { GaugeWidget } from './widgets/gauge'
@@ -85,7 +84,7 @@ function ErrorFallback() {
 }
 
 function WidgetContent({ isEditing = false, widget, servers }: WidgetRendererProps) {
-  const config = useMemo(() => parseConfig<Record<string, unknown>>(widget.config_json), [widget.config_json])
+  const config = useMemo(() => parseCachedWidgetConfig(widget.config_json), [widget.config_json])
 
   if (widget.widget_type === 'module') {
     return <ModuleWidgetHost isEditing={isEditing} servers={servers} widget={widget} />
@@ -135,22 +134,32 @@ function WidgetContent({ isEditing = false, widget, servers }: WidgetRendererPro
   }
 }
 
-/**
- * `is_static` only toggles grid drag/resize. Including it in remount keys or
- * memo deps remounts charts every lock/unlock click. Strip it for content
- * identity while keeping real config edits as remount/reset triggers.
- */
+const MAX_FINGERPRINT_CACHE_SIZE = 200
+const configFingerprintCache = new Map<string, string>()
+
 function contentConfigFingerprint(configJson: string): string {
-  try {
-    const config = JSON.parse(configJson) as Record<string, unknown>
-    if (!Object.hasOwn(config, 'is_static')) {
-      return configJson
-    }
-    const { is_static: _isStatic, ...rest } = config
-    return JSON.stringify(rest)
-  } catch {
-    return configJson
+  const cached = configFingerprintCache.get(configJson)
+  if (cached !== undefined) {
+    return cached
   }
+  let fingerprint = configJson
+  try {
+    const config = JSON.parse(configJson) as Record<string, unknown> | null
+    if (config !== null && typeof config === 'object' && !Array.isArray(config) && Object.hasOwn(config, 'is_static')) {
+      const { is_static: _isStatic, ...rest } = config
+      fingerprint = JSON.stringify(rest)
+    }
+  } catch {
+    fingerprint = configJson
+  }
+  if (configFingerprintCache.size >= MAX_FINGERPRINT_CACHE_SIZE) {
+    const oldestKey = configFingerprintCache.keys().next().value
+    if (oldestKey !== undefined) {
+      configFingerprintCache.delete(oldestKey)
+    }
+  }
+  configFingerprintCache.set(configJson, fingerprint)
+  return fingerprint
 }
 
 function areWidgetContentPropsEqual(prev: WidgetRendererProps, next: WidgetRendererProps): boolean {
@@ -159,7 +168,8 @@ function areWidgetContentPropsEqual(prev: WidgetRendererProps, next: WidgetRende
     prev.widget.widget_type !== next.widget.widget_type ||
     prev.widget.title !== next.widget.title ||
     (next.widget.widget_type === 'module' && Boolean(prev.isEditing) !== Boolean(next.isEditing)) ||
-    contentConfigFingerprint(prev.widget.config_json) !== contentConfigFingerprint(next.widget.config_json)
+    (prev.widget.config_json !== next.widget.config_json &&
+      contentConfigFingerprint(prev.widget.config_json) !== contentConfigFingerprint(next.widget.config_json))
   ) {
     return false
   }

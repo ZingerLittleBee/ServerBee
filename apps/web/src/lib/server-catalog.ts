@@ -240,12 +240,48 @@ function mergeWsServerUpdate(current: ServerMetrics, incoming: LiveMetrics): Ser
   }
 }
 
+function hasLiveMetricsChanged(current: ServerMetrics, incoming: LiveMetrics): boolean {
+  return (
+    current.cpu !== incoming.cpu ||
+    current.disk_read_bytes_per_sec !== incoming.disk_read_bytes_per_sec ||
+    current.disk_used !== incoming.disk_used ||
+    current.disk_write_bytes_per_sec !== incoming.disk_write_bytes_per_sec ||
+    current.last_active !== incoming.last_active ||
+    current.load1 !== incoming.load1 ||
+    current.load5 !== incoming.load5 ||
+    current.load15 !== incoming.load15 ||
+    current.mem_used !== incoming.mem_used ||
+    current.net_in_speed !== incoming.net_in_speed ||
+    current.net_in_transfer !== incoming.net_in_transfer ||
+    current.net_out_speed !== incoming.net_out_speed ||
+    current.net_out_transfer !== incoming.net_out_transfer ||
+    current.online !== incoming.online ||
+    current.process_count !== incoming.process_count ||
+    current.swap_used !== incoming.swap_used ||
+    current.tcp_conn !== incoming.tcp_conn ||
+    current.udp_conn !== incoming.udp_conn ||
+    current.uptime !== incoming.uptime
+  )
+}
+
 function mergeWsUpdate(current: ServerMetrics[], incoming: LiveMetrics[]): ServerMetrics[] {
+  if (incoming.length === 0 || current.length === 0) {
+    return current
+  }
   const incomingById = new Map(incoming.map((server) => [server.id, server]))
-  return current.map((server) => {
+  let next: ServerMetrics[] | null = null
+  for (let i = 0; i < current.length; i += 1) {
+    const server = current[i]
     const update = incomingById.get(server.id)
-    return update ? mergeWsServerUpdate(server, update) : server
-  })
+    if (!update || !hasLiveMetricsChanged(server, update)) {
+      continue
+    }
+    if (!next) {
+      next = current.slice()
+    }
+    next[i] = mergeWsServerUpdate(server, update)
+  }
+  return next ?? current
 }
 
 function mergeWsFullSync(current: ServerMetrics[] | undefined, incoming: ServerMetrics[]): ServerMetrics[] {
