@@ -20,17 +20,19 @@ export function useNetworkTargets() {
   })
 }
 
-export function useNetworkSetting() {
+export function useNetworkSetting(options?: { enabled?: boolean }) {
   return useQuery<NetworkProbeSetting>({
     queryKey: ['network-probes', 'setting'],
-    queryFn: () => api.get('/api/network-probes/setting')
+    queryFn: () => api.get('/api/network-probes/setting'),
+    enabled: options?.enabled ?? true
   })
 }
 
-export function useNetworkOverview() {
+export function useNetworkOverview(options?: { enabled?: boolean }) {
   return useQuery<NetworkServerSummary[]>({
     queryKey: ['network-probes', 'overview'],
     queryFn: () => api.get('/api/network-probes/overview'),
+    enabled: options?.enabled ?? true,
     refetchInterval: 60_000
   })
 }
@@ -46,13 +48,13 @@ export function useNetworkServerSummary(serverId: string) {
 export function useNetworkRecords(serverId: string, hours: number, options?: { targetId?: string; enabled?: boolean }) {
   return useQuery<NetworkProbeRecord[]>({
     queryKey: ['servers', serverId, 'network-probes', 'records', hours, options?.targetId],
-    queryFn: () => {
+    queryFn: ({ signal }) => {
       const { from, to } = isoWindow(hours)
       let url = `/api/servers/${serverId}/network-probes/records?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
       if (options?.targetId) {
         url += `&target_id=${encodeURIComponent(options.targetId)}`
       }
-      return api.get(url)
+      return api.get(url, { signal })
     },
     enabled: serverId.length > 0 && (options?.enabled ?? true),
     refetchInterval: 60_000
@@ -141,12 +143,24 @@ export function useStartTraceroute(serverId: string) {
   })
 }
 
-export function useTracerouteRecord(serverId: string, requestId: string | null) {
+export function useTracerouteRecord(
+  serverId: string,
+  requestId: string | null,
+  options?: { refetchInterval?: number | false }
+) {
   return useQuery<TracerouteResult>({
     queryKey: ['servers', serverId, 'traceroute', requestId],
-    queryFn: () => api.get(`/api/servers/${serverId}/traceroute/${requestId}`),
+    queryFn: ({ signal }) => api.get(`/api/servers/${serverId}/traceroute/${requestId}`, { signal }),
     enabled: !!requestId,
-    refetchInterval: (query) => (query.state.data?.completed ? false : 2000)
+    refetchInterval: (query) => {
+      if (query.state.data?.completed) {
+        return false
+      }
+      if (options?.refetchInterval !== undefined) {
+        return options.refetchInterval
+      }
+      return 2000
+    }
   })
 }
 

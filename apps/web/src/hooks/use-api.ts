@@ -13,25 +13,25 @@ export function useServer(id: string) {
 export function useServerRecords(id: string, hours: number, interval: string, options?: { enabled?: boolean }) {
   return useQuery<ServerRecord[]>({
     queryKey: ['servers', id, 'records', hours, interval],
-    queryFn: () => {
+    queryFn: ({ signal }) => {
       const { from, to } = isoWindow(hours)
       return api.get<ServerRecord[]>(
-        `/api/servers/${id}/records?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&interval=${encodeURIComponent(interval)}`
+        `/api/servers/${id}/records?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&interval=${encodeURIComponent(interval)}`,
+        { signal }
       )
     },
     enabled: !!id && id.length > 0 && (options?.enabled ?? true),
-    // Keep the prior window visible while the next range loads so charts can
-    // morph (Bklit yDomainTween / path transition) instead of blanking out.
     placeholderData: keepPreviousData,
     refetchInterval: 60_000
   })
 }
 
-export function useUptimeDaily(serverId: string, days = 90) {
+export function useUptimeDaily(serverId: string, days = 90, options?: { enabled?: boolean }) {
   return useQuery<UptimeDailyEntry[]>({
     queryKey: ['servers', serverId, 'uptime-daily', days],
-    queryFn: () => api.get<UptimeDailyEntry[]>(`/api/servers/${serverId}/uptime-daily?days=${days}`),
-    enabled: !!serverId && serverId.length > 0,
+    queryFn: ({ signal }) =>
+      api.get<UptimeDailyEntry[]>(`/api/servers/${serverId}/uptime-daily?days=${days}`, { signal }),
+    enabled: Boolean(serverId) && (options?.enabled ?? true),
     staleTime: 300_000
   })
 }

@@ -10,7 +10,12 @@ class ApiError extends Error {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  requestOptions?: { signal?: AbortSignal }
+): Promise<T> {
   const options: RequestInit = {
     method,
     credentials: 'include',
@@ -21,6 +26,10 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 
   if (body !== undefined) {
     options.body = JSON.stringify(body)
+  }
+
+  if (requestOptions?.signal) {
+    options.signal = requestOptions.signal
   }
 
   const response = await fetch(path, options)
@@ -58,7 +67,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 }
 
 export const api = {
-  get: <T>(path: string) => request<T>('GET', path),
+  get: <T>(path: string, options?: { signal?: AbortSignal }) => request<T>('GET', path, undefined, options),
   post: <T>(path: string, body?: unknown) => request<T>('POST', path, body),
   put: <T>(path: string, body?: unknown) => request<T>('PUT', path, body),
   delete: <T>(path: string) => request<T>('DELETE', path)

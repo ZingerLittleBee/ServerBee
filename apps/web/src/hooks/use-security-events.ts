@@ -28,9 +28,9 @@ export function useSecurityEvents(filters: SecurityEventFilters) {
   return useInfiniteQuery({
     queryKey: ['security', 'events', filters],
     initialPageParam: '' as string,
-    queryFn: ({ pageParam }) => {
+    queryFn: ({ pageParam, signal }) => {
       const qs = buildQuery({ ...filters, cursor: pageParam || null })
-      return api.get<SecurityEventList>(`/api/security/events${qs}`)
+      return api.get<SecurityEventList>(`/api/security/events${qs}`, { signal })
     },
     getNextPageParam: (last) => last.next_cursor ?? undefined
   })
@@ -48,9 +48,9 @@ export interface SecurityStatsFilters {
 export function useSecurityStats(filters: SecurityStatsFilters) {
   return useQuery({
     queryKey: ['security', 'stats', filters],
-    queryFn: () => {
+    queryFn: ({ signal }) => {
       const qs = buildQuery(filters)
-      return api.get<StatsBucket[]>(`/api/security/stats${qs}`)
+      return api.get<StatsBucket[]>(`/api/security/stats${qs}`, { signal })
     }
   })
 }
