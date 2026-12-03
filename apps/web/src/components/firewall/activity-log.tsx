@@ -1,7 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ScrollArea } from '@/components/ui/scroll-area'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { api } from '@/lib/api-client'
@@ -28,9 +27,8 @@ export function FirewallActivityLog() {
 
   return (
     <div className="rounded-md border">
-      <ScrollArea className="max-h-[560px]">
-        <Table>
-          <TableHeader>
+      <Table containerClassName="max-h-[560px]">
+        <TableHeader className="sticky top-0 z-10 bg-background">
             <TableRow>
               <TableHead className="w-[200px]">{t('settings:audit.col_time')}</TableHead>
               <TableHead>{t('settings:audit.col_action')}</TableHead>
@@ -71,7 +69,6 @@ export function FirewallActivityLog() {
               ))}
           </TableBody>
         </Table>
-      </ScrollArea>
     </div>
   )
 }

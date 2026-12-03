@@ -14,7 +14,6 @@ import {
   DialogTitle,
   DialogTrigger
 } from '@/components/ui/dialog'
-import { ScrollArea } from '@/components/ui/scroll-area'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useCheckNow, useIpQualityEvents, useIpQualityServer, useIpQualityServices } from '@/hooks/use-ip-quality-api'
 import { CAP_IP_QUALITY, hasCap } from '@/lib/capabilities'
@@ -67,10 +66,8 @@ export function IpQualityTab({ serverId, serverName, agentLocalCapabilities }: P
   }
 
   return (
-    <ScrollArea className="w-full">
-      <div className="space-y-6 px-px pt-4 pb-4">
-        {/* Header row */}
-        <div className="flex items-center justify-between">
+    <div className="min-w-0 space-y-6 px-px pt-4 pb-4">
+      <div className="flex items-center justify-between">
           <h2 className="font-semibold text-base">{t('tab_title')}</h2>
           <Button disabled={!canCheck || checkNow.isPending} onClick={handleCheckNow} size="sm" variant="outline">
             <RefreshCw aria-hidden="true" className="mr-1.5 size-3.5" />
@@ -150,7 +147,6 @@ export function IpQualityTab({ serverId, serverName, agentLocalCapabilities }: P
           </>
         )}
       </div>
-    </ScrollArea>
   )
 }
 

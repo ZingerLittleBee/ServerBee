@@ -4,7 +4,6 @@ import { useTranslation } from 'react-i18next'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { ScrollArea } from '@/components/ui/scroll-area'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { isZeroTimestamp, type TailscalePeerInfo } from '@/lib/tailscale-types'
 import { formatBytes } from '@/lib/utils'
@@ -142,9 +141,8 @@ export function TailscalePeersTable({ peers }: TailscalePeersTableProps) {
         </div>
       </div>
 
-      <ScrollArea className="max-h-[520px] rounded-lg border">
-        <Table>
-          <TableHeader>
+      <Table containerClassName="max-h-[520px] rounded-lg border">
+        <TableHeader className="sticky top-0 z-10 bg-background">
             <TableRow>
               <TableHead>{t('peers.table.peer')}</TableHead>
               <TableHead>{t('peers.table.os')}</TableHead>
@@ -216,7 +214,6 @@ export function TailscalePeersTable({ peers }: TailscalePeersTableProps) {
             )}
           </TableBody>
         </Table>
-      </ScrollArea>
     </div>
   )
 }

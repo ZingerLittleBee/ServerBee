@@ -5,7 +5,6 @@ import { useTranslation } from 'react-i18next'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
-import { ScrollArea } from '@/components/ui/scroll-area'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import {
@@ -279,9 +278,8 @@ export function TailscaleDevicesSection({ isAdmin, isLoading, overview }: Tailsc
         </Card>
       </div>
 
-      <ScrollArea className="max-h-[540px] rounded-lg border">
-        <Table>
-          <TableHeader>
+      <Table containerClassName="max-h-[540px] rounded-lg border">
+        <TableHeader className="sticky top-0 z-10 bg-background">
             <TableRow>
               <TableHead>{t('settings.devices.table.device')}</TableHead>
               <TableHead>{t('settings.devices.table.linkedServer')}</TableHead>
@@ -303,7 +301,6 @@ export function TailscaleDevicesSection({ isAdmin, isLoading, overview }: Tailsc
             )}
           </TableBody>
         </Table>
-      </ScrollArea>
     </div>
   )
 }

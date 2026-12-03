@@ -18,7 +18,6 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { ScrollArea } from '@/components/ui/scroll-area'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { api } from '@/lib/api-client'
@@ -205,9 +204,8 @@ function RateLimitsPage() {
         )}
 
         {!isLoading && data && data.entries.length > 0 && (
-          <ScrollArea className="w-full rounded-md border">
-            <Table>
-              <TableHeader>
+          <Table containerClassName="rounded-md border">
+            <TableHeader className="sticky top-0 z-10 bg-background">
                 <TableRow>
                   <TableHead>{t('rate_limit.column_scope')}</TableHead>
                   <TableHead>{t('rate_limit.column_ip')}</TableHead>
@@ -258,7 +256,6 @@ function RateLimitsPage() {
                 ))}
               </TableBody>
             </Table>
-          </ScrollArea>
         )}
       </div>
     </PageBody>

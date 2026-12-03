@@ -1,6 +1,6 @@
 import { Check, Loader2, Play, Trash2, X } from 'lucide-react'
 import type * as React from 'react'
-import { useCallback, useEffect, useMemo } from 'react'
+import { use, useCallback, useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
@@ -12,6 +12,7 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { ServersWsContext } from '@/contexts/servers-ws-context'
 import { useAuth } from '@/hooks/use-auth'
 import {
   useClearTracerouteHistory,
@@ -389,10 +390,15 @@ function TracerouteContent({ serverId }: { serverId: string }) {
     }
   }, [liveStream, patchServer, serverId])
 
+  const wsCtx = use(ServersWsContext)
+  const wsConnected = wsCtx?.connectionState === 'connected'
+
   const stream = liveStream ?? (streamSnapshot?.request_id === traceRequestId ? streamSnapshot : null)
+  const shouldPollRecord = !selectedRecordId && !wsConnected
   const { data: polled, isFetching: isFetchingRecord } = useTracerouteRecord(
     serverId,
-    selectedRecordId ?? (stream?.completed ? null : traceRequestId)
+    selectedRecordId ?? (stream?.completed ? null : traceRequestId),
+    shouldPollRecord ? undefined : { refetchInterval: false }
   )
   // Prefer the completed DB record over a possibly stale resumed snapshot
   // (the run may have finished while the tab was unmounted).
@@ -487,29 +493,27 @@ function TracerouteContent({ serverId }: { serverId: string }) {
       )}
 
       {result && result.hops.length > 0 && (
-        <ScrollArea className="min-h-0 flex-1 rounded-md border">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="w-12">{t('hop')}</TableHead>
-                <TableHead>{t('ip_address')}</TableHead>
-                <TableHead>{t('hostname')}</TableHead>
-                <TableHead>{t('asn')}</TableHead>
-                <TableHead className="text-right">{t('loss_pct')}</TableHead>
-                <TableHead className="text-right">{t('best')}</TableHead>
-                <TableHead className="text-right">{t('avg')}</TableHead>
-                <TableHead className="text-right">{t('worst')}</TableHead>
-                <TableHead className="text-right">{t('jitter')}</TableHead>
-                <TableHead className="text-right">{t('stddev')}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {result.hops.map((hop) => (
-                <HopRow hop={hop} key={hop.hop} />
-              ))}
-            </TableBody>
-          </Table>
-        </ScrollArea>
+        <Table containerClassName="rounded-md border">
+          <TableHeader className="sticky top-0 z-10 bg-background">
+            <TableRow>
+              <TableHead className="w-12">{t('hop')}</TableHead>
+              <TableHead>{t('ip_address')}</TableHead>
+              <TableHead>{t('hostname')}</TableHead>
+              <TableHead>{t('asn')}</TableHead>
+              <TableHead className="text-right">{t('loss_pct')}</TableHead>
+              <TableHead className="text-right">{t('best')}</TableHead>
+              <TableHead className="text-right">{t('avg')}</TableHead>
+              <TableHead className="text-right">{t('worst')}</TableHead>
+              <TableHead className="text-right">{t('jitter')}</TableHead>
+              <TableHead className="text-right">{t('stddev')}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {result.hops.map((hop) => (
+              <HopRow hop={hop} key={hop.hop} />
+            ))}
+          </TableBody>
+        </Table>
       )}
 
       {isLoadingRecord && (

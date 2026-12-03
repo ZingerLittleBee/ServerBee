@@ -3,7 +3,6 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { IpQualityCard } from '@/components/ip-quality/ip-quality-card'
 import { UnlockMatrix } from '@/components/ip-quality/unlock-matrix'
-import { ScrollArea } from '@/components/ui/scroll-area'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { PublicIpQualityEntry, PublicIpQualityOverview, PublicIpQualityServiceMeta } from '@/lib/api-schema'
 import type { ServerIpQualityData, UnlockService } from '@/lib/ip-quality-types'
@@ -62,9 +61,8 @@ function AdminBody({ overview, services, servers, isLoading }: AdminProps) {
   const hasData = serversWithData.length > 0
 
   return (
-    <ScrollArea className="h-full w-full" contentClassName="min-w-0!">
-      <div className="space-y-6 pr-1 pb-4">
-        <div>
+    <div className="min-w-0 space-y-6 pb-4">
+      <div>
           <h1 className="font-bold text-2xl">{t('page_title')}</h1>
           <p className="text-muted-foreground text-sm">{t('page_description')}</p>
         </div>
@@ -116,7 +114,6 @@ function AdminBody({ overview, services, servers, isLoading }: AdminProps) {
           </>
         )}
       </div>
-    </ScrollArea>
   )
 }
 

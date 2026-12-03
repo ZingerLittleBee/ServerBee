@@ -3,7 +3,6 @@ import { Trash2 } from 'lucide-react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
-import { ScrollArea } from '@/components/ui/scroll-area'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useFirewallBlocks } from '@/hooks/use-firewall-blocks'
@@ -63,9 +62,8 @@ export function BlockTable({ onDelete, originFilter, targetQuery }: Props) {
 
   return (
     <div className="rounded-md border">
-      <ScrollArea className="max-h-[560px]">
-        <Table>
-          <TableHeader>
+      <Table containerClassName="max-h-[560px]">
+        <TableHeader className="sticky top-0 z-10 bg-background">
             <TableRow>
               <TableHead>{t('table.target', { defaultValue: 'Target' })}</TableHead>
               <TableHead className="w-[80px]">{t('table.family', { defaultValue: 'Family' })}</TableHead>
@@ -129,7 +127,6 @@ export function BlockTable({ onDelete, originFilter, targetQuery }: Props) {
               ))}
           </TableBody>
         </Table>
-      </ScrollArea>
       {query.hasNextPage && (
         <div className="flex justify-center border-t p-2">
           <Button disabled={query.isFetchingNextPage} onClick={() => query.fetchNextPage()} size="sm" variant="outline">

@@ -3,13 +3,17 @@ import type * as React from 'react'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { cn } from '@/lib/utils'
 
-function Table({ className, ...props }: React.ComponentProps<'table'>) {
+function Table({
+  className,
+  containerClassName,
+  ...props
+}: React.ComponentProps<'table'> & { containerClassName?: string }) {
   return (
-    // contentClassName overrides base-ui ScrollArea's inline `min-width:fit-content`
-    // (an inline style that beats stylesheet `min-w-0`). Without it a wide table
-    // expands its container past the viewport instead of scrolling horizontally
-    // inside the ScrollArea.
-    <ScrollArea className="min-h-0 w-full min-w-0 flex-1" contentClassName="min-w-0!" data-slot="table-container">
+    <ScrollArea
+      className={cn('min-h-0 w-full min-w-0 flex-1', containerClassName)}
+      contentClassName="min-w-0!"
+      data-slot="table-container"
+    >
       <table className={cn('w-full min-w-max caption-bottom text-sm', className)} data-slot="table" {...props} />
     </ScrollArea>
   )
