@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { useMemo, useReducer } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AddBlockDrawer, type AddBlockInitialValues } from '@/components/firewall/add-block-drawer'
 import { PageBody } from '@/components/layout/page-body'
@@ -99,6 +99,15 @@ function SecurityIndexPage() {
   const { user } = useAuth()
   const isAdmin = user?.role === 'admin'
 
+  const [debouncedSourceIp, setDebouncedSourceIp] = useState(state.sourceIp)
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSourceIp(state.sourceIp)
+    }, 250)
+    return () => window.clearTimeout(timer)
+  }, [state.sourceIp])
+
   const since = useMemo(() => computeSince(state.range), [state.range])
 
   const filters: SecurityEventFilters = useMemo(
@@ -106,14 +115,57 @@ function SecurityIndexPage() {
       server_id: state.serverId || null,
       event_type: state.eventType || null,
       severity: state.severity || null,
-      source_ip: state.sourceIp || null,
+      source_ip: debouncedSourceIp || null,
       since,
       limit: 100
     }),
-    [state.serverId, state.eventType, state.severity, state.sourceIp, since]
+    [state.serverId, state.eventType, state.severity, debouncedSourceIp, since]
   )
 
   const eventsQuery = useSecurityEvents(filters)
+  const { fetchNextPage } = eventsQuery
+
+  const handleRangeChange = useCallback((value: RangeKey) => {
+    dispatch({ type: 'setRange', value })
+  }, [])
+
+  const handleServerChange = useCallback((value: string | null) => {
+    dispatch({ type: 'setServerId', value: value === '__all__' ? '' : (value ?? '') })
+  }, [])
+
+  const handleEventTypeChange = useCallback((value: string | null) => {
+    dispatch({ type: 'setEventType', value: value === '__all__' ? '' : (value ?? '') })
+  }, [])
+
+  const handleSeverityChange = useCallback((value: string | null) => {
+    dispatch({ type: 'setSeverity', value: value === '__all__' ? '' : (value ?? '') })
+  }, [])
+
+  const handleBlockSourceIp = useCallback((event: SecurityEventDto) => {
+    dispatch({ type: 'blockSourceIp', sourceIp: event.source_ip })
+  }, [])
+
+  const handleFetchNextPage = useCallback(() => {
+    fetchNextPage()
+  }, [fetchNextPage])
+
+  const handleRowClick = useCallback((event: SecurityEventDto) => {
+    dispatch({ type: 'setActiveEvent', value: event })
+  }, [])
+
+  const handleSourceIpClick = useCallback((ip: string) => {
+    dispatch({ type: 'setSourceIp', value: ip })
+  }, [])
+
+  const handleDetailOpenChange = useCallback((open: boolean) => {
+    if (!open) {
+      dispatch({ type: 'setActiveEvent', value: null })
+    }
+  }, [])
+
+  const handleBlockOpenChange = useCallback((open: boolean) => {
+    dispatch({ type: 'setBlockOpen', value: open })
+  }, [])
 
   const { data: servers } = useServerList()
 
@@ -131,7 +183,7 @@ function SecurityIndexPage() {
     <PageBody>
       <h1 className="sr-only">{t('page_title', { defaultValue: 'Security Events' })}</h1>
       <SiteHeaderActions>
-        <SecurityRangeToggle onValueChange={(value) => dispatch({ type: 'setRange', value })} value={state.range} />
+        <SecurityRangeToggle onValueChange={handleRangeChange} value={state.range} />
       </SiteHeaderActions>
       <div className="space-y-4">
         <SecurityKpiCards serverId={filters.server_id} since={since} />
@@ -142,9 +194,7 @@ function SecurityIndexPage() {
               { value: '__all__', label: t('filter.server_all', { defaultValue: 'All servers' }) },
               ...(servers ?? []).map((s) => ({ value: s.id, label: s.name }))
             ]}
-            onValueChange={(value) =>
-              dispatch({ type: 'setServerId', value: value === '__all__' ? '' : (value ?? '') })
-            }
+            onValueChange={handleServerChange}
             value={state.serverId || '__all__'}
           >
             <SelectTrigger className="h-9 w-[180px]">
@@ -167,9 +217,7 @@ function SecurityIndexPage() {
               { value: 'port_scan', label: t('event_type.port_scan', { defaultValue: 'Port Scan' }) },
               { value: 'ssh_login', label: t('event_type.ssh_login', { defaultValue: 'SSH Login' }) }
             ]}
-            onValueChange={(value) =>
-              dispatch({ type: 'setEventType', value: value === '__all__' ? '' : (value ?? '') })
-            }
+            onValueChange={handleEventTypeChange}
             value={state.eventType || '__all__'}
           >
             <SelectTrigger className="h-9 w-[180px]">
@@ -193,9 +241,7 @@ function SecurityIndexPage() {
               { value: 'medium', label: t('severity.medium', { defaultValue: 'Medium' }) },
               { value: 'low', label: t('severity.low', { defaultValue: 'Low' }) }
             ]}
-            onValueChange={(value) =>
-              dispatch({ type: 'setSeverity', value: value === '__all__' ? '' : (value ?? '') })
-            }
+            onValueChange={handleSeverityChange}
             value={state.severity || '__all__'}
           >
             <SelectTrigger className="h-9 w-[160px]">
@@ -236,25 +282,16 @@ function SecurityIndexPage() {
           hasNextPage={eventsQuery.hasNextPage}
           isFetchingNextPage={eventsQuery.isFetchingNextPage}
           isLoading={eventsQuery.isLoading}
-          onBlockSourceIp={
-            isAdmin ? (event) => dispatch({ type: 'blockSourceIp', sourceIp: event.source_ip }) : undefined
-          }
-          onFetchNextPage={() => eventsQuery.fetchNextPage()}
-          onRowClick={(event) => dispatch({ type: 'setActiveEvent', value: event })}
-          onSourceIpClick={(ip) => dispatch({ type: 'setSourceIp', value: ip })}
+          onBlockSourceIp={isAdmin ? handleBlockSourceIp : undefined}
+          onFetchNextPage={handleFetchNextPage}
+          onRowClick={handleRowClick}
+          onSourceIpClick={handleSourceIpClick}
         />
 
-        <SecurityEventDetailDrawer
-          event={state.activeEvent}
-          onOpenChange={(open) => {
-            if (!open) {
-              dispatch({ type: 'setActiveEvent', value: null })
-            }
-          }}
-        />
+        <SecurityEventDetailDrawer event={state.activeEvent} onOpenChange={handleDetailOpenChange} />
         <AddBlockDrawer
           initialValues={state.blockInitial}
-          onOpenChange={(open) => dispatch({ type: 'setBlockOpen', value: open })}
+          onOpenChange={handleBlockOpenChange}
           open={state.blockOpen}
         />
       </div>

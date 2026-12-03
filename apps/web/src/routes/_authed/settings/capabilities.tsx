@@ -24,7 +24,29 @@ export const Route = createFileRoute('/_authed/settings/capabilities')({
   component: CapabilitiesPage
 })
 
-type ServerInfo = ServerMetrics
+interface ServerInfo {
+  capabilities?: number
+  effective_capabilities?: number | null
+  id: string
+  name: string
+  online: boolean
+  protocol_version?: number
+  temporary?: ServerMetrics['temporary']
+}
+
+const EMPTY_SERVERS: ServerInfo[] = []
+
+function selectCapabilityServers(servers: ServerMetrics[]): ServerInfo[] {
+  return servers.map((server) => ({
+    capabilities: server.capabilities,
+    effective_capabilities: server.effective_capabilities,
+    id: server.id,
+    name: server.name,
+    online: server.online,
+    protocol_version: server.protocol_version,
+    temporary: server.temporary
+  }))
+}
 
 // Group columns by descending risk tier: high → medium → low.
 const ORDERED_CAPABILITIES = [
@@ -69,8 +91,7 @@ export function CapabilitiesPage() {
   const { q: search } = Route.useSearch()
   const navigate = Route.useNavigate()
 
-  // Capabilities are agent-owned and reported over the global WebSocket.
-  const { data: servers = [], isLoading } = useLiveServers()
+  const { data: servers = EMPTY_SERVERS, isLoading } = useLiveServers({ select: selectCapabilityServers })
 
   const filtered = useMemo(
     () => servers.filter((s) => s.name.toLowerCase().includes(search.toLowerCase())),

@@ -1,6 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { Plus, Search } from 'lucide-react'
-import { useReducer } from 'react'
+import { useCallback, useEffect, useReducer, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { FirewallActivityLog } from '@/components/firewall/activity-log'
 import { AddBlockDrawer, type AddBlockInitialValues } from '@/components/firewall/add-block-drawer'
@@ -62,9 +62,22 @@ function FirewallPage() {
   const { t } = useTranslation(['firewall', 'common'])
   const [state, dispatch] = useReducer(firewallPageReducer, INITIAL_FIREWALL_PAGE_STATE)
 
-  const openAddBlock = (values?: AddBlockInitialValues) => {
+  const [debouncedTargetQuery, setDebouncedTargetQuery] = useState(state.targetQuery)
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedTargetQuery(state.targetQuery)
+    }, 250)
+    return () => window.clearTimeout(timer)
+  }, [state.targetQuery])
+
+  const openAddBlock = useCallback((values?: AddBlockInitialValues) => {
     dispatch({ type: 'openAddBlock', values })
-  }
+  }, [])
+
+  const handleDeleteBlock = useCallback((block: BlockListItem) => {
+    dispatch({ type: 'setDeleteTarget', value: block })
+  }, [])
 
   return (
     <PageBody>
@@ -124,9 +137,9 @@ function FirewallPage() {
             </div>
 
             <BlockTable
-              onDelete={(block) => dispatch({ type: 'setDeleteTarget', value: block })}
+              onDelete={handleDeleteBlock}
               originFilter={state.originFilter || null}
-              targetQuery={state.targetQuery || null}
+              targetQuery={debouncedTargetQuery || null}
             />
           </TabsContent>
 

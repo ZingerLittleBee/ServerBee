@@ -198,15 +198,14 @@ impl CostService {
         server_id: &str,
         expiry_now: DateTime<Utc>,
     ) -> Result<ServerCostInsights, AppError> {
-        let servers = server::Entity::find().all(db).await?;
-        if !servers.iter().any(|server| server.id == server_id) {
-            return Err(AppError::NotFound("Server not found".to_string()));
-        }
+        let server = server::Entity::find_by_id(server_id)
+            .one(db)
+            .await?
+            .ok_or_else(|| AppError::NotFound("Server not found".to_string()))?;
 
-        let computed = compute_costs(db, agent_manager, servers, expiry_now).await?;
+        let computed = compute_costs(db, agent_manager, vec![server], expiry_now).await?;
         computed
-            .iter()
-            .find(|entry| entry.server.id == server_id)
+            .first()
             .map(map_insights)
             .ok_or_else(|| AppError::NotFound("Server not found".to_string()))
     }

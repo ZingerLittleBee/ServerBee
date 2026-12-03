@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import type { ColumnDef } from '@tanstack/react-table'
-import { useMemo, useState } from 'react'
+import { Loader2 } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { DataTable } from '@/components/data-table/data-table'
@@ -40,6 +41,34 @@ export const Route = createFileRoute('/_authed/servers/')({
   })
 })
 
+const GRID_REVEAL_STEP = 50
+
+function useIncrementalReveal(total: number, enabled: boolean, step = GRID_REVEAL_STEP) {
+  const [count, setCount] = useState(step)
+  const sentinelRef = useRef<HTMLDivElement>(null)
+  const visibleCount = Math.min(count, total)
+  const hasMore = enabled && visibleCount < total
+
+  useEffect(() => {
+    const el = sentinelRef.current
+    if (!hasMore || el === null || visibleCount >= total || typeof IntersectionObserver === 'undefined') {
+      return
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setCount((c) => c + step)
+        }
+      },
+      { rootMargin: '300px' }
+    )
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [hasMore, step, total, visibleCount])
+
+  return { visibleCount, hasMore, sentinelRef }
+}
+
 function ServersListPage() {
   const { t } = useTranslation(['servers', 'common'])
   const queryClient = useQueryClient()
@@ -76,8 +105,9 @@ function ServersListPage() {
 
   const { data: trafficOverview = [] } = useTrafficOverview()
   const { data: costOverview } = useCostOverview()
-  const { data: networkOverview = [] } = useNetworkOverview()
-  const { data: networkSetting } = useNetworkSetting()
+  const isGridView = viewMode === 'grid'
+  const { data: networkOverview = [] } = useNetworkOverview({ enabled: isGridView })
+  const { data: networkSetting } = useNetworkSetting({ enabled: isGridView })
 
   const setSearch = (value: string) => navigate({ search: (prev) => ({ ...prev, q: value }) })
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -111,6 +141,15 @@ function ServersListPage() {
         (s.group_id && groupMap.get(s.group_id)?.toLowerCase().includes(q))
     )
   }, [servers, search, groupMap])
+
+  const { visibleCount, hasMore, sentinelRef } = useIncrementalReveal(
+    filtered.length,
+    isGridView && filtered.length > GRID_REVEAL_STEP
+  )
+  const visibleGridServers = useMemo(
+    () => (isGridView && filtered.length > GRID_REVEAL_STEP ? filtered.slice(0, visibleCount) : filtered),
+    [isGridView, filtered, visibleCount]
+  )
 
   const groupOptions = useMemo(
     () =>
@@ -251,29 +290,36 @@ function ServersListPage() {
           <DataTable fillHeight rowClassName={(row) => !row.original.online && 'grayscale'} table={table} />
         )}
         {hasResults && viewMode === 'grid' && (
-          <div
-            className="grid gap-4"
-            // min(320px, 100%) keeps the track from overflowing viewports narrower
-            // than the ideal card width instead of clipping the cards.
-            style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(min(320px, 100%), 1fr))' }}
-          >
-            {filtered.map((server) => (
-              // flex + stretched grid cell: ServerCard's h-full fills the row so
-              // online/offline tiles share one height even when body sections differ.
+          <>
+            <div
+              className="grid gap-4"
+              style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(min(320px, 100%), 1fr))' }}
+            >
+              {visibleGridServers.map((server) => (
+                <div
+                  className="-m-1 flex p-1 [contain-intrinsic-size:auto_280px] [content-visibility:auto]"
+                  key={server.id}
+                >
+                  <ServerCard
+                    costEntry={costByServerId.get(server.id)}
+                    networkBucketSeconds={networkBucketSeconds}
+                    networkSummary={networkSummaryByServerId.get(server.id)}
+                    server={server}
+                    trafficEntry={trafficByServerId.get(server.id)}
+                  />
+                </div>
+              ))}
+            </div>
+            {hasMore && (
               <div
-                className="-m-1 flex p-1 [contain-intrinsic-size:auto_280px] [content-visibility:auto]"
-                key={server.id}
+                className="flex items-center justify-center gap-2 py-4 text-muted-foreground text-sm"
+                ref={sentinelRef}
               >
-                <ServerCard
-                  costEntry={costByServerId.get(server.id)}
-                  networkBucketSeconds={networkBucketSeconds}
-                  networkSummary={networkSummaryByServerId.get(server.id)}
-                  server={server}
-                  trafficEntry={trafficByServerId.get(server.id)}
-                />
+                <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+                {t('common:loading')}
               </div>
-            ))}
-          </div>
+            )}
+          </>
         )}
 
         {editingId !== null && <EditWrapper onClose={() => setEditingId(null)} serverId={editingId} />}

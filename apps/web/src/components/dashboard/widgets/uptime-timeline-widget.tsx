@@ -1,4 +1,4 @@
-import { useQueries } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { DashboardCard } from '@/components/dashboard/dashboard-card'
@@ -37,13 +37,24 @@ export function UptimeTimelineWidget({ config, servers }: UptimeTimelineWidgetPr
     [config.server_ids, servers]
   )
   const days = config.days ?? 90
+  const singleServerId = serverIds.length === 1 ? serverIds[0] : ''
+  const batchIdsParam = useMemo(() => [...new Set(serverIds)].sort().join(','), [serverIds])
 
-  const queries = useQueries({
-    queries: serverIds.map((id) => ({
-      queryKey: ['servers', id, 'uptime-daily', days],
-      queryFn: () => api.get<UptimeDailyEntry[]>(`/api/servers/${id}/uptime-daily?days=${days}`),
-      staleTime: 300_000
-    }))
+  const singleQuery = useQuery({
+    queryKey: ['servers', singleServerId, 'uptime-daily', days],
+    queryFn: () => api.get<UptimeDailyEntry[]>(`/api/servers/${singleServerId}/uptime-daily?days=${days}`),
+    enabled: serverIds.length === 1,
+    staleTime: 300_000
+  })
+
+  const batchQuery = useQuery({
+    queryKey: ['uptime-daily', 'batch', days, batchIdsParam],
+    queryFn: () => {
+      const params = new URLSearchParams({ days: String(days), server_ids: batchIdsParam })
+      return api.get<Record<string, UptimeDailyEntry[]>>(`/api/uptime-daily?${params.toString()}`)
+    },
+    enabled: serverIds.length > 1,
+    staleTime: 300_000
   })
 
   const serverNameMap = useMemo(() => {
@@ -54,7 +65,7 @@ export function UptimeTimelineWidget({ config, servers }: UptimeTimelineWidgetPr
     return map
   }, [servers])
 
-  const isLoading = queries.some((q) => q.isLoading)
+  const isLoading = serverIds.length === 1 ? singleQuery.isLoading : serverIds.length > 1 ? batchQuery.isLoading : false
 
   const title = t('widgets.uptimeTimeline.title')
   const rangeLabel = t('widgets.common.range.days', { count: days })
@@ -68,7 +79,7 @@ export function UptimeTimelineWidget({ config, servers }: UptimeTimelineWidgetPr
   }
 
   if (serverIds.length === 1) {
-    const uptimeData = queries[0]?.data ?? []
+    const uptimeData = singleQuery.data ?? []
     const pct = computeAggregateUptime(uptimeData)
     const name = serverNameMap.get(serverIds[0]) ?? serverIds[0]
     return (
@@ -104,8 +115,8 @@ export function UptimeTimelineWidget({ config, servers }: UptimeTimelineWidgetPr
     <DashboardCard className="flex h-full flex-col bg-card p-5">
       <WidgetHeader context={rangeLabel} title={title} />
       <ScrollArea className="mt-3 min-h-0 flex-1" contentClassName="space-y-3.5">
-        {serverIds.map((id, i) => {
-          const uptimeData = queries[i]?.data ?? []
+        {serverIds.map((id) => {
+          const uptimeData = batchQuery.data?.[id] ?? []
           const pct = computeAggregateUptime(uptimeData)
           const name = serverNameMap.get(id) ?? id
           return (

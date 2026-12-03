@@ -2,7 +2,6 @@ import { MoreHorizontal, ShieldAlert } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { ScrollArea } from '@/components/ui/scroll-area'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import type { SecurityEventDto } from '@/lib/api-schema'
@@ -45,9 +44,8 @@ export function SecurityEventTable({
 
   return (
     <div className="rounded-md border">
-      <ScrollArea className="max-h-[560px]">
-        <Table>
-          <TableHeader>
+      <Table containerClassName="max-h-[560px]">
+        <TableHeader className="sticky top-0 z-10 bg-background">
             <TableRow>
               <TableHead className="w-[180px]">{t('table.created_at', { defaultValue: 'Time' })}</TableHead>
               <TableHead>{t('table.event_type', { defaultValue: 'Event' })}</TableHead>
@@ -140,7 +138,6 @@ export function SecurityEventTable({
               ))}
           </TableBody>
         </Table>
-      </ScrollArea>
       {hasNextPage && onFetchNextPage && (
         <div className="flex justify-center border-t p-2">
           <Button disabled={isFetchingNextPage} onClick={onFetchNextPage} size="sm" variant="outline">

@@ -1,5 +1,5 @@
 import { Search } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -16,18 +16,16 @@ interface ContainerListProps {
   stats: DockerContainerStats[]
 }
 
-function getStatsForContainer(containerId: string, stats: DockerContainerStats[]): DockerContainerStats | undefined {
-  return stats.find((s) => s.id === containerId)
-}
-
 function formatNetworkIO(rx: number, tx: number): string {
   return `${formatBytes(rx)} / ${formatBytes(tx)}`
 }
 
-export function ContainerList({ containers, stats, onSelect }: ContainerListProps) {
+export const ContainerList = memo(function ContainerList({ containers, stats, onSelect }: ContainerListProps) {
   const { t } = useTranslation('docker')
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState<FilterState>('all')
+
+  const statsById = useMemo(() => new Map(stats.map((s) => [s.id, s])), [stats])
 
   const filteredContainers = useMemo(() => {
     const query = search.toLowerCase().trim()
@@ -113,7 +111,7 @@ export function ContainerList({ containers, stats, onSelect }: ContainerListProp
               </TableRow>
             ) : (
               filteredContainers.map((container) => {
-                const containerStats = getStatsForContainer(container.id, stats)
+                const containerStats = statsById.get(container.id)
 
                 return (
                   <TableRow
@@ -153,4 +151,4 @@ export function ContainerList({ containers, stats, onSelect }: ContainerListProp
       </div>
     </div>
   )
-}
+})

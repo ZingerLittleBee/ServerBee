@@ -1,13 +1,13 @@
 import { useQuery } from '@tanstack/react-query'
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { ArrowLeft, Container, HardDrive, Network } from 'lucide-react'
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { PageBody } from '@/components/layout/page-body'
 import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api-client'
 import { CAP_DOCKER, getEffectiveCapabilityEnabled } from '@/lib/capabilities'
-import { useLiveServers, useServerDetail } from '@/lib/server-catalog'
+import { type ServerMetrics, useLiveServers, useServerDetail } from '@/lib/server-catalog'
 import { ContainerDetailDialog } from './components/container-detail-dialog'
 import { ContainerList } from './components/container-list'
 import { DockerEvents } from './components/docker-events'
@@ -28,9 +28,11 @@ function DockerPage() {
   const [networksOpen, setNetworksOpen] = useState(false)
   const [volumesOpen, setVolumesOpen] = useState(false)
 
-  const { data: liveServers } = useLiveServers()
-  const liveServer = liveServers?.find((s) => s.id === serverId)
-  const wsDockerAvailable = liveServer?.features?.includes('docker') ?? false
+  const selectDockerAvailable = useCallback(
+    (servers: ServerMetrics[]) => servers.find((s) => s.id === serverId)?.features?.includes('docker') ?? false,
+    [serverId]
+  )
+  const { data: wsDockerAvailable = false } = useLiveServers({ select: selectDockerAvailable })
 
   // Server detail is the source of truth for capability gating and a fallback for features.
   const { data: serverDetail } = useServerDetail(serverId)

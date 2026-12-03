@@ -24,9 +24,9 @@ export function useFirewallBlocks(filters: FirewallBlocksFilters = {}) {
   return useInfiniteQuery({
     queryKey: ['firewall', 'blocks', filters],
     initialPageParam: '' as string,
-    queryFn: ({ pageParam }) => {
+    queryFn: ({ pageParam, signal }) => {
       const qs = buildQuery({ ...filters, cursor: pageParam || null })
-      return api.get<BlockListResponse>(`/api/firewall/blocks${qs}`)
+      return api.get<BlockListResponse>(`/api/firewall/blocks${qs}`, { signal })
     },
     getNextPageParam: (last) => last.next_cursor ?? undefined
   })

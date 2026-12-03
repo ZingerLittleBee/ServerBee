@@ -228,8 +228,16 @@ export function TabsContent({
 }) {
   const { value: current } = useTabs()
   const active = current === value
+  const [hasBeenActive, setHasBeenActive] = useState(active)
 
-  // Keep inactive panels mounted (hidden) so chart/form state survives tab switches.
+  if (active && !hasBeenActive) {
+    setHasBeenActive(true)
+  }
+
+  if (!active && !hasBeenActive) {
+    return null
+  }
+
   return (
     <div className={cn('flex-1 text-sm outline-none', className)} data-slot="tabs-content" hidden={!active}>
       {children}

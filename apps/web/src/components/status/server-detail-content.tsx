@@ -35,7 +35,7 @@ import {
   makeTooltipFormatter,
   toMetricChartRow
 } from '@/lib/metric-chart-model'
-import { useLiveServers } from '@/lib/server-catalog'
+import { useLiveServer } from '@/lib/server-catalog'
 import { type RangeKey, rangesForVariant, resolveRange, type TimeRange } from '@/lib/server-detail-nav'
 import { cn, formatBytes, isoWindow } from '@/lib/utils'
 import { computeAggregateUptime } from '@/lib/widget-helpers'
@@ -71,9 +71,15 @@ function isAdminServer(server: ServerResponse | PublicServerDetail): server is S
 // auth'd `useServerRecords` (includes disk-io + temperature blobs); public
 // hits `/api/status/servers/{id}/metrics` which returns the normalised
 // `PublicMetricsPoint` shape and is rate-limited at the API boundary.
-function useMetricSeries(serverId: string, range: TimeRange, isAdminVariant: boolean, isRealtime: boolean) {
+function useMetricSeries(
+  serverId: string,
+  range: TimeRange,
+  isAdminVariant: boolean,
+  isRealtime: boolean,
+  isMetricsTabActive: boolean
+) {
   const adminQuery = useServerRecords(serverId, range.hours, range.interval, {
-    enabled: isAdminVariant && !isRealtime
+    enabled: isAdminVariant && !isRealtime && isMetricsTabActive
   })
   const { data: publicMetrics } = useQuery<PublicMetricsPoint[]>({
     queryKey: ['public-status', 'server', serverId, 'metrics', range.hours, range.interval],
@@ -83,14 +89,20 @@ function useMetricSeries(serverId: string, range: TimeRange, isAdminVariant: boo
         `/api/status/servers/${serverId}/metrics?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&interval=${encodeURIComponent(range.interval)}`
       )
     },
-    enabled: !isAdminVariant && serverId.length > 0,
+    enabled: !isAdminVariant && isMetricsTabActive && serverId.length > 0,
     placeholderData: keepPreviousData,
     refetchInterval: 60_000
   })
   return { adminRecords: adminQuery.data, publicMetrics }
 }
 
-function useAdminGpuRecords(serverId: string, range: TimeRange, isAdminVariant: boolean, isRealtime: boolean) {
+function useAdminGpuRecords(
+  serverId: string,
+  range: TimeRange,
+  isAdminVariant: boolean,
+  isRealtime: boolean,
+  isMetricsTabActive: boolean
+) {
   return useQuery<GpuRecordAggregated[]>({
     queryKey: ['servers', serverId, 'gpu-records', range.hours],
     queryFn: () => {
@@ -99,7 +111,7 @@ function useAdminGpuRecords(serverId: string, range: TimeRange, isAdminVariant: 
         `/api/servers/${serverId}/gpu-records?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
       )
     },
-    enabled: isAdminVariant && serverId.length > 0 && !isRealtime,
+    enabled: isAdminVariant && isMetricsTabActive && serverId.length > 0 && !isRealtime,
     placeholderData: keepPreviousData,
     refetchInterval: 60_000
   })
@@ -108,9 +120,9 @@ function useAdminGpuRecords(serverId: string, range: TimeRange, isAdminVariant: 
 // Pulls the live-traffic strip data from the WS-driven server catalog.
 // Public variant intentionally does not subscribe; the strip falls back to
 // the snapshot in `PublicServerDetail.metrics`.
-function useLiveServerMetrics(serverId: string, isAdminVariant: boolean) {
-  const { data: liveServers } = useLiveServers({ enabled: isAdminVariant })
-  return liveServers?.find((s) => s.id === serverId)
+function useLiveServerMetrics(serverId: string, enabled: boolean) {
+  const { data } = useLiveServer(serverId, { enabled })
+  return Array.isArray(data) ? undefined : data
 }
 
 export function ServerDetailContent(props: ServerDetailContentProps) {
@@ -121,11 +133,18 @@ export function ServerDetailContent(props: ServerDetailContentProps) {
   const ranges = rangesForVariant(variant)
   const { range, rangeIndex } = resolveRange(rangeKey, ranges)
   const isRealtime = range.key === 'realtime'
+  const isMetricsTabActive = activeTab === undefined || activeTab === 'metrics'
 
-  const { adminRecords, publicMetrics } = useMetricSeries(serverId, range, isAdminVariant, isRealtime)
-  const realtimeData = useRealtimeMetrics(serverId)
-  const { data: gpuRecords } = useAdminGpuRecords(serverId, range, isAdminVariant, isRealtime)
-  const liveData = useLiveServerMetrics(serverId, isAdminVariant)
+  const { adminRecords, publicMetrics } = useMetricSeries(
+    serverId,
+    range,
+    isAdminVariant,
+    isRealtime,
+    isMetricsTabActive
+  )
+  const realtimeData = useRealtimeMetrics(serverId, isAdminVariant && isRealtime && isMetricsTabActive)
+  const { data: gpuRecords } = useAdminGpuRecords(serverId, range, isAdminVariant, isRealtime, isMetricsTabActive)
+  const liveData = useLiveServerMetrics(serverId, isAdminVariant && isMetricsTabActive)
 
   const memTotal = server.mem_total ?? 0
   const diskTotal = server.disk_total ?? 0
@@ -170,6 +189,7 @@ export function ServerDetailContent(props: ServerDetailContentProps) {
   )
 
   const adminServer = isAdminServer(server) ? server : null
+  const embeddedPublicUptimeDays = isAdminServer(server) ? undefined : server.uptime_daily
   const hasBilling =
     adminServer != null &&
     (adminServer.price != null || adminServer.expired_at != null || adminServer.traffic_limit != null)
@@ -199,7 +219,7 @@ export function ServerDetailContent(props: ServerDetailContentProps) {
         )}
       </div>
 
-      <UptimeCard isPublic={isPublic} serverId={serverId} />
+      <UptimeCard initialPublicDays={embeddedPublicUptimeDays} isPublic={isPublic} serverId={serverId} />
     </div>
   )
 
@@ -450,21 +470,30 @@ function MetricsTabContent({
   )
 }
 
-function UptimeCard({ isPublic, serverId }: { isPublic: boolean; serverId: string }) {
+function UptimeCard({
+  initialPublicDays,
+  isPublic,
+  serverId
+}: {
+  initialPublicDays?: UptimeDailyEntry[]
+  isPublic: boolean
+  serverId: string
+}) {
   const { t } = useTranslation('servers')
+  const hasEmbeddedPublicDays = isPublic && initialPublicDays !== undefined
 
-  // Admin viewers use the auth'd hook; public viewers fetch the redacted
-  // public uptime endpoint that is gated by `show_server_detail`.
-  const { data: adminUptimeDays, isPending: isAdminPending } = useUptimeDaily(serverId)
+  const { data: adminUptimeDays, isPending: isAdminPending } = useUptimeDaily(serverId, 90, {
+    enabled: !isPublic
+  })
   const { data: publicUptimeDays, isPending: isPublicPending } = useQuery<UptimeDailyEntry[]>({
     queryKey: ['public-status', 'server', serverId, 'uptime-daily'],
     queryFn: () => api.get<UptimeDailyEntry[]>(`/api/status/servers/${serverId}/uptime-daily`),
-    enabled: isPublic && serverId.length > 0,
+    enabled: isPublic && !hasEmbeddedPublicDays && serverId.length > 0,
     staleTime: 300_000
   })
 
-  const isPending = isPublic ? isPublicPending : isAdminPending
-  const uptimeDays = isPublic ? publicUptimeDays : adminUptimeDays
+  const isPending = isPublic ? (hasEmbeddedPublicDays ? false : isPublicPending) : isAdminPending
+  const uptimeDays = isPublic ? (hasEmbeddedPublicDays ? initialPublicDays : publicUptimeDays) : adminUptimeDays
 
   if (isPending) {
     return (

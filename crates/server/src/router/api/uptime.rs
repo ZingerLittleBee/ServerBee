@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
@@ -12,13 +13,59 @@ use crate::state::AppState;
 
 #[derive(Deserialize, utoipa::IntoParams)]
 pub struct UptimeDailyQuery {
-    /// Number of days to include (default: 90, min: 1, max: 365).
     pub days: Option<u32>,
 }
 
-/// Read routes accessible to all authenticated users.
+#[derive(Deserialize, utoipa::IntoParams)]
+pub struct UptimeDailyBatchQuery {
+    pub days: Option<u32>,
+    pub server_ids: Option<String>,
+}
+
 pub fn read_router() -> Router<Arc<AppState>> {
-    Router::new().route("/servers/{server_id}/uptime-daily", get(get_uptime_daily))
+    Router::new()
+        .route("/servers/{server_id}/uptime-daily", get(get_uptime_daily))
+        .route("/uptime-daily", get(get_uptime_daily_batch))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/uptime-daily",
+    operation_id = "get_uptime_daily_batch",
+    tag = "uptime",
+    params(UptimeDailyBatchQuery),
+    responses(
+        (status = 200, description = "Daily uptime entries keyed by server ID", body = ApiResponse<HashMap<String, Vec<UptimeDailyEntry>>>),
+        (status = 400, description = "Invalid days parameter"),
+    ),
+    security(("session_cookie" = []), ("api_key" = []), ("bearer_token" = []))
+)]
+pub async fn get_uptime_daily_batch(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<UptimeDailyBatchQuery>,
+) -> Result<Json<ApiResponse<HashMap<String, Vec<UptimeDailyEntry>>>>, AppError> {
+    let days = query.days.unwrap_or(90);
+
+    if !(1..=365).contains(&days) {
+        return Err(AppError::BadRequest(
+            "days must be between 1 and 365".to_string(),
+        ));
+    }
+
+    let mut server_ids: Vec<String> = query
+        .server_ids
+        .as_deref()
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(String::from)
+        .collect();
+    server_ids.sort_unstable();
+    server_ids.dedup();
+
+    let entries = UptimeService::get_daily_filled_batch(&state.db, &server_ids, days).await?;
+    ok(entries)
 }
 
 #[utoipa::path(

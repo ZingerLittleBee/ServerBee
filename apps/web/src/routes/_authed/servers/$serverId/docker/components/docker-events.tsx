@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { memo, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Badge } from '@/components/ui/badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -24,7 +24,7 @@ function eventTypeBadgeVariant(eventType: string): 'default' | 'secondary' | 'ou
   }
 }
 
-export function DockerEvents({ events }: DockerEventsProps) {
+export const DockerEvents = memo(function DockerEvents({ events }: DockerEventsProps) {
   const { t } = useTranslation('docker')
   const sortedEvents = useMemo(() => {
     return events.toSorted((a, b) => b.timestamp - a.timestamp)
@@ -42,10 +42,10 @@ export function DockerEvents({ events }: DockerEventsProps) {
     <div className="space-y-2">
       <h3 className="font-semibold text-lg">{t('events.title')}</h3>
       <ScrollArea className="max-h-[400px] rounded-lg border" contentClassName="space-y-1 p-3">
-        {sortedEvents.map((event, idx) => (
+        {sortedEvents.map((event) => (
           <div
             className="flex items-start gap-3 rounded-md px-3 py-2 text-sm odd:bg-muted/30"
-            key={`${String(idx)}-${event.timestamp}-${event.event_type}-${event.action}`}
+            key={`${event.timestamp}-${event.event_type}-${event.action}-${event.actor_id}`}
           >
             <span className="w-16 shrink-0 text-right text-muted-foreground text-xs tabular-nums">
               {formatRelativeTime(event.timestamp)}
@@ -60,4 +60,4 @@ export function DockerEvents({ events }: DockerEventsProps) {
       </ScrollArea>
     </div>
   )
-}
+})
