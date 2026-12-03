@@ -1,6 +1,6 @@
-import type { CSSProperties } from 'react'
+import { Tooltip as TooltipPrimitive } from '@base-ui/react/tooltip'
+import { type CSSProperties, type FocusEvent, memo, type PointerEvent, useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
   type CombinedSeverity,
   getLatencyStatus,
@@ -11,18 +11,55 @@ import {
 import { NetworkTargetBreakdown } from './network-target-breakdown'
 import type { ServerCardMetricPoint } from './server-card-network-data'
 
-// Uniform narrow markers in the style of status.claude.com fill the history row's height.
-// Their shared silhouette keeps every severity at the same visual height; the small radius
-// softens the taller markers without turning them into pills.
 const MARKER_WIDTH = 5
 const MARKER_HEIGHT = 18
 const MARKER_GAP = 3
 
+const MARKER_STYLES: Record<CombinedSeverity, CSSProperties> = {
+  failed: {
+    backgroundColor: getSeverityMarkerColor('failed'),
+    height: `${MARKER_HEIGHT}px`,
+    width: `${MARKER_WIDTH}px`
+  },
+  healthy: {
+    backgroundColor: getSeverityMarkerColor('healthy'),
+    height: `${MARKER_HEIGHT}px`,
+    width: `${MARKER_WIDTH}px`
+  },
+  severe: {
+    backgroundColor: getSeverityMarkerColor('severe'),
+    height: `${MARKER_HEIGHT}px`,
+    width: `${MARKER_WIDTH}px`
+  },
+  unknown: {
+    backgroundColor: getSeverityMarkerColor('unknown'),
+    height: `${MARKER_HEIGHT}px`,
+    width: `${MARKER_WIDTH}px`
+  },
+  warning: {
+    backgroundColor: getSeverityMarkerColor('warning'),
+    height: `${MARKER_HEIGHT}px`,
+    width: `${MARKER_WIDTH}px`
+  }
+}
+
+const GRID_STYLE: CSSProperties = { gap: `${MARKER_GAP}px` }
+
+const TOOLTIP_POPUP_CLASS =
+  'data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=delayed-open]:fade-in-0 data-[state=delayed-open]:zoom-in-95 data-open:fade-in-0 data-open:zoom-in-95 data-closed:fade-out-0 data-closed:zoom-out-95 z-50 grid w-fit min-w-48 max-w-xs origin-(--transform-origin) items-center gap-1.5 rounded-md border bg-popover px-3 py-1.5 text-popover-foreground text-xs shadow-md has-data-[slot=kbd]:pr-1.5 data-[state=delayed-open]:animate-in data-closed:animate-out data-open:animate-in **:data-[slot=kbd]:relative **:data-[slot=kbd]:isolate **:data-[slot=kbd]:z-50 **:data-[slot=kbd]:rounded-sm'
+
+const TOOLTIP_ARROW_CLASS =
+  'z-50 size-2.5 translate-y-[calc(-50%-2px)] rotate-45 rounded-[2px] border-r border-b bg-popover fill-popover data-[side=bottom]:top-1 data-[side=inline-end]:top-1/2! data-[side=inline-start]:top-1/2! data-[side=left]:top-1/2! data-[side=right]:top-1/2! data-[side=inline-start]:-right-1 data-[side=left]:-right-1 data-[side=top]:-bottom-2.5 data-[side=inline-end]:-left-1 data-[side=right]:-left-1 data-[side=inline-end]:-translate-y-1/2 data-[side=inline-start]:-translate-y-1/2 data-[side=left]:-translate-y-1/2 data-[side=right]:-translate-y-1/2'
+
 interface NetworkSquareGridProps {
   kind: 'latency' | 'loss'
   points: readonly ServerCardMetricPoint[]
-  /** When false (e.g. offline cards), render markers without per-point tooltips. */
   tooltips?: boolean
+}
+
+interface ActiveMarker {
+  anchor: HTMLDivElement
+  index: number
 }
 
 function averageLossRatio(point: ServerCardMetricPoint): number | null {
@@ -32,8 +69,6 @@ function averageLossRatio(point: ServerCardMetricPoint): number | null {
   return point.targets.reduce((sum, target) => sum + target.lossRatio, 0) / point.targets.length
 }
 
-// Severity is the single source of truth for each square: color, data-severity and the
-// summary's severity counts all derive from it, so the grid can never disagree with itself.
 function getPointSeverity(point: ServerCardMetricPoint, kind: 'latency' | 'loss'): CombinedSeverity {
   if (kind === 'latency') {
     return getLatencyStatus({ latencyMs: point.value, failed: isLatencyFailure(averageLossRatio(point)) })
@@ -45,7 +80,6 @@ function formatSummaryValue(point: ServerCardMetricPoint | undefined, kind: 'lat
   if (point?.value == null) {
     return '-'
   }
-  // Loss point values are ratios (0..1), so the summary formats them as percentages.
   return kind === 'latency' ? `${point.value.toFixed(0)}ms` : `${(point.value * 100).toFixed(1)}%`
 }
 
@@ -74,91 +108,135 @@ function PointTooltip({ point, t }: { point: ServerCardMetricPoint; t: (key: str
   )
 }
 
-function markerStyle(severity: CombinedSeverity): CSSProperties {
-  return {
-    backgroundColor: getSeverityMarkerColor(severity),
-    height: `${MARKER_HEIGHT}px`,
-    width: `${MARKER_WIDTH}px`
+function findMarkerAnchor(target: EventTarget | null): ActiveMarker | null {
+  if (!(target instanceof HTMLElement)) {
+    return null
   }
+  const el = target.closest<HTMLDivElement>('[data-marker-index]')
+  if (!el) {
+    return null
+  }
+  const index = Number(el.dataset.markerIndex)
+  if (Number.isNaN(index)) {
+    return null
+  }
+  return { anchor: el, index }
 }
 
-export function NetworkSquareGrid({ points, kind, tooltips = true }: NetworkSquareGridProps) {
+export const NetworkSquareGrid = memo(function NetworkSquareGrid({
+  points,
+  kind,
+  tooltips = true
+}: NetworkSquareGridProps) {
   const { t } = useTranslation(['servers'])
-  const visible = points.toReversed()
-  // With identical marker geometry, color is the only visual severity channel, so the
-  // role="img" summary carries the per-severity breakdown for screen-reader users.
-  const severityCounts: Record<Exclude<CombinedSeverity, 'healthy'>, number> = {
-    warning: 0,
-    severe: 0,
-    failed: 0,
-    unknown: 0
-  }
-  for (const point of points) {
-    const severity = getPointSeverity(point, kind)
-    if (severity !== 'healthy') {
-      severityCounts[severity] += 1
-    }
-  }
-  const summary = t(kind === 'latency' ? 'card_latency_history_summary' : 'card_loss_history_summary', {
-    // The abnormal total is derived from the same counts (warning + severe + failed),
-    // so the summary can never disagree with the breakdown.
-    abnormal: severityCounts.warning + severityCounts.severe + severityCounts.failed,
-    failed: severityCounts.failed,
-    latest: formatSummaryValue(points.at(-1), kind),
-    samples: points.length,
-    severe: severityCounts.severe,
-    unknown: severityCounts.unknown,
-    warning: severityCounts.warning
-  })
+  const [active, setActive] = useState<ActiveMarker | null>(null)
 
-  // Every card renders ~30 markers per grid, so per-marker tab stops would drown the page's
-  // Tab order. Instead the grid is a single labelled image: assistive tech gets the summary,
-  // pointer users still get the per-marker tooltip (when enabled). `role="img"` makes the
-  // markers presentational, so they need no individual labels.
-  //
-  // TooltipTrigger must receive a host DOM node via `render={<div />}` so Base UI can
-  // merge hover/focus handlers. Custom components that do not forward props would silently
-  // disable tooltips on online cards.
+  const { summary, visible } = useMemo(() => {
+    const reversed = points.toReversed()
+    const severityCounts: Record<Exclude<CombinedSeverity, 'healthy'>, number> = {
+      warning: 0,
+      severe: 0,
+      failed: 0,
+      unknown: 0
+    }
+    const items = reversed.map((point) => {
+      const severity = getPointSeverity(point, kind)
+      if (severity !== 'healthy') {
+        severityCounts[severity] += 1
+      }
+      return { point, severity }
+    })
+    const text = t(kind === 'latency' ? 'card_latency_history_summary' : 'card_loss_history_summary', {
+      abnormal: severityCounts.warning + severityCounts.severe + severityCounts.failed,
+      failed: severityCounts.failed,
+      latest: formatSummaryValue(points.at(-1), kind),
+      samples: points.length,
+      severe: severityCounts.severe,
+      unknown: severityCounts.unknown,
+      warning: severityCounts.warning
+    })
+    return { summary: text, visible: items }
+  }, [points, kind, t])
+
+  const handlePointerMove = useCallback((event: PointerEvent<HTMLDivElement>) => {
+    const next = findMarkerAnchor(event.target)
+    setActive((prev) => {
+      if (next === null) {
+        return prev === null ? prev : null
+      }
+      if (prev?.index === next.index && prev.anchor === next.anchor) {
+        return prev
+      }
+      return next
+    })
+  }, [])
+
+  const handleFocus = useCallback((event: FocusEvent<HTMLDivElement>) => {
+    const next = findMarkerAnchor(event.target)
+    setActive((prev) => {
+      if (next === null) {
+        return prev === null ? prev : null
+      }
+      if (prev?.index === next.index && prev.anchor === next.anchor) {
+        return prev
+      }
+      return next
+    })
+  }, [])
+
+  const handleLeave = useCallback(() => {
+    setActive((prev) => (prev === null ? prev : null))
+  }, [])
+
+  const activePoint = tooltips && active !== null ? visible[active.index]?.point : undefined
+  const showTooltip = Boolean(active && activePoint && activePoint.targets.length > 0)
+
   return (
-    <div
-      aria-label={summary}
-      className="flex h-[18px] w-full flex-row-reverse overflow-hidden"
-      role="img"
-      style={{ gap: `${MARKER_GAP}px` }}
-    >
-      {visible.map((point) => {
-        const severity = getPointSeverity(point, kind)
-        // Offline (tooltips=false) and empty padding slots stay plain markers — no empty
-        // popovers. Online samples with target breakdowns keep interactive tooltips.
-        if (!(tooltips && point.targets.length > 0)) {
+    <>
+      <div
+        aria-label={summary}
+        className="flex h-[18px] w-full flex-row-reverse overflow-hidden"
+        onBlur={handleLeave}
+        onFocus={tooltips ? handleFocus : undefined}
+        onPointerLeave={handleLeave}
+        onPointerMove={tooltips ? handlePointerMove : undefined}
+        role="img"
+        style={GRID_STYLE}
+      >
+        {visible.map(({ point, severity }, index) => {
+          const hasTooltip = tooltips && point.targets.length > 0
           return (
             <div
               className="flex-none rounded-[1px]"
+              data-marker-index={hasTooltip ? index : undefined}
               data-severity={severity}
+              data-slot={hasTooltip ? 'tooltip-trigger' : undefined}
               data-testid="square"
               key={point.timestamp}
-              style={markerStyle(severity)}
+              style={MARKER_STYLES[severity]}
             />
           )
-        }
-        return (
-          <Tooltip key={point.timestamp}>
-            <TooltipTrigger
-              render={
-                <div
-                  className="flex-none rounded-[1px]"
-                  data-severity={severity}
-                  data-testid="square"
-                  style={markerStyle(severity)}
-                />
-              }
-            />
-            <TooltipContent className="grid min-w-48 gap-1.5" sideOffset={4}>
-              <PointTooltip point={point} t={t} />
-            </TooltipContent>
-          </Tooltip>
-        )
-      })}
-    </div>
+        })}
+      </div>
+      {showTooltip && active && activePoint && (
+        <TooltipPrimitive.Root data-slot="tooltip" open>
+          <TooltipPrimitive.Portal>
+            <TooltipPrimitive.Positioner
+              align="center"
+              alignOffset={0}
+              anchor={active.anchor}
+              className="isolate z-50"
+              side="top"
+              sideOffset={4}
+            >
+              <TooltipPrimitive.Popup className={TOOLTIP_POPUP_CLASS} data-slot="tooltip-content">
+                <PointTooltip point={activePoint} t={t} />
+                <TooltipPrimitive.Arrow className={TOOLTIP_ARROW_CLASS} />
+              </TooltipPrimitive.Popup>
+            </TooltipPrimitive.Positioner>
+          </TooltipPrimitive.Portal>
+        </TooltipPrimitive.Root>
+      )}
+    </>
   )
-}
+})
