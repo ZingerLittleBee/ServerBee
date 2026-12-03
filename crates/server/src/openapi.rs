@@ -191,6 +191,7 @@ impl Modify for SecurityAddon {
         crate::router::api::ping::get_records,
         // uptime
         crate::router::api::uptime::get_uptime_daily,
+        crate::router::api::uptime::get_uptime_daily_batch,
         // traceroute
         crate::router::api::traceroute::trigger_traceroute,
         crate::router::api::traceroute::get_traceroute_snapshot,
