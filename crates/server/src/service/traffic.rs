@@ -218,28 +218,32 @@ impl TrafficService {
         };
 
         let today = Utc::now().naive_utc().date();
-        let today_str = today.format("%Y-%m-%d").to_string();
-        let tomorrow_str = (today + Duration::days(1)).format("%Y-%m-%d").to_string();
+        let (hourly_in, hourly_out) = if start_date <= today && today <= end_date {
+            let today_str = today.format("%Y-%m-%d").to_string();
+            let tomorrow_str = (today + Duration::days(1)).format("%Y-%m-%d").to_string();
 
-        let hourly_result = db
-            .query_one(Statement::from_sql_and_values(
-                db.get_database_backend(),
-                "SELECT COALESCE(SUM(h.bytes_in), 0), COALESCE(SUM(h.bytes_out), 0) \
-                 FROM traffic_hourly h \
-                 WHERE h.server_id = $1 \
-                 AND h.hour >= $2 AND h.hour < $3 \
-                 AND NOT EXISTS (SELECT 1 FROM traffic_daily d WHERE d.server_id = h.server_id AND d.date = $2)",
-                [server_id.into(), today_str.into(), tomorrow_str.into()],
-            ))
-            .await?;
+            let hourly_result = db
+                .query_one(Statement::from_sql_and_values(
+                    db.get_database_backend(),
+                    "SELECT COALESCE(SUM(h.bytes_in), 0), COALESCE(SUM(h.bytes_out), 0) \
+                     FROM traffic_hourly h \
+                     WHERE h.server_id = $1 \
+                     AND h.hour >= $2 AND h.hour < $3 \
+                     AND NOT EXISTS (SELECT 1 FROM traffic_daily d WHERE d.server_id = h.server_id AND d.date = $2)",
+                    [server_id.into(), today_str.into(), tomorrow_str.into()],
+                ))
+                .await?;
 
-        let (hourly_in, hourly_out) = match hourly_result {
-            Some(row) => {
-                let bytes_in: i64 = row.try_get_by_index(0).unwrap_or(0);
-                let bytes_out: i64 = row.try_get_by_index(1).unwrap_or(0);
-                (bytes_in, bytes_out)
+            match hourly_result {
+                Some(row) => {
+                    let bytes_in: i64 = row.try_get_by_index(0).unwrap_or(0);
+                    let bytes_out: i64 = row.try_get_by_index(1).unwrap_or(0);
+                    (bytes_in, bytes_out)
+                }
+                None => (0, 0),
             }
-            None => (0, 0),
+        } else {
+            (0, 0)
         };
 
         Ok((daily_in + hourly_in, daily_out + hourly_out))
@@ -467,7 +471,6 @@ impl TrafficService {
         Ok(result)
     }
 
-    /// Cycle history for a server: iterate backwards through `count` billing cycles.
     pub async fn cycle_history(
         db: &DatabaseConnection,
         server_id: &str,
@@ -475,30 +478,103 @@ impl TrafficService {
         billing_start_day: Option<i32>,
         count: u32,
     ) -> Result<Vec<CycleTraffic>, AppError> {
-        let today = Utc::now().date_naive();
-        let mut result = Vec::new();
+        if count == 0 {
+            return Ok(Vec::new());
+        }
 
-        // Start from the current cycle
+        let today = Utc::now().date_naive();
+        let mut ranges: Vec<(NaiveDate, NaiveDate)> = Vec::with_capacity(count as usize);
         let (mut start, mut end) = get_cycle_range(billing_cycle, billing_start_day, today);
 
         for _ in 0..count {
-            let (bytes_in, bytes_out) =
-                Self::query_cycle_traffic(db, server_id, start, end).await?;
-
-            result.push(CycleTraffic {
-                period: format!("{} ~ {}", start.format("%Y-%m-%d"), end.format("%Y-%m-%d")),
-                start: start.format("%Y-%m-%d").to_string(),
-                end: end.format("%Y-%m-%d").to_string(),
-                bytes_in,
-                bytes_out,
-            });
-
-            // Move to the previous cycle: go to the day before `start`
+            ranges.push((start, end));
             let prev_day = start - Duration::days(1);
             let (prev_start, prev_end) =
                 get_cycle_range(billing_cycle, billing_start_day, prev_day);
             start = prev_start;
             end = prev_end;
+        }
+
+        let range_placeholders = vec!["(?, ?, ?)"; ranges.len()].join(", ");
+        let mut range_values: Vec<sea_orm::Value> = Vec::with_capacity(ranges.len() * 3 + 1);
+        for (idx, (range_start, range_end)) in ranges.iter().enumerate() {
+            range_values.push((idx as i64).into());
+            range_values.push(range_start.format("%Y-%m-%d").to_string().into());
+            range_values.push(range_end.format("%Y-%m-%d").to_string().into());
+        }
+        range_values.push(server_id.into());
+
+        let daily_sql = format!(
+            "WITH ranges(idx, start_date, end_date) AS (VALUES {range_placeholders}) \
+             SELECT r.idx, COALESCE(SUM(d.bytes_in), 0), COALESCE(SUM(d.bytes_out), 0) \
+             FROM ranges r \
+             LEFT JOIN traffic_daily d \
+               ON d.server_id = ? \
+              AND d.date >= r.start_date \
+              AND d.date <= r.end_date \
+             GROUP BY r.idx \
+             ORDER BY r.idx"
+        );
+        let daily_rows = db
+            .query_all(Statement::from_sql_and_values(
+                db.get_database_backend(),
+                daily_sql,
+                range_values,
+            ))
+            .await?;
+
+        let mut totals: Vec<(i64, i64)> = vec![(0, 0); ranges.len()];
+        for row in daily_rows {
+            let idx: i64 = row.try_get_by_index(0).unwrap_or(-1);
+            if let Some(slot) = usize::try_from(idx).ok().and_then(|i| totals.get_mut(i)) {
+                slot.0 = row.try_get_by_index(1).unwrap_or(0);
+                slot.1 = row.try_get_by_index(2).unwrap_or(0);
+            }
+        }
+
+        if ranges
+            .iter()
+            .any(|(range_start, range_end)| *range_start <= today && today <= *range_end)
+        {
+            let today_str = today.format("%Y-%m-%d").to_string();
+            let tomorrow_str = (today + Duration::days(1)).format("%Y-%m-%d").to_string();
+            let hourly_row = db
+                .query_one(Statement::from_sql_and_values(
+                    db.get_database_backend(),
+                    "SELECT COALESCE(SUM(h.bytes_in), 0), COALESCE(SUM(h.bytes_out), 0) \
+                     FROM traffic_hourly h \
+                     WHERE h.server_id = $1 \
+                       AND h.hour >= $2 AND h.hour < $3 \
+                       AND NOT EXISTS (SELECT 1 FROM traffic_daily d WHERE d.server_id = h.server_id AND d.date = $2)",
+                    [server_id.into(), today_str.into(), tomorrow_str.into()],
+                ))
+                .await?;
+
+            if let Some(row) = hourly_row {
+                let hourly_in: i64 = row.try_get_by_index(0).unwrap_or(0);
+                let hourly_out: i64 = row.try_get_by_index(1).unwrap_or(0);
+                for (idx, (range_start, range_end)) in ranges.iter().enumerate() {
+                    if *range_start <= today && today <= *range_end {
+                        totals[idx].0 += hourly_in;
+                        totals[idx].1 += hourly_out;
+                    }
+                }
+            }
+        }
+
+        let mut result = Vec::with_capacity(ranges.len());
+        for ((range_start, range_end), (bytes_in, bytes_out)) in
+            ranges.into_iter().zip(totals.into_iter())
+        {
+            let start_str = range_start.format("%Y-%m-%d").to_string();
+            let end_str = range_end.format("%Y-%m-%d").to_string();
+            result.push(CycleTraffic {
+                period: format!("{start_str} ~ {end_str}"),
+                start: start_str,
+                end: end_str,
+                bytes_in,
+                bytes_out,
+            });
         }
 
         Ok(result)

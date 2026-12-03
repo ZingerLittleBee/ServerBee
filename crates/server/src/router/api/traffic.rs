@@ -56,8 +56,8 @@ pub struct ServerDailyQuery {
     pub to: Option<String>,
 }
 
-/// Number of calendar dates in the default inclusive window (including `to`).
 const DEFAULT_DAILY_WINDOW_DAYS: i64 = 30;
+const MAX_CYCLE_HISTORY: u32 = 24;
 
 fn parse_query_date(value: &str, field: &str) -> Result<NaiveDate, AppError> {
     NaiveDate::parse_from_str(value, "%Y-%m-%d")
@@ -261,40 +261,22 @@ pub async fn get_traffic_cycle(
 ) -> Result<Json<ApiResponse<CycleResponse>>, AppError> {
     let server = ServerService::get_server(&state.db, &server_id).await?;
     let billing_cycle = server.billing_cycle.as_deref().unwrap_or("monthly");
-    let today = Utc::now().date_naive();
+    let total_count = q.history.unwrap_or(6).clamp(1, MAX_CYCLE_HISTORY);
 
-    // Current cycle
-    let (cycle_start, cycle_end) = get_cycle_range(billing_cycle, server.billing_start_day, today);
-    let (bytes_in, bytes_out) =
-        TrafficService::query_cycle_traffic(&state.db, &server_id, cycle_start, cycle_end).await?;
-
-    let current = CycleTraffic {
-        period: format!(
-            "{} ~ {}",
-            cycle_start.format("%Y-%m-%d"),
-            cycle_end.format("%Y-%m-%d")
-        ),
-        start: cycle_start.format("%Y-%m-%d").to_string(),
-        end: cycle_end.format("%Y-%m-%d").to_string(),
-        bytes_in,
-        bytes_out,
-    };
-
-    // Historical cycles (excluding current)
-    let history_count = q.history.unwrap_or(6);
-    let mut history = TrafficService::cycle_history(
+    let cycles = TrafficService::cycle_history(
         &state.db,
         &server_id,
         billing_cycle,
         server.billing_start_day,
-        history_count,
+        total_count,
     )
     .await?;
 
-    // cycle_history starts from the current cycle; remove it since we have it separately
-    if !history.is_empty() {
-        history.remove(0);
-    }
+    let mut iter = cycles.into_iter();
+    let current = iter
+        .next()
+        .ok_or_else(|| AppError::Internal("Failed to compute current billing cycle".to_string()))?;
+    let history: Vec<CycleTraffic> = iter.collect();
 
     ok(CycleResponse { current, history })
 }

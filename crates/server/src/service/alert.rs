@@ -612,26 +612,43 @@ impl AlertService {
             .await
             .map_err(AppError::from)?;
 
-        let mut result = Vec::new();
-        for state in states {
-            let server_name = server::Entity::find_by_id(&state.server_id)
-                .one(db)
+        let mut server_ids: Vec<&str> = states.iter().map(|s| s.server_id.as_str()).collect();
+        server_ids.sort_unstable();
+        server_ids.dedup();
+
+        let server_map: std::collections::HashMap<String, String> = if server_ids.is_empty() {
+            std::collections::HashMap::new()
+        } else {
+            server::Entity::find()
+                .filter(server::Column::Id.is_in(server_ids))
+                .all(db)
                 .await
                 .map_err(AppError::from)?
-                .map(|s| s.name)
-                .unwrap_or_else(|| "Unknown".to_string());
+                .into_iter()
+                .map(|s| (s.id, s.name))
+                .collect()
+        };
 
-            result.push(AlertStateResponse {
-                status: alert_status(&state).into(),
-                server_id: state.server_id,
-                server_name,
-                first_triggered_at: state.first_triggered_at,
-                last_notified_at: state.last_notified_at,
-                count: state.count,
-                resolved: state.resolved,
-                resolved_at: state.resolved_at,
-            });
-        }
+        let result = states
+            .into_iter()
+            .map(|state| {
+                let server_name = server_map
+                    .get(&state.server_id)
+                    .cloned()
+                    .unwrap_or_else(|| "Unknown".to_string());
+
+                AlertStateResponse {
+                    status: alert_status(&state).into(),
+                    server_id: state.server_id,
+                    server_name,
+                    first_triggered_at: state.first_triggered_at,
+                    last_notified_at: state.last_notified_at,
+                    count: state.count,
+                    resolved: state.resolved,
+                    resolved_at: state.resolved_at,
+                }
+            })
+            .collect();
         Ok(result)
     }
 
