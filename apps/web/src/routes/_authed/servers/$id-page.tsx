@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
 import { Container, Copy, FileText, Pencil, Share2, Terminal as TerminalIcon } from 'lucide-react'
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { ServerDetailSkeleton } from '@/components/boneyard/page-skeletons'
@@ -21,7 +21,7 @@ import { useAuth } from '@/hooks/use-auth'
 import { api } from '@/lib/api-client'
 import type { ServerResponse } from '@/lib/api-schema'
 import { CAP_DOCKER, CAP_FILE, CAP_TAILSCALE, CAP_TERMINAL, getEffectiveCapabilityEnabled } from '@/lib/capabilities'
-import { useLiveServers } from '@/lib/server-catalog'
+import { type ServerMetrics, useLiveServers } from '@/lib/server-catalog'
 import type { ServerDetailTab } from '@/lib/server-detail-nav'
 import { formatBytes } from '@/lib/utils'
 import { useUpgradeJobsStore } from '@/stores/upgrade-jobs-store'
@@ -206,9 +206,20 @@ export function ServerDetailPage() {
 
   const { data: server, isLoading: serverLoading } = useServer(id)
 
-  const { data: liveServers } = useLiveServers()
-  const liveHydrated = liveServers !== undefined
-  const liveData = liveServers?.find((s) => s.id === id)
+  const selectLiveSummary = useCallback(
+    (servers: ServerMetrics[]) => {
+      const live = servers.find((s) => s.id === id)
+      return {
+        hasTailscaleFeature: Boolean(live?.features?.includes('tailscale')),
+        online: live?.online ?? false,
+        tailscaleDnsName: live?.tailscale_dns_name,
+        tailscaleIpv4: live?.tailscale_ipv4
+      }
+    },
+    [id]
+  )
+  const { data: liveSummary } = useLiveServers({ select: selectLiveSummary })
+  const liveHydrated = liveSummary !== undefined
   const upgradeJob = useUpgradeJobsStore((state) => state.jobs.get(id))
   const isAdmin = user?.role === 'admin'
 
@@ -225,7 +236,7 @@ export function ServerDetailPage() {
   }
 
   const serverWithCaps = server as ServerResponse & ServerWithCaps
-  const isOnline = liveData?.online ?? false
+  const isOnline = liveSummary?.online ?? false
   const terminalEnabled = getEffectiveCapabilityEnabled(
     serverWithCaps.effective_capabilities,
     serverWithCaps.capabilities,
@@ -248,14 +259,14 @@ export function ServerDetailPage() {
   )
   const hasTailscale =
     Boolean(server.features?.includes('tailscale')) ||
-    Boolean(liveData?.features?.includes('tailscale')) ||
+    Boolean(liveSummary?.hasTailscaleFeature) ||
     Boolean(server.tailscale_ipv4) ||
-    Boolean(liveData?.tailscale_ipv4)
+    Boolean(liveSummary?.tailscaleIpv4)
   const tailscaleEnabled = tailscaleCapEnabled && hasTailscale
   const mergedServer: ServerResponse = {
     ...server,
-    tailscale_dns_name: server.tailscale_dns_name ?? liveData?.tailscale_dns_name,
-    tailscale_ipv4: server.tailscale_ipv4 ?? liveData?.tailscale_ipv4
+    tailscale_dns_name: server.tailscale_dns_name ?? liveSummary?.tailscaleDnsName,
+    tailscale_ipv4: server.tailscale_ipv4 ?? liveSummary?.tailscaleIpv4
   }
 
   return (

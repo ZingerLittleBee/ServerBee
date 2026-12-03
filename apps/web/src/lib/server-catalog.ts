@@ -1,4 +1,5 @@
 import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useCallback } from 'react'
 import { api } from '@/lib/api-client'
 import type { AgentAuthorityStateSummary, OutstandingEnrollmentSummary, ServerResponse } from '@/lib/api-schema'
 import { invalidateServerCosts } from '@/lib/server-cost-cache'
@@ -13,6 +14,10 @@ type TemporaryGrant = NonNullable<ServerResponse['temporary']>[number]
 
 interface CatalogQueryOptions {
   enabled?: boolean
+}
+
+export interface LiveServersQueryOptions<TData = ServerMetrics[]> extends CatalogQueryOptions {
+  select?: (servers: ServerMetrics[]) => TData
 }
 
 /**
@@ -599,15 +604,27 @@ export function projectServerCatalog(queryClient: QueryClient, event: ServerCata
   }
 }
 
-export function useLiveServers(options: CatalogQueryOptions = {}) {
-  return useQuery<ServerMetrics[]>({
+export function useLiveServers<TData = ServerMetrics[]>(options: LiveServersQueryOptions<TData> = {}) {
+  return useQuery<ServerMetrics[], Error, TData>({
     enabled: options.enabled ?? true,
     gcTime: Number.POSITIVE_INFINITY,
     queryFn: () => [],
     queryKey: LIVE_SERVERS_KEY,
     refetchOnMount: false,
     refetchOnWindowFocus: false,
+    select: options.select,
     staleTime: Number.POSITIVE_INFINITY
+  })
+}
+
+export function useLiveServer(serverId: string, options: CatalogQueryOptions = {}) {
+  const select = useCallback(
+    (servers: ServerMetrics[]) => servers.find((server) => server.id === serverId),
+    [serverId]
+  )
+  return useLiveServers({
+    enabled: (options.enabled ?? true) && serverId.length > 0,
+    select
   })
 }
 

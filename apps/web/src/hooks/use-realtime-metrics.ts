@@ -7,6 +7,7 @@ import { readLiveServers, type ServerMetrics, subscribeLiveServers } from '@/lib
 const MAX_BUFFER_SIZE = 200
 const TRIM_THRESHOLD = 250
 const RENDER_THROTTLE_MS = 2000
+const EMPTY_BUFFER: RealtimeDataPoint[] = []
 
 // Persist buffers across unmounts so route switches don't lose data
 const bufferCache = new WeakMap<QueryClient, Map<string, { buffer: RealtimeDataPoint[]; lastActive: number }>>()
@@ -89,16 +90,25 @@ function createRealtimeBufferState(queryClient: QueryClient, serverId: string): 
   }
 }
 
-export function useRealtimeMetrics(serverId: string): RealtimeDataPoint[] {
+export function useRealtimeMetrics(serverId: string, enabled = true): RealtimeDataPoint[] {
   const queryClient = useQueryClient()
   const stateRef = useRef<RealtimeBufferState | null>(null)
   const [, setTick] = useState(0)
 
-  if (!stateRef.current || stateRef.current.serverId !== serverId || stateRef.current.queryClient !== queryClient) {
+  if (!enabled) {
+    stateRef.current = null
+  } else if (
+    !stateRef.current ||
+    stateRef.current.serverId !== serverId ||
+    stateRef.current.queryClient !== queryClient
+  ) {
     stateRef.current = createRealtimeBufferState(queryClient, serverId)
   }
 
   useEffect(() => {
+    if (!enabled) {
+      return
+    }
     const state = stateRef.current
     if (!state) {
       return
@@ -157,7 +167,6 @@ export function useRealtimeMetrics(serverId: string): RealtimeDataPoint[] {
         clearTimeout(state.throttleTimer)
         state.throttleTimer = null
       }
-      // Persist buffer so route switches don't lose data
       if (state.buffer.length > 0) {
         cache.set(serverId, {
           buffer: state.buffer,
@@ -167,7 +176,7 @@ export function useRealtimeMetrics(serverId: string): RealtimeDataPoint[] {
         cache.delete(serverId)
       }
     }
-  }, [queryClient, serverId])
+  }, [enabled, queryClient, serverId])
 
-  return stateRef.current?.buffer ?? []
+  return enabled ? (stateRef.current?.buffer ?? EMPTY_BUFFER) : EMPTY_BUFFER
 }

@@ -35,7 +35,7 @@ import {
   makeTooltipFormatter,
   toMetricChartRow
 } from '@/lib/metric-chart-model'
-import { useLiveServers } from '@/lib/server-catalog'
+import { useLiveServer } from '@/lib/server-catalog'
 import { type RangeKey, rangesForVariant, resolveRange, type TimeRange } from '@/lib/server-detail-nav'
 import { cn, formatBytes, isoWindow } from '@/lib/utils'
 import { computeAggregateUptime } from '@/lib/widget-helpers'
@@ -120,9 +120,9 @@ function useAdminGpuRecords(
 // Pulls the live-traffic strip data from the WS-driven server catalog.
 // Public variant intentionally does not subscribe; the strip falls back to
 // the snapshot in `PublicServerDetail.metrics`.
-function useLiveServerMetrics(serverId: string, isAdminVariant: boolean) {
-  const { data: liveServers } = useLiveServers({ enabled: isAdminVariant })
-  return liveServers?.find((s) => s.id === serverId)
+function useLiveServerMetrics(serverId: string, enabled: boolean) {
+  const { data } = useLiveServer(serverId, { enabled })
+  return Array.isArray(data) ? undefined : data
 }
 
 export function ServerDetailContent(props: ServerDetailContentProps) {
@@ -142,9 +142,9 @@ export function ServerDetailContent(props: ServerDetailContentProps) {
     isRealtime,
     isMetricsTabActive
   )
-  const realtimeData = useRealtimeMetrics(isMetricsTabActive && isAdminVariant && isRealtime ? serverId : '')
+  const realtimeData = useRealtimeMetrics(serverId, isAdminVariant && isRealtime && isMetricsTabActive)
   const { data: gpuRecords } = useAdminGpuRecords(serverId, range, isAdminVariant, isRealtime, isMetricsTabActive)
-  const liveData = useLiveServerMetrics(serverId, isAdminVariant)
+  const liveData = useLiveServerMetrics(serverId, isAdminVariant && isMetricsTabActive)
 
   const memTotal = server.mem_total ?? 0
   const diskTotal = server.disk_total ?? 0
