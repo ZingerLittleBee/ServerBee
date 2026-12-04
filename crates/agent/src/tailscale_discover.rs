@@ -348,26 +348,98 @@ fn peer_candidate_urls(peer: &TailscalePeerInfo) -> Vec<String> {
     urls
 }
 
+fn url_host_matches_peer(parsed: &reqwest::Url, peer: &TailscalePeerInfo) -> bool {
+    match parsed.host() {
+        Some(url::Host::Ipv4(v4)) => peer.tailscale_ips.iter().any(|raw| {
+            strip_cidr(raw)
+                .parse::<Ipv4Addr>()
+                .is_ok_and(|peer_v4| peer_v4 == v4)
+        }),
+        Some(url::Host::Ipv6(v6)) => peer.tailscale_ips.iter().any(|raw| {
+            strip_cidr(raw)
+                .parse::<Ipv6Addr>()
+                .is_ok_and(|peer_v6| peer_v6 == v6)
+        }),
+        Some(url::Host::Domain(domain)) => {
+            let normalized_domain = domain.trim().trim_end_matches('.');
+            if normalized_domain.is_empty() {
+                return false;
+            }
+            peer.dns_name
+                .as_deref()
+                .map(|dns| dns.trim().trim_end_matches('.'))
+                .filter(|dns| !dns.is_empty())
+                .is_some_and(|peer_dns| normalized_domain.eq_ignore_ascii_case(peer_dns))
+        }
+        None => false,
+    }
+}
+
+fn validate_discovered_url(raw: &str, peer: Option<&TailscalePeerInfo>) -> Option<String> {
+    if raw.chars().any(char::is_control) {
+        return None;
+    }
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return None;
+    }
+    if let Some(peer) = peer
+        && !url_host_matches_peer(&parsed, peer)
+    {
+        return None;
+    }
+    let canonical = parsed.as_str().trim_end_matches('/').to_string();
+    if canonical.chars().any(char::is_control) {
+        return None;
+    }
+    Some(canonical)
+}
+
+fn build_discovery_http_client() -> Result<reqwest::Client, TailscaleDiscoverError> {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(2))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|err| TailscaleDiscoverError::HttpClient(err.to_string()))
+}
+
 fn resolve_discovered_server(
     base_url: &str,
     well_known: WellKnownServerBeeResponse,
+    peer: Option<&TailscalePeerInfo>,
 ) -> Option<DiscoveredServer> {
     if well_known.service != "serverbee-server" || !well_known.discovery_enabled {
         return None;
     }
+    if base_url.chars().any(char::is_control)
+        || well_known.server_url.chars().any(char::is_control)
+        || well_known.knock_url.chars().any(char::is_control)
+    {
+        return None;
+    }
     let normalized_base = normalize_http_url(base_url);
-    let server_url = normalize_http_url(&well_known.server_url);
-    let knock_url = normalize_http_url(&well_known.knock_url);
+    let validated_base = validate_discovered_url(&normalized_base, peer)?;
 
-    let resolved_knock = if knock_url.is_empty() {
-        normalized_base.clone()
+    let resolved_knock = if well_known.knock_url.trim().is_empty() {
+        validated_base.clone()
     } else {
-        knock_url
+        validate_discovered_url(&well_known.knock_url, peer)?
     };
-    let resolved_server = if server_url.is_empty() {
+    let resolved_server = if well_known.server_url.trim().is_empty() {
         resolved_knock.clone()
     } else {
-        server_url
+        validate_discovered_url(&well_known.server_url, peer)?
     };
 
     Some(DiscoveredServer {
@@ -380,23 +452,24 @@ async fn probe_well_known(
     client: &reqwest::Client,
     base_url: &str,
     timeout: Duration,
+    peer: Option<&TailscalePeerInfo>,
 ) -> Option<DiscoveredServer> {
     let normalized_base = normalize_http_url(base_url);
-    if normalized_base.is_empty() {
-        return None;
-    }
-    let url = format!("{normalized_base}/.well-known/serverbee");
+    let validated_base = validate_discovered_url(&normalized_base, peer)?;
+    let url = format!("{validated_base}/.well-known/serverbee");
     let response = client.get(&url).timeout(timeout).send().await.ok()?;
     if !response.status().is_success() {
         return None;
     }
     let parsed: WellKnownServerBeeResponse = response.json().await.ok()?;
-    resolve_discovered_server(&normalized_base, parsed)
+    resolve_discovered_server(&validated_base, parsed, peer)
 }
 
 async fn probe_explicit_server(client: &reqwest::Client, raw_url: &str) -> DiscoveredServer {
     let normalized = normalize_http_url(raw_url);
-    if let Some(discovered) = probe_well_known(client, &normalized, EXPLICIT_PROBE_TIMEOUT).await {
+    if let Some(discovered) =
+        probe_well_known(client, &normalized, EXPLICIT_PROBE_TIMEOUT, None).await
+    {
         return discovered;
     }
     DiscoveredServer {
@@ -408,7 +481,7 @@ async fn probe_explicit_server(client: &reqwest::Client, raw_url: &str) -> Disco
 async fn probe_peer_tier(
     client: &reqwest::Client,
     peers: Vec<TailscalePeerInfo>,
-) -> Option<DiscoveredServer> {
+) -> Option<(DiscoveredServer, TailscalePeerInfo)> {
     if peers.is_empty() {
         return None;
     }
@@ -426,9 +499,9 @@ async fn probe_peer_tier(
             let _permit = semaphore.acquire_owned().await.ok()?;
             for base_url in candidates {
                 if let Some(discovered) =
-                    probe_well_known(&client, &base_url, AUTO_PROBE_TIMEOUT).await
+                    probe_well_known(&client, &base_url, AUTO_PROBE_TIMEOUT, Some(&peer)).await
                 {
-                    return Some(discovered);
+                    return Some((discovered, peer));
                 }
             }
             None
@@ -448,7 +521,7 @@ async fn probe_peer_tier(
 async fn discover_server_from_peers(
     client: &reqwest::Client,
     peers: &[TailscalePeerInfo],
-) -> Option<DiscoveredServer> {
+) -> Option<(DiscoveredServer, TailscalePeerInfo)> {
     let (p0, p1, p2) = partition_discovery_peers(peers);
     if let Some(found) = probe_peer_tier(client, p0).await {
         return Some(found);
@@ -703,13 +776,19 @@ fn persist_updated_server_url(
     config: &mut AgentConfig,
     config_path: &Path,
     new_url: Option<String>,
+    peer: Option<&TailscalePeerInfo>,
 ) -> Result<(), TailscaleDiscoverError> {
     if let Some(raw_url) = new_url {
-        let normalized = normalize_http_url(&raw_url);
-        if !normalized.is_empty() && normalized != config.server_url {
-            run_token_store::persist_server_url(config_path, &normalized)
+        let Some(validated) = validate_discovered_url(&raw_url, peer) else {
+            tracing::warn!(
+                "Ignoring invalid or unverified server_url returned after Tailscale approval"
+            );
+            return Ok(());
+        };
+        if validated != config.server_url {
+            run_token_store::persist_server_url(config_path, &validated)
                 .map_err(|err| TailscaleDiscoverError::Persistence(err.to_string()))?;
-            config.server_url = normalized;
+            config.server_url = validated;
         }
     }
     Ok(())
@@ -720,10 +799,7 @@ pub async fn discover_and_enroll(
     local_capabilities: u32,
     explicit_server_url_override: bool,
 ) -> Result<DiscoveryOutcome, TailscaleDiscoverError> {
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(2))
-        .build()
-        .map_err(|err| TailscaleDiscoverError::HttpClient(err.to_string()))?;
+    let client = build_discovery_http_client()?;
 
     let config_path = PathBuf::from(AgentConfig::config_path_for_persistence());
     let mut use_configured_server_url = !config.server_url.trim().is_empty();
@@ -731,22 +807,26 @@ pub async fn discover_and_enroll(
     loop {
         let (report, self_tailscale_ip) = wait_for_ready_tailscale(config).await;
 
-        let discovered = if use_configured_server_url && !config.server_url.trim().is_empty() {
-            probe_explicit_server(&client, &config.server_url).await
-        } else {
-            match discover_server_from_peers(&client, &report.peers).await {
-                Some(found) => found,
-                None => {
-                    tracing::warn!(
-                        peer_count = report.peers.len(),
-                        "No ServerBee server discovered on Tailnet; retrying in {}s",
-                        DISCOVERY_RETRY_DELAY.as_secs()
-                    );
-                    tokio::time::sleep(DISCOVERY_RETRY_DELAY).await;
-                    continue;
+        let (discovered, discovered_peer) =
+            if use_configured_server_url && !config.server_url.trim().is_empty() {
+                (probe_explicit_server(&client, &config.server_url).await, None)
+            } else {
+                match discover_server_from_peers(&client, &report.peers).await {
+                    Some((found, peer)) => (found, Some(peer)),
+                    None => {
+                        tracing::warn!(
+                            peer_count = report.peers.len(),
+                            "No ServerBee server discovered on Tailnet; retrying in {}s",
+                            DISCOVERY_RETRY_DELAY.as_secs()
+                        );
+                        tokio::time::sleep(DISCOVERY_RETRY_DELAY).await;
+                        continue;
+                    }
                 }
-            }
-        };
+            };
+
+        write_pending_knock_marker_at(&config.capabilities.state_dir, &config_path)
+            .map_err(|err| TailscaleDiscoverError::Persistence(err.to_string()))?;
 
         register::stage_run_token(config)
             .map_err(|err| TailscaleDiscoverError::Persistence(err.to_string()))?;
@@ -754,9 +834,6 @@ pub async fn discover_and_enroll(
         run_token_store::persist_server_url(&config_path, &discovered.server_url)
             .map_err(|err| TailscaleDiscoverError::Persistence(err.to_string()))?;
         config.server_url = discovered.server_url.clone();
-
-        write_pending_knock_marker_at(&config.capabilities.state_dir, &config_path)
-            .map_err(|err| TailscaleDiscoverError::Persistence(err.to_string()))?;
 
         let local_sas = derive_tailscale_sas(&self_tailscale_ip, &config.token);
         let mut consecutive_knock_failures: u32 = 0;
@@ -802,7 +879,12 @@ pub async fn discover_and_enroll(
             }
 
             if knock.already_approved {
-                persist_updated_server_url(config, &config_path, knock.server_url)?;
+                persist_updated_server_url(
+                    config,
+                    &config_path,
+                    knock.server_url,
+                    discovered_peer.as_ref(),
+                )?;
                 clear_pending_knock_marker_at(&config.capabilities.state_dir, &config_path);
                 let server_id = knock.server_id.unwrap_or_else(|| "unknown".to_string());
                 println!("Tailscale discovery approved (server_id={server_id})");
@@ -813,8 +895,7 @@ pub async fn discover_and_enroll(
             let banner_server_url = knock
                 .server_url
                 .as_deref()
-                .map(normalize_http_url)
-                .filter(|url| !url.is_empty())
+                .and_then(|raw| validate_discovered_url(raw, discovered_peer.as_ref()))
                 .unwrap_or_else(|| config.server_url.clone());
             print_discovery_banner(&banner_server_url, &local_sas);
 
@@ -823,7 +904,12 @@ pub async fn discover_and_enroll(
                     server_id,
                     server_url,
                 } => {
-                    persist_updated_server_url(config, &config_path, server_url)?;
+                    persist_updated_server_url(
+                        config,
+                        &config_path,
+                        server_url,
+                        discovered_peer.as_ref(),
+                    )?;
                     clear_pending_knock_marker_at(&config.capabilities.state_dir, &config_path);
                     println!("Tailscale discovery approved (server_id={server_id})");
                     let _ = std::io::stdout().flush();

@@ -5,7 +5,15 @@ use std::path::Path;
 
 use anyhow::Context;
 
-fn render_top_level_string(existing: &str, key: &str, value: &str) -> String {
+fn validate_toml_string_value(key: &str, value: &str) -> anyhow::Result<()> {
+    if value.chars().any(char::is_control) {
+        anyhow::bail!("refusing to persist {key}: value contains control characters");
+    }
+    Ok(())
+}
+
+fn render_top_level_string(existing: &str, key: &str, value: &str) -> anyhow::Result<String> {
+    validate_toml_string_value(key, value)?;
     let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
     let assignment = format!("{key} = \"{escaped}\"");
     let had_trailing_newline = existing.ends_with('\n');
@@ -29,7 +37,7 @@ fn render_top_level_string(existing: &str, key: &str, value: &str) -> String {
     if had_trailing_newline {
         rendered.push('\n');
     }
-    rendered
+    Ok(rendered)
 }
 
 fn is_top_level_key_line(line: &str, key: &str) -> bool {
@@ -68,12 +76,13 @@ fn persist_top_level_string(
     value: &str,
     temp_tag: &str,
 ) -> anyhow::Result<()> {
+    validate_toml_string_value(key, value)?;
     let existing = if path.exists() {
         fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))?
     } else {
         String::new()
     };
-    let rendered = render_top_level_string(&existing, key, value);
+    let rendered = render_top_level_string(&existing, key, value)?;
 
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let file_name = path.file_name().unwrap_or_else(|| OsStr::new("agent.toml"));
