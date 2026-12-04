@@ -975,7 +975,13 @@ const en: LandingCopy = {
       monitors: ['expires in 43 d', 'A record unchanged', '200, keyword found', 'port 443 open', 'expires in 212 d'],
       security: { blocked: 'blocked', blocklist: 'nftables blocklist', failed: 'failed logins' },
       status: { ago: '90 days ago', today: 'today' },
-      tailscale: { approved: 'approved', direct: 'direct', panel: 'panel', relayed: 'relayed', tailnet: 'tailnet only' },
+      tailscale: {
+        approved: 'approved',
+        direct: 'direct',
+        panel: 'panel',
+        relayed: 'relayed',
+        tailnet: 'tailnet only'
+      },
       traffic: {
         cycle: 'this cycle',
         forecast: 'forecast',
