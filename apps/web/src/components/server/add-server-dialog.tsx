@@ -1358,8 +1358,8 @@ export function AddServerDialog({
           onToggleCap={toggleCap}
           overviewFetching={overviewFetching}
           overviewLoading={overviewLoading}
-          replayOffer={replayOffer}
           replaceReplayPending={replaceReplayOfferMutation.isPending}
+          replayOffer={replayOffer}
           sshDefaultUser={sshDefaultUser}
           sshDeployDevice={sshDeployDevice}
           sshDeployEnabled={sshDeployEnabled}
