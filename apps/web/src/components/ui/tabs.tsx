@@ -234,7 +234,7 @@ export function TabsContent({
     setHasBeenActive(true)
   }
 
-  if (!active && !hasBeenActive) {
+  if (!(active || hasBeenActive)) {
     return null
   }
 

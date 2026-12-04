@@ -143,77 +143,77 @@ export function TailscalePeersTable({ peers }: TailscalePeersTableProps) {
 
       <Table containerClassName="max-h-[520px] rounded-lg border">
         <TableHeader className="sticky top-0 z-10 bg-background">
+          <TableRow>
+            <TableHead>{t('peers.table.peer')}</TableHead>
+            <TableHead>{t('peers.table.os')}</TableHead>
+            <TableHead>{t('peers.table.ip')}</TableHead>
+            <TableHead>{t('peers.table.connection')}</TableHead>
+            <TableHead className="text-right">{t('peers.table.traffic')}</TableHead>
+            <TableHead className="text-right">{t('peers.table.lastHandshake')}</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {filteredPeers.length === 0 ? (
             <TableRow>
-              <TableHead>{t('peers.table.peer')}</TableHead>
-              <TableHead>{t('peers.table.os')}</TableHead>
-              <TableHead>{t('peers.table.ip')}</TableHead>
-              <TableHead>{t('peers.table.connection')}</TableHead>
-              <TableHead className="text-right">{t('peers.table.traffic')}</TableHead>
-              <TableHead className="text-right">{t('peers.table.lastHandshake')}</TableHead>
+              <TableCell className="py-8 text-center text-muted-foreground" colSpan={6}>
+                {search || filter !== 'all' ? t('peers.noFilterMatch') : t('peers.empty')}
+              </TableCell>
             </TableRow>
-          </TableHeader>
-          <TableBody>
-            {filteredPeers.length === 0 ? (
-              <TableRow>
-                <TableCell className="py-8 text-center text-muted-foreground" colSpan={6}>
-                  {search || filter !== 'all' ? t('peers.noFilterMatch') : t('peers.empty')}
-                </TableCell>
-              </TableRow>
-            ) : (
-              filteredPeers.map((peer) => (
-                <TableRow key={peer.id}>
-                  <TableCell>
-                    <div className="flex items-center gap-2">
-                      <span
-                        aria-hidden="true"
-                        className={`size-2 shrink-0 rounded-full ${peer.online ? 'bg-emerald-500' : 'bg-muted-foreground/40'}`}
-                      />
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-medium">{peer.host_name}</span>
-                          {peer.exit_node && (
-                            <Badge className="text-[10px]" variant="default">
-                              {t('peers.exitNodeBadge')}
-                            </Badge>
-                          )}
-                          {!peer.exit_node && peer.exit_node_option && (
-                            <Badge className="text-[10px]" variant="outline">
-                              {t('peers.exitNodeOptionBadge')}
-                            </Badge>
-                          )}
-                        </div>
-                        {peer.dns_name && (
-                          <div className="truncate font-mono text-muted-foreground text-xs">{peer.dns_name}</div>
+          ) : (
+            filteredPeers.map((peer) => (
+              <TableRow key={peer.id}>
+                <TableCell>
+                  <div className="flex items-center gap-2">
+                    <span
+                      aria-hidden="true"
+                      className={`size-2 shrink-0 rounded-full ${peer.online ? 'bg-emerald-500' : 'bg-muted-foreground/40'}`}
+                    />
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-medium">{peer.host_name}</span>
+                        {peer.exit_node && (
+                          <Badge className="text-[10px]" variant="default">
+                            {t('peers.exitNodeBadge')}
+                          </Badge>
+                        )}
+                        {!peer.exit_node && peer.exit_node_option && (
+                          <Badge className="text-[10px]" variant="outline">
+                            {t('peers.exitNodeOptionBadge')}
+                          </Badge>
                         )}
                       </div>
+                      {peer.dns_name && (
+                        <div className="truncate font-mono text-muted-foreground text-xs">{peer.dns_name}</div>
+                      )}
                     </div>
-                  </TableCell>
-                  <TableCell className="text-muted-foreground">{peer.os || '—'}</TableCell>
-                  <TableCell className="font-mono text-xs">
-                    {peer.tailscale_ips.length > 0 ? (
-                      <div className="space-y-0.5">
-                        {peer.tailscale_ips.map((ip) => (
-                          <div key={ip}>{ip}</div>
-                        ))}
-                      </div>
-                    ) : (
-                      '—'
-                    )}
-                  </TableCell>
-                  <TableCell>
-                    <ConnectionModeBadge peer={peer} t={t} />
-                  </TableCell>
-                  <TableCell className="text-right font-mono text-muted-foreground text-xs tabular-nums">
-                    {formatBytes(peer.rx_bytes)} / {formatBytes(peer.tx_bytes)}
-                  </TableCell>
-                  <TableCell className="text-right text-muted-foreground text-xs tabular-nums">
-                    {formatRelativeHandshake(peer.last_handshake, t)}
-                  </TableCell>
-                </TableRow>
-              ))
-            )}
-          </TableBody>
-        </Table>
+                  </div>
+                </TableCell>
+                <TableCell className="text-muted-foreground">{peer.os || '—'}</TableCell>
+                <TableCell className="font-mono text-xs">
+                  {peer.tailscale_ips.length > 0 ? (
+                    <div className="space-y-0.5">
+                      {peer.tailscale_ips.map((ip) => (
+                        <div key={ip}>{ip}</div>
+                      ))}
+                    </div>
+                  ) : (
+                    '—'
+                  )}
+                </TableCell>
+                <TableCell>
+                  <ConnectionModeBadge peer={peer} t={t} />
+                </TableCell>
+                <TableCell className="text-right font-mono text-muted-foreground text-xs tabular-nums">
+                  {formatBytes(peer.rx_bytes)} / {formatBytes(peer.tx_bytes)}
+                </TableCell>
+                <TableCell className="text-right text-muted-foreground text-xs tabular-nums">
+                  {formatRelativeHandshake(peer.last_handshake, t)}
+                </TableCell>
+              </TableRow>
+            ))
+          )}
+        </TableBody>
+      </Table>
     </div>
   )
 }

@@ -394,7 +394,7 @@ function TracerouteContent({ serverId }: { serverId: string }) {
   const wsConnected = wsCtx?.connectionState === 'connected'
 
   const stream = liveStream ?? (streamSnapshot?.request_id === traceRequestId ? streamSnapshot : null)
-  const shouldPollRecord = !selectedRecordId && !wsConnected
+  const shouldPollRecord = !(selectedRecordId || wsConnected)
   const { data: polled, isFetching: isFetchingRecord } = useTracerouteRecord(
     serverId,
     selectedRecordId ?? (stream?.completed ? null : traceRequestId),

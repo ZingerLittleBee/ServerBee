@@ -280,27 +280,27 @@ export function TailscaleDevicesSection({ isAdmin, isLoading, overview }: Tailsc
 
       <Table containerClassName="max-h-[540px] rounded-lg border">
         <TableHeader className="sticky top-0 z-10 bg-background">
+          <TableRow>
+            <TableHead>{t('settings.devices.table.device')}</TableHead>
+            <TableHead>{t('settings.devices.table.linkedServer')}</TableHead>
+            <TableHead>{t('settings.devices.table.addresses')}</TableHead>
+            <TableHead>{t('settings.devices.table.osVersion')}</TableHead>
+            <TableHead>{t('settings.devices.table.keyExpiry')}</TableHead>
+            <TableHead className="text-right">{t('settings.devices.table.lastSeen')}</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {filteredDevices.length === 0 ? (
             <TableRow>
-              <TableHead>{t('settings.devices.table.device')}</TableHead>
-              <TableHead>{t('settings.devices.table.linkedServer')}</TableHead>
-              <TableHead>{t('settings.devices.table.addresses')}</TableHead>
-              <TableHead>{t('settings.devices.table.osVersion')}</TableHead>
-              <TableHead>{t('settings.devices.table.keyExpiry')}</TableHead>
-              <TableHead className="text-right">{t('settings.devices.table.lastSeen')}</TableHead>
+              <TableCell className="py-8 text-center text-muted-foreground" colSpan={6}>
+                {search ? t('settings.devices.noFilterMatch') : t('settings.devices.empty')}
+              </TableCell>
             </TableRow>
-          </TableHeader>
-          <TableBody>
-            {filteredDevices.length === 0 ? (
-              <TableRow>
-                <TableCell className="py-8 text-center text-muted-foreground" colSpan={6}>
-                  {search ? t('settings.devices.noFilterMatch') : t('settings.devices.empty')}
-                </TableCell>
-              </TableRow>
-            ) : (
-              filteredDevices.map((device) => <TailnetDeviceRow device={device} key={device.id} t={t} />)
-            )}
-          </TableBody>
-        </Table>
+          ) : (
+            filteredDevices.map((device) => <TailnetDeviceRow device={device} key={device.id} t={t} />)
+          )}
+        </TableBody>
+      </Table>
     </div>
   )
 }

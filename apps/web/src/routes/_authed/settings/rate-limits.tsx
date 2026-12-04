@@ -206,56 +206,56 @@ function RateLimitsPage() {
         {!isLoading && data && data.entries.length > 0 && (
           <Table containerClassName="rounded-md border">
             <TableHeader className="sticky top-0 z-10 bg-background">
-                <TableRow>
-                  <TableHead>{t('rate_limit.column_scope')}</TableHead>
-                  <TableHead>{t('rate_limit.column_ip')}</TableHead>
-                  <TableHead>{t('rate_limit.column_count')}</TableHead>
-                  <TableHead>{t('rate_limit.column_window_start')}</TableHead>
-                  <TableHead>{t('rate_limit.column_remaining')}</TableHead>
-                  <TableHead>{t('rate_limit.column_status')}</TableHead>
-                  <TableHead className="text-right">{t('rate_limit.column_actions')}</TableHead>
+              <TableRow>
+                <TableHead>{t('rate_limit.column_scope')}</TableHead>
+                <TableHead>{t('rate_limit.column_ip')}</TableHead>
+                <TableHead>{t('rate_limit.column_count')}</TableHead>
+                <TableHead>{t('rate_limit.column_window_start')}</TableHead>
+                <TableHead>{t('rate_limit.column_remaining')}</TableHead>
+                <TableHead>{t('rate_limit.column_status')}</TableHead>
+                <TableHead className="text-right">{t('rate_limit.column_actions')}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {data.entries.map((entry) => (
+                <TableRow key={`${entry.scope}-${entry.ip}`}>
+                  <TableCell>
+                    <Badge variant={entry.scope === 'register' ? 'default' : 'outline'}>
+                      {entry.scope === 'register' ? t('rate_limit.scope_register') : t('rate_limit.scope_login')}
+                    </Badge>
+                  </TableCell>
+                  <TableCell className="font-mono text-xs">{entry.ip}</TableCell>
+                  <TableCell className="tabular-nums">
+                    {entry.count} / {entry.max}
+                  </TableCell>
+                  <TableCell className="text-muted-foreground text-xs">
+                    {formatTimestamp(entry.window_start)}
+                  </TableCell>
+                  <TableCell className="text-xs tabular-nums">
+                    {formatSecondsRemaining(entry.seconds_remaining)}
+                  </TableCell>
+                  <TableCell>
+                    {entry.blocked ? (
+                      <Badge variant="destructive">{t('rate_limit.status_blocked')}</Badge>
+                    ) : (
+                      <Badge variant="secondary">{t('rate_limit.status_active')}</Badge>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <Button
+                      disabled={resetMutation.isPending}
+                      onClick={() => handleResetOne(entry)}
+                      size="sm"
+                      variant="outline"
+                    >
+                      <ShieldOff className="mr-2 size-4" />
+                      {t('rate_limit.unblock')}
+                    </Button>
+                  </TableCell>
                 </TableRow>
-              </TableHeader>
-              <TableBody>
-                {data.entries.map((entry) => (
-                  <TableRow key={`${entry.scope}-${entry.ip}`}>
-                    <TableCell>
-                      <Badge variant={entry.scope === 'register' ? 'default' : 'outline'}>
-                        {entry.scope === 'register' ? t('rate_limit.scope_register') : t('rate_limit.scope_login')}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="font-mono text-xs">{entry.ip}</TableCell>
-                    <TableCell className="tabular-nums">
-                      {entry.count} / {entry.max}
-                    </TableCell>
-                    <TableCell className="text-muted-foreground text-xs">
-                      {formatTimestamp(entry.window_start)}
-                    </TableCell>
-                    <TableCell className="text-xs tabular-nums">
-                      {formatSecondsRemaining(entry.seconds_remaining)}
-                    </TableCell>
-                    <TableCell>
-                      {entry.blocked ? (
-                        <Badge variant="destructive">{t('rate_limit.status_blocked')}</Badge>
-                      ) : (
-                        <Badge variant="secondary">{t('rate_limit.status_active')}</Badge>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Button
-                        disabled={resetMutation.isPending}
-                        onClick={() => handleResetOne(entry)}
-                        size="sm"
-                        variant="outline"
-                      >
-                        <ShieldOff className="mr-2 size-4" />
-                        {t('rate_limit.unblock')}
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+              ))}
+            </TableBody>
+          </Table>
         )}
       </div>
     </PageBody>

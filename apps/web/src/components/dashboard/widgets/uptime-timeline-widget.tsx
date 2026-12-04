@@ -65,7 +65,12 @@ export function UptimeTimelineWidget({ config, servers }: UptimeTimelineWidgetPr
     return map
   }, [servers])
 
-  const isLoading = serverIds.length === 1 ? singleQuery.isLoading : serverIds.length > 1 ? batchQuery.isLoading : false
+  let isLoading = false
+  if (serverIds.length === 1) {
+    isLoading = singleQuery.isLoading
+  } else if (serverIds.length > 1) {
+    isLoading = batchQuery.isLoading
+  }
 
   const title = t('widgets.uptimeTimeline.title')
   const rangeLabel = t('widgets.common.range.days', { count: days })
