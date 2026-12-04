@@ -1,5 +1,6 @@
 ---
 import Heading from '@/components/heading.astro'
+import OutLink from '@/components/out-link.astro'
 import Sketch from '@/components/sketch.astro'
 import { landingCopy } from '@/i18n/copy'
 import type { Lang } from '@/lib/site'
@@ -41,6 +42,7 @@ function clauses(text: string): { clause: string; whole: boolean }[] {
                   <Sketch id={item.id} lang={lang} />
                   <h4>{item.t}</h4>
                   <p>{clauses(item.d).map(({ clause, whole }) => (whole ? <span class="clause">{clause}</span> : clause))}</p>
+                  {item.link && <OutLink href={item.link.href}>{item.link.label}</OutLink>}
                 </li>
               ))}
             </ul>
