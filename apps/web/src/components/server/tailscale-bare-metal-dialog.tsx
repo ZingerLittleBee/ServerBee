@@ -718,6 +718,124 @@ function useBareMetalTracking({
   ])
 }
 
+function BareMetalModeSelector({
+  mode,
+  onSelectMode,
+  t
+}: {
+  mode: BareMetalOnboardingMode
+  onSelectMode: (mode: BareMetalOnboardingMode) => void
+  t: TFunction
+}) {
+  return (
+    <div className="space-y-2">
+      <p className="font-medium text-xs">{t('bareMetal.modeLabel')}</p>
+      <div className="grid gap-2.5 sm:grid-cols-2">
+        <button
+          className={cn(
+            'flex flex-col gap-1 rounded-lg border p-3 text-left transition-colors',
+            mode === 'knock' ? 'border-primary bg-primary/5 ring-1 ring-primary' : 'border-border hover:bg-muted/40'
+          )}
+          onClick={() => onSelectMode('knock')}
+          type="button"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium text-sm">{t('bareMetal.modeKnockTitle')}</span>
+            <Badge
+              className="border-emerald-500/30 bg-emerald-500/10 text-[10px] text-emerald-700 dark:text-emerald-400"
+              variant="outline"
+            >
+              {t('discovery.conflict.recommendedBadge')}
+            </Badge>
+          </div>
+          <p className="text-muted-foreground text-xs">{t('bareMetal.modeKnockDesc')}</p>
+        </button>
+
+        <button
+          className={cn(
+            'flex flex-col gap-1 rounded-lg border p-3 text-left transition-colors',
+            mode === 'offer' ? 'border-primary bg-primary/5 ring-1 ring-primary' : 'border-border hover:bg-muted/40'
+          )}
+          onClick={() => onSelectMode('offer')}
+          type="button"
+        >
+          <span className="font-medium text-sm">{t('bareMetal.modeOfferTitle')}</span>
+          <p className="text-muted-foreground text-xs">{t('bareMetal.modeOfferDesc')}</p>
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function BareMetalHostAndTagsFields({
+  aclTagsInput,
+  hostname,
+  hostnameValid,
+  invalidAclTags,
+  isOauthTailscale,
+  onAclTagsChange,
+  onHostnameChange,
+  t
+}: {
+  aclTagsInput: string
+  hostname: string
+  hostnameValid: boolean
+  invalidAclTags: string[]
+  isOauthTailscale: boolean
+  onAclTagsChange: (value: string) => void
+  onHostnameChange: (value: string) => void
+  t: TFunction
+}) {
+  return (
+    <div className="grid gap-3 sm:grid-cols-2">
+      <div className="space-y-1.5">
+        <label className="font-medium text-xs" htmlFor="bare-metal-hostname">
+          {t('bareMetal.hostnameLabel')}
+        </label>
+        <Input
+          aria-invalid={!hostnameValid}
+          autoComplete="off"
+          className="font-mono text-xs"
+          id="bare-metal-hostname"
+          onChange={(e) => onHostnameChange(e.target.value)}
+          placeholder="tokyo-bare-01"
+          value={hostname}
+        />
+        <p className={cn('text-[11px]', hostnameValid ? 'text-muted-foreground' : 'text-destructive')}>
+          {hostnameValid ? t('bareMetal.hostnameHint') : t('bareMetal.hostnameInvalid')}
+        </p>
+      </div>
+
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <label className="font-medium text-xs" htmlFor="bare-metal-acl-tags">
+            {t('bareMetal.aclTagsLabel')}
+          </label>
+          {isOauthTailscale && (
+            <Badge className="text-[10px]" variant="outline">
+              {t('bareMetal.requiredForOauthBadge')}
+            </Badge>
+          )}
+        </div>
+        <Input
+          aria-invalid={invalidAclTags.length > 0}
+          autoComplete="off"
+          className="font-mono text-xs"
+          id="bare-metal-acl-tags"
+          onChange={(e) => onAclTagsChange(e.target.value)}
+          placeholder="tag:serverbee-agent"
+          value={aclTagsInput}
+        />
+        <p className={cn('text-[11px]', invalidAclTags.length > 0 ? 'text-destructive' : 'text-muted-foreground')}>
+          {invalidAclTags.length > 0
+            ? t('settings.bareMetalTagsInvalid', { tags: invalidAclTags.join(', ') })
+            : t('bareMetal.aclTagsHint')}
+        </p>
+      </div>
+    </div>
+  )
+}
+
 export function TailscaleBareMetalPanel({
   config,
   discoveries,
@@ -935,94 +1053,18 @@ export function TailscaleBareMetalPanel({
           />
         )}
 
-        <div className="space-y-2">
-          <p className="font-medium text-xs">{t('bareMetal.modeLabel')}</p>
-          <div className="grid gap-2.5 sm:grid-cols-2">
-            <button
-              className={cn(
-                'flex flex-col gap-1 rounded-lg border p-3 text-left transition-colors',
-                mode === 'knock' ? 'border-primary bg-primary/5 ring-1 ring-primary' : 'border-border hover:bg-muted/40'
-              )}
-              onClick={() => setMode('knock')}
-              type="button"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-medium text-sm">{t('bareMetal.modeKnockTitle')}</span>
-                <Badge
-                  className="border-emerald-500/30 bg-emerald-500/10 text-[10px] text-emerald-700 dark:text-emerald-400"
-                  variant="outline"
-                >
-                  {t('discovery.conflict.recommendedBadge')}
-                </Badge>
-              </div>
-              <p className="text-muted-foreground text-xs">{t('bareMetal.modeKnockDesc')}</p>
-            </button>
+        <BareMetalModeSelector mode={mode} onSelectMode={setMode} t={t} />
 
-            <button
-              className={cn(
-                'flex flex-col gap-1 rounded-lg border p-3 text-left transition-colors',
-                mode === 'offer' ? 'border-primary bg-primary/5 ring-1 ring-primary' : 'border-border hover:bg-muted/40'
-              )}
-              onClick={() => setMode('offer')}
-              type="button"
-            >
-              <span className="font-medium text-sm">{t('bareMetal.modeOfferTitle')}</span>
-              <p className="text-muted-foreground text-xs">{t('bareMetal.modeOfferDesc')}</p>
-            </button>
-          </div>
-        </div>
-
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="space-y-1.5">
-            <label className="font-medium text-xs" htmlFor="bare-metal-hostname">
-              {t('bareMetal.hostnameLabel')}
-            </label>
-            <Input
-              aria-invalid={!hostnameValid}
-              autoComplete="off"
-              className="font-mono text-xs"
-              id="bare-metal-hostname"
-              onChange={(e) => setHostname(e.target.value)}
-              placeholder="tokyo-bare-01"
-              value={hostname}
-            />
-            <p className={cn('text-[11px]', hostnameValid ? 'text-muted-foreground' : 'text-destructive')}>
-              {hostnameValid ? t('bareMetal.hostnameHint') : t('bareMetal.hostnameInvalid')}
-            </p>
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <label className="font-medium text-xs" htmlFor="bare-metal-acl-tags">
-                {t('bareMetal.aclTagsLabel')}
-              </label>
-              {isOauthTailscale && (
-                <Badge className="text-[10px]" variant="outline">
-                  {t('bareMetal.requiredForOauthBadge')}
-                </Badge>
-              )}
-            </div>
-            <Input
-              aria-invalid={parsedAclTags.invalid.length > 0}
-              autoComplete="off"
-              className="font-mono text-xs"
-              id="bare-metal-acl-tags"
-              onChange={(e) => setAclTagsInput(e.target.value)}
-              placeholder="tag:serverbee-agent"
-              value={aclTagsInput}
-            />
-            <p
-              className={cn(
-                'text-[11px]',
-                parsedAclTags.invalid.length > 0 ? 'text-destructive' : 'text-muted-foreground'
-              )}
-            >
-              {parsedAclTags.invalid.length > 0
-                ? t('settings.bareMetalTagsInvalid', { tags: parsedAclTags.invalid.join(', ') })
-                : t('bareMetal.aclTagsHint')}
-            </p>
-          </div>
-        </div>
+        <BareMetalHostAndTagsFields
+          aclTagsInput={aclTagsInput}
+          hostname={hostname}
+          hostnameValid={hostnameValid}
+          invalidAclTags={parsedAclTags.invalid}
+          isOauthTailscale={isOauthTailscale}
+          onAclTagsChange={setAclTagsInput}
+          onHostnameChange={setHostname}
+          t={t}
+        />
 
         {mode === 'offer' && (
           <BareMetalOfferDetailsFields

@@ -897,6 +897,192 @@ function useAddServerTabSync({
   }, [initialPrefill, initialTab, open, setActiveTab, tailscaleDiscoveryReady, userPickedTab])
 }
 
+function AddServerBodyContent({
+  activeTab,
+  discoveries,
+  discoveriesLoading,
+  dispatch,
+  groups,
+  installCommand,
+  isAdmin,
+  issued,
+  localStatus,
+  mutationPending,
+  onClose,
+  onCopy,
+  onOpenBareMetal,
+  onOpenManual,
+  onOpenTailscale,
+  onPrefillDevice,
+  onRefreshDiscovery,
+  onReplaceReplayOffer,
+  onReset,
+  onResetCaps,
+  onSelectAllCaps,
+  onSelectNoCaps,
+  onSetSshDeployDevice,
+  onSubmit,
+  onToggleCap,
+  overviewFetching,
+  overviewLoading,
+  replayOffer,
+  replaceReplayPending,
+  sshDefaultUser,
+  sshDeployDevice,
+  sshDeployEnabled,
+  state,
+  submitDisabled,
+  t,
+  tailnetServerUrl,
+  tailscaleConfig,
+  tailscaleOverview
+}: {
+  activeTab: 'baremetal' | 'manual' | 'tailscale'
+  discoveries: TailscaleDiscoveryListResponse | undefined
+  discoveriesLoading: boolean
+  dispatch: (action: AddServerFormAction) => void
+  groups: ServerGroup[] | undefined
+  installCommand: string
+  isAdmin: boolean
+  issued: CreateServerResponse | null
+  localStatus: LocalTailscaleStatusResponse | undefined
+  mutationPending: boolean
+  onClose: () => void
+  onCopy: (value: string) => void
+  onOpenBareMetal: () => void
+  onOpenManual: () => void
+  onOpenTailscale: () => void
+  onPrefillDevice: (device: TailnetDeviceItem) => void
+  onRefreshDiscovery: () => void
+  onReplaceReplayOffer: (offerId: string, serverId: string) => void
+  onReset: () => void
+  onResetCaps: () => void
+  onSelectAllCaps: () => void
+  onSelectNoCaps: () => void
+  onSetSshDeployDevice: (device: TailnetDeviceItem | null) => void
+  onSubmit: (e?: FormEvent) => void
+  onToggleCap: (key: string) => void
+  overviewFetching: boolean
+  overviewLoading: boolean
+  replayOffer: CreateServerResponse['outstanding_offer']
+  replaceReplayPending: boolean
+  sshDefaultUser: string
+  sshDeployDevice: TailnetDeviceItem | null
+  sshDeployEnabled: boolean
+  state: AddServerFormState
+  submitDisabled: boolean
+  t: TFunction
+  tailnetServerUrl: string
+  tailscaleConfig: TailscaleAdminConfigResponse | undefined
+  tailscaleOverview: TailnetOverviewResponse | undefined
+}) {
+  if (issued?.enrollment) {
+    return (
+      <AddServerIssuedView
+        enrollment={issued.enrollment}
+        installCommand={installCommand}
+        onAnother={onReset}
+        onClose={onClose}
+        onCopy={onCopy}
+        onToggleTailnetUrl={(checked) => dispatch({ type: 'patch', value: { useTailnetUrl: checked } })}
+        serverId={issued.server_id}
+        serverName={state.name.trim()}
+        t={t}
+        tailnetServerUrl={tailnetServerUrl}
+        useTailnetUrl={state.useTailnetUrl}
+      />
+    )
+  }
+
+  if (issued?.replayed) {
+    return (
+      <AddServerReplayView
+        isPending={replaceReplayPending}
+        onClose={onClose}
+        onReplaceOffer={(offerId) => onReplaceReplayOffer(offerId, issued.server_id)}
+        replayOffer={replayOffer}
+        serverId={issued.server_id}
+        t={t}
+      />
+    )
+  }
+
+  if (activeTab === 'baremetal' && isAdmin) {
+    return (
+      <TailscaleBareMetalPanel
+        config={tailscaleConfig}
+        discoveries={discoveries}
+        groups={groups}
+        localStatus={localStatus}
+        onClose={onClose}
+        onOpenDiscoveryTab={onOpenTailscale}
+        overview={tailscaleOverview}
+      />
+    )
+  }
+
+  if (activeTab === 'tailscale') {
+    if (sshDeployDevice) {
+      return (
+        <TailscaleSshDeployPanel
+          defaultSshUser={sshDefaultUser}
+          device={sshDeployDevice}
+          groups={groups}
+          onBack={() => onSetSshDeployDevice(null)}
+          onClose={onClose}
+        />
+      )
+    }
+    return (
+      <>
+        <DialogBody>
+          <TailscaleDiscoveryTab
+            discoveries={discoveries}
+            discoveriesLoading={discoveriesLoading}
+            groups={groups}
+            isAdmin={isAdmin}
+            localStatus={localStatus}
+            onCloseDialog={onClose}
+            onOpenBareMetal={isAdmin ? onOpenBareMetal : undefined}
+            onPrefillDevice={onPrefillDevice}
+            onRefresh={onRefreshDiscovery}
+            onStartSshDeploy={(device) => onSetSshDeployDevice(device)}
+            onSwitchManual={onOpenManual}
+            overview={tailscaleOverview}
+            overviewFetching={overviewFetching}
+            overviewLoading={overviewLoading}
+            sshDeployEnabled={sshDeployEnabled}
+          />
+        </DialogBody>
+        <DialogFooter>
+          <Button onClick={onClose} type="button" variant="outline">
+            {t('add_server.done')}
+          </Button>
+        </DialogFooter>
+      </>
+    )
+  }
+
+  return (
+    <AddServerManualForm
+      dispatch={dispatch}
+      groups={groups}
+      isPending={mutationPending}
+      onBackToTailscale={onOpenTailscale}
+      onClose={onClose}
+      onResetCaps={onResetCaps}
+      onSelectAllCaps={onSelectAllCaps}
+      onSelectNoCaps={onSelectNoCaps}
+      onSubmit={onSubmit}
+      onToggleCap={onToggleCap}
+      state={state}
+      submitDisabled={submitDisabled}
+      t={t}
+      tailnetServerUrl={tailnetServerUrl}
+    />
+  )
+}
+
 export function AddServerDialog({
   initialPrefill = null,
   initialTab,
@@ -1135,118 +1321,55 @@ export function AddServerDialog({
           />
         )}
 
-        {issued?.enrollment && (
-          <AddServerIssuedView
-            enrollment={issued.enrollment}
-            installCommand={installCommand}
-            onAnother={reset}
-            onClose={handleClose}
-            onCopy={copy}
-            onToggleTailnetUrl={(checked) => dispatch({ type: 'patch', value: { useTailnetUrl: checked } })}
-            serverId={issued.server_id}
-            serverName={state.name.trim()}
-            t={t}
-            tailnetServerUrl={tailnetServerUrl}
-            useTailnetUrl={state.useTailnetUrl}
-          />
-        )}
-        {!issued?.enrollment && issued?.replayed && (
-          <AddServerReplayView
-            isPending={replaceReplayOfferMutation.isPending}
-            onClose={handleClose}
-            onReplaceOffer={(offerId) =>
-              replaceReplayOfferMutation.mutate({
-                offerId,
-                serverId: issued.server_id
-              })
-            }
-            replayOffer={replayOffer}
-            serverId={issued.server_id}
-            t={t}
-          />
-        )}
-        {showTailscaleView && sshDeployDevice && (
-          <TailscaleSshDeployPanel
-            defaultSshUser={sshDefaultUser}
-            device={sshDeployDevice}
-            groups={groups}
-            onBack={() => setSshDeployDevice(null)}
-            onClose={handleClose}
-          />
-        )}
-        {showBareMetalView && isAdmin && (
-          <TailscaleBareMetalPanel
-            config={tailscaleConfig}
-            discoveries={discoveries}
-            groups={groups}
-            localStatus={localStatus}
-            onClose={handleClose}
-            onOpenDiscoveryTab={() => {
-              setUserPickedTab(true)
-              setActiveTab('tailscale')
-            }}
-            overview={tailscaleOverview}
-          />
-        )}
-        {showTailscaleView && !sshDeployDevice && (
-          <>
-            <DialogBody>
-              <TailscaleDiscoveryTab
-                discoveries={discoveries}
-                discoveriesLoading={discoveriesLoading}
-                groups={groups}
-                isAdmin={isAdmin}
-                localStatus={localStatus}
-                onCloseDialog={handleClose}
-                onOpenBareMetal={
-                  isAdmin
-                    ? () => {
-                        setUserPickedTab(true)
-                        setActiveTab('baremetal')
-                      }
-                    : undefined
-                }
-                onPrefillDevice={handlePrefillDevice}
-                onRefresh={handleRefreshDiscovery}
-                onStartSshDeploy={(device) => setSshDeployDevice(device)}
-                onSwitchManual={() => {
-                  setUserPickedTab(true)
-                  setActiveTab('manual')
-                }}
-                overview={tailscaleOverview}
-                overviewFetching={overviewFetching}
-                overviewLoading={overviewLoading}
-                sshDeployEnabled={sshDeployEnabled}
-              />
-            </DialogBody>
-            <DialogFooter>
-              <Button onClick={handleClose} type="button" variant="outline">
-                {t('add_server.done')}
-              </Button>
-            </DialogFooter>
-          </>
-        )}
-        {!inIssuedOrReplay && activeTab === 'manual' && (
-          <AddServerManualForm
-            dispatch={dispatch}
-            groups={groups}
-            isPending={mutation.isPending}
-            onBackToTailscale={() => {
-              setUserPickedTab(true)
-              setActiveTab('tailscale')
-            }}
-            onClose={handleClose}
-            onResetCaps={resetCapsToDefault}
-            onSelectAllCaps={selectAllCaps}
-            onSelectNoCaps={selectNoCaps}
-            onSubmit={handleSubmit}
-            onToggleCap={toggleCap}
-            state={state}
-            submitDisabled={submitDisabled}
-            t={t}
-            tailnetServerUrl={tailnetServerUrl}
-          />
-        )}
+        <AddServerBodyContent
+          activeTab={activeTab}
+          discoveries={discoveries}
+          discoveriesLoading={discoveriesLoading}
+          dispatch={dispatch}
+          groups={groups}
+          installCommand={installCommand}
+          isAdmin={isAdmin}
+          issued={issued}
+          localStatus={localStatus}
+          mutationPending={mutation.isPending}
+          onClose={handleClose}
+          onCopy={copy}
+          onOpenBareMetal={() => {
+            setUserPickedTab(true)
+            setActiveTab('baremetal')
+          }}
+          onOpenManual={() => {
+            setUserPickedTab(true)
+            setActiveTab('manual')
+          }}
+          onOpenTailscale={() => {
+            setUserPickedTab(true)
+            setActiveTab('tailscale')
+          }}
+          onPrefillDevice={handlePrefillDevice}
+          onRefreshDiscovery={handleRefreshDiscovery}
+          onReplaceReplayOffer={(offerId, serverId) => replaceReplayOfferMutation.mutate({ offerId, serverId })}
+          onReset={reset}
+          onResetCaps={resetCapsToDefault}
+          onSelectAllCaps={selectAllCaps}
+          onSelectNoCaps={selectNoCaps}
+          onSetSshDeployDevice={setSshDeployDevice}
+          onSubmit={handleSubmit}
+          onToggleCap={toggleCap}
+          overviewFetching={overviewFetching}
+          overviewLoading={overviewLoading}
+          replayOffer={replayOffer}
+          replaceReplayPending={replaceReplayOfferMutation.isPending}
+          sshDefaultUser={sshDefaultUser}
+          sshDeployDevice={sshDeployDevice}
+          sshDeployEnabled={sshDeployEnabled}
+          state={state}
+          submitDisabled={submitDisabled}
+          t={t}
+          tailnetServerUrl={tailnetServerUrl}
+          tailscaleConfig={tailscaleConfig}
+          tailscaleOverview={tailscaleOverview}
+        />
       </DialogContent>
     </Dialog>
   )
