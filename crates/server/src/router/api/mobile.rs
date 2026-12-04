@@ -500,6 +500,35 @@ pub async fn revoke_device(
 /// Pairing code TTL in seconds.
 const PAIR_CODE_TTL_SECS: i64 = 300;
 
+pub(crate) async fn issue_mobile_pair_code(
+    state: &AppState,
+    user_id: &str,
+) -> Result<(String, i64), AppError> {
+    let recovery_account = crate::entity::user::Entity::find_by_id(user_id)
+        .one(&state.db)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
+    let now = chrono::Utc::now();
+    state.pending_pairs.retain(|_, v| {
+        v.user_id != user_id && (now - v.created_at) < chrono::Duration::minutes(5)
+    });
+
+    let mut bytes = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    let code = format!("sb_pair_{}", URL_SAFE_NO_PAD.encode(bytes));
+
+    state.pending_pairs.insert(
+        code.clone(),
+        PendingPair {
+            user_id: user_id.to_string(),
+            created_at: chrono::Utc::now(),
+            recovery_account,
+        },
+    );
+
+    Ok((code, PAIR_CODE_TTL_SECS))
+}
+
 #[utoipa::path(
     post,
     path = "/api/mobile/pair",
@@ -514,33 +543,10 @@ pub async fn generate_pair_code(
     State(state): State<Arc<AppState>>,
     Extension(current_user): Extension<CurrentUser>,
 ) -> Result<Json<ApiResponse<MobilePairCodeResponse>>, AppError> {
-    let recovery_account = crate::entity::user::Entity::find_by_id(&current_user.user_id)
-        .one(&state.db)
-        .await?
-        .ok_or(AppError::Unauthorized)?;
-    // Clean up expired codes (5 min TTL) and existing codes for this user
-    let now = chrono::Utc::now();
-    state.pending_pairs.retain(|_, v| {
-        v.user_id != current_user.user_id && (now - v.created_at) < chrono::Duration::minutes(5)
-    });
-
-    // Generate a 32-byte random base64url code with sb_pair_ prefix
-    let mut bytes = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut bytes);
-    let code = format!("sb_pair_{}", URL_SAFE_NO_PAD.encode(bytes));
-
-    state.pending_pairs.insert(
-        code.clone(),
-        PendingPair {
-            user_id: current_user.user_id.clone(),
-            created_at: chrono::Utc::now(),
-            recovery_account,
-        },
-    );
-
+    let (code, expires_in_secs) = issue_mobile_pair_code(&state, &current_user.user_id).await?;
     ok(MobilePairCodeResponse {
         code,
-        expires_in_secs: PAIR_CODE_TTL_SECS,
+        expires_in_secs,
     })
 }
 

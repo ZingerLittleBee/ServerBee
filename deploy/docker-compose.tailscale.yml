@@ -1,48 +1,37 @@
-# ServerBee Server + Tailscale HTTPS Sidecar (Docker Compose)
+# ServerBee Server + Tailscale Sidecar (Zero-Preconfig Docker Compose)
 #
 # Pairs `tailscale/tailscale:latest` with `serverbee-server` in a shared network
-# namespace so ServerBee is reachable privately over your Tailnet at
-# `https://<hostname>.<tailnet>.ts.net` without exposing port 9527 to the internet.
+# namespace so ServerBee boots directly into a zero-preconfig `NeedsLogin`
+# bootstrap state without requiring a pre-created `TS_AUTHKEY` or
+# `./config/ts-serve.json`.
 #
-# Why `*.ts.net` HTTPS matters:
-#   1. Web Dashboard: keeps `SERVERBEE_AUTH__SECURE_COOKIE=true` working for
-#      HttpOnly + Secure session cookies and `wss://` real-time WebSockets.
-#   2. iOS Mobile Companion: Apple App Transport Security (ATS), QR pairing,
-#      mobile bearer token refresh, and verified Push Relay registration require
-#      a publicly trusted TLS certificate. Tailscale HTTPS issues standard
-#      Let's Encrypt certificates for `*.ts.net` (no self-signed CA required).
-#      Note: the native iOS app authenticates with mobile access/refresh tokens
-#      over `https://<hostname>.<tailnet>.ts.net` while connected to your Tailnet,
-#      whereas browsers can optionally use Tailscale Serve loopback identity auth.
+# Quick start (zero preconfiguration):
+#   1. Start the stack:
+#      docker compose -f deploy/docker-compose.tailscale.yml up -d
+#   2. Capture the first-run admin password from `docker logs serverbee-server`
+#      and open `http://127.0.0.1:9527` (or set `SERVERBEE_BOOTSTRAP_BIND` to a
+#      LAN address for remote initial setup).
+#   3. Go to Settings -> Tailscale:
+#      - Click "Sign in to Tailscale" to authenticate via QR code or browser URL
+#        (or supply an optional Headscale Control URL).
+#      - Once connected (with MagicDNS and HTTPS Certificates enabled in the
+#        Tailscale Admin Console -> DNS), click "Enable Tailscale HTTPS Serve"
+#        to configure `https://<hostname>.<tailnet>.ts.net` automatically over
+#        the writable LocalAPI socket (no manual `ts-serve.json` required).
+#   4. After HTTPS Serve is active, harden your deployment:
+#      - Set `SERVERBEE_AUTH__SECURE_COOKIE=true` so session cookies require TLS.
+#      - Restrict or remove the bootstrap port binding once you access ServerBee
+#        exclusively over `https://<hostname>.<tailnet>.ts.net`.
+#   5. iOS Mobile Companion:
+#      - Connect your iPhone to the same Tailnet, open Settings -> Tailscale ->
+#        "Tailnet Companion QR Pairing", and scan the QR code in the iOS app.
+#        Tailscale HTTPS issues publicly trusted Let's Encrypt certificates for
+#        `*.ts.net`, satisfying Apple ATS requirements automatically.
 #
-# Prerequisites:
-#   1. In the Tailscale Admin Console -> DNS, enable MagicDNS and HTTPS Certificates.
-#   2. Generate an auth key (`TS_AUTHKEY`, e.g. `tskey-auth-...`) in Settings -> Keys.
-#   3. Create `./config/ts-serve.json` before starting Compose (a missing bind-mount
-#      file must not be auto-created as a directory by Docker):
-#
-#      mkdir -p config
-#      cat > config/ts-serve.json <<'EOF'
-#      {
-#        "TCP": {
-#          "443": {
-#            "HTTPS": true
-#          }
-#        },
-#        "Web": {
-#          "${TS_CERT_DOMAIN}:443": {
-#            "Handlers": {
-#              "/": {
-#                "Proxy": "http://127.0.0.1:9527"
-#              }
-#            }
-#          }
-#        }
-#      }
-#      EOF
-#
-#   4. Export `TS_AUTHKEY` (or place it in `.env`) and start:
-#      TS_AUTHKEY=tskey-auth-... docker compose -f deploy/docker-compose.tailscale.yml up -d
+# Optional declarative `ts-serve.json`:
+#   Advanced users who prefer static file-based serve configuration can create
+#   `./config/ts-serve.json`, uncomment `TS_SERVE_CONFIG` and its bind mount
+#   below, and optionally provide `TS_AUTHKEY` for headless startup.
 
 services:
   tailscale:
@@ -50,15 +39,19 @@ services:
     container_name: serverbee-tailscale
     hostname: ${TS_HOSTNAME:-serverbee}
     restart: unless-stopped
+    ports:
+      - "${SERVERBEE_BOOTSTRAP_BIND:-127.0.0.1:9527}:9527"
     environment:
       - TS_AUTHKEY=${TS_AUTHKEY:-}
       - TS_STATE_DIR=/var/lib/tailscale
-      - TS_SERVE_CONFIG=/config/ts-serve.json
       - TS_USERSPACE=false
+      # Optional declarative serve config (create ./config/ts-serve.json first):
+      # - TS_SERVE_CONFIG=/config/ts-serve.json
     volumes:
       - tailscale-state:/var/lib/tailscale
       - tailscale-sock:/var/run/tailscale
-      - ./config/ts-serve.json:/config/ts-serve.json:ro
+      # Optional declarative serve config mount:
+      # - ./config/ts-serve.json:/config/ts-serve.json:ro
     devices:
       - /dev/net/tun:/dev/net/tun
     cap_add:
@@ -66,13 +59,9 @@ services:
       - NET_RAW
 
   serverbee-server:
-    # Pin an exact version for repeatable deployments; `:beta` tracks prereleases
-    # and `:latest` tracks suffix-free stable releases.
     image: ghcr.io/zingerlittlebee/serverbee-server:${SERVERBEE_IMAGE_TAG:-1.0.0-beta.8}
     container_name: serverbee-server
     restart: unless-stopped
-    # Share the Tailscale container's network namespace so `tailscale serve`
-    # proxies to 127.0.0.1:9527 over pure container loopback.
     network_mode: service:tailscale
     depends_on:
       - tailscale
@@ -80,9 +69,9 @@ services:
       - serverbee-data:/data
       - tailscale-sock:/var/run/tailscale
     environment:
-      - SERVERBEE_SERVER__LISTEN=127.0.0.1:9527
+      - SERVERBEE_SERVER__LISTEN=0.0.0.0:9527
       - SERVERBEE_SERVER__DATA_DIR=/data
-      - SERVERBEE_AUTH__SECURE_COOKIE=true
+      - SERVERBEE_AUTH__SECURE_COOKIE=${SERVERBEE_AUTH__SECURE_COOKIE:-false}
       - SERVERBEE_TAILSCALE__SOCKET_PATH=/var/run/tailscale/tailscaled.sock
       - SERVERBEE_TAILSCALE__DISCOVERY_ENABLED=${SERVERBEE_TAILSCALE__DISCOVERY_ENABLED:-true}
       - SERVERBEE_TAILSCALE__KNOCK_LISTEN=${SERVERBEE_TAILSCALE__KNOCK_LISTEN:-0.0.0.0:9528}

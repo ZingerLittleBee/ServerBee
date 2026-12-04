@@ -28,8 +28,11 @@ use crate::service::tailscale_control::{
 use crate::service::tailscale_discovery::{
     ApproveTailscaleKnockRequest, ApproveTailscaleKnockResponse,
     BatchApproveTailscaleKnocksRequest, BatchApproveTailscaleKnocksResponse,
+    ConfigureLocalTailscaleServeRequest, ConfigureLocalTailscaleServeResponse,
+    GenerateBareMetalScriptRequest, GenerateBareMetalScriptResponse,
     LocalTailscaleLoginRequest, LocalTailscaleLoginResponse, LocalTailscaleStatusResponse,
-    RejectTailscaleKnockRequest, RejectTailscaleKnockResponse, TailscaleDiscoveryListResponse,
+    RejectTailscaleKnockRequest, RejectTailscaleKnockResponse,
+    TailscaleCompanionPairingResponse, TailscaleDiscoveryListResponse,
     WellKnownServerBeeResponse,
 };
 use crate::service::tailscale_ssh_deploy::{
@@ -62,6 +65,10 @@ pub fn read_router() -> Router<Arc<AppState>> {
         )
         .route("/tailscale/overview", get(get_tailnet_overview))
         .route("/tailscale/local/status", get(get_local_tailscale_status))
+        .route(
+            "/tailscale/companion-pairing",
+            post(create_tailscale_companion_pairing),
+        )
 }
 
 pub fn write_router() -> Router<Arc<AppState>> {
@@ -72,6 +79,11 @@ pub fn write_router() -> Router<Arc<AppState>> {
         )
         .route("/tailscale/test", post(test_tailscale_config))
         .route("/tailscale/local/login", post(start_local_tailscale_login))
+        .route("/tailscale/local/serve", post(configure_local_tailscale_serve))
+        .route(
+            "/tailscale/bare-metal-script",
+            post(generate_tailscale_bare_metal_script),
+        )
         .route("/tailscale/discoveries", get(list_tailscale_discoveries))
         .route(
             "/tailscale/discoveries/batch-approve",
@@ -278,6 +290,11 @@ pub async fn update_tailscale_config(
         "discovery_enabled": response.discovery_enabled,
         "ssh_deploy_enabled": response.ssh_deploy_enabled,
         "ssh_default_user": response.ssh_default_user,
+        "auth_mode": response.auth_mode,
+        "oauth_client_id": response.oauth_client_id,
+        "has_oauth_client_secret": response.has_oauth_client_secret,
+        "bare_metal_default_tags": response.bare_metal_default_tags,
+        "headscale_user": response.headscale_user,
     })
     .to_string();
     let _ = AuditService::log(
@@ -827,5 +844,140 @@ pub async fn cancel_tailscale_ssh_deploy(
     )
     .await;
 
+    ok(resp)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/tailscale/local/serve",
+    tag = "tailscale",
+    request_body = ConfigureLocalTailscaleServeRequest,
+    responses(
+        (status = 200, description = "Local tailscaled HTTPS Serve configuration updated", body = ConfigureLocalTailscaleServeResponse),
+        (status = 400, description = "tailscaled socket not found"),
+        (status = 403, description = "Admin role or writable tailscaled socket required"),
+        (status = 409, description = "Concurrent serve-config ETag conflict"),
+        (status = 422, description = "HTTPS certificates unavailable or tailscaled not running"),
+    ),
+    security(("session_cookie" = []), ("api_key" = []), ("bearer_token" = []))
+)]
+pub async fn configure_local_tailscale_serve(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Extension(actor): Extension<CurrentUser>,
+    headers: HeaderMap,
+    Json(body): Json<ConfigureLocalTailscaleServeRequest>,
+) -> Result<Json<ApiResponse<ConfigureLocalTailscaleServeResponse>>, AppError> {
+    let ip = extract_client_ip(
+        &ConnectInfo(addr),
+        &headers,
+        &state.config.server.trusted_proxies,
+    )
+    .to_string();
+
+    let enable_audit = body.enable;
+    let resp = state
+        .tailscale_discovery
+        .configure_local_serve(&state.db, &state.tailscale_control, body)
+        .await?;
+
+    let detail = serde_json::json!({
+        "enable": enable_audit,
+        "serve_https_active": resp.serve_https_active,
+        "cert_domain": resp.cert_domain,
+        "server_tailnet_url": resp.server_tailnet_url,
+    })
+    .to_string();
+    let _ = AuditService::log(
+        &state.db,
+        &actor.user_id,
+        "tailscale.local.serve",
+        Some(&detail),
+        &ip,
+    )
+    .await;
+
+    ok(resp)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/tailscale/bare-metal-script",
+    tag = "tailscale",
+    request_body = GenerateBareMetalScriptRequest,
+    responses(
+        (status = 200, description = "One-time bare-metal Tailscale + Agent installer command issued", body = GenerateBareMetalScriptResponse),
+        (status = 403, description = "Admin role required or OAuth scope missing"),
+        (status = 409, description = "Server limit reached"),
+        (status = 422, description = "Control API not configured, invalid parameters, missing tagOwners, or unresolved Headscale user"),
+    ),
+    security(("session_cookie" = []), ("api_key" = []), ("bearer_token" = []))
+)]
+pub async fn generate_tailscale_bare_metal_script(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Extension(actor): Extension<CurrentUser>,
+    headers: HeaderMap,
+    Json(body): Json<GenerateBareMetalScriptRequest>,
+) -> Result<Json<ApiResponse<GenerateBareMetalScriptResponse>>, AppError> {
+    let ip = extract_client_ip(
+        &ConnectInfo(addr),
+        &headers,
+        &state.config.server.trusted_proxies,
+    )
+    .to_string();
+
+    let hostname_audit = body
+        .hostname
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let resp = state
+        .tailscale_discovery
+        .generate_bare_metal_script(&state, &actor.user_id, body)
+        .await?;
+
+    let detail = serde_json::json!({
+        "provider": resp.provider,
+        "onboarding_mode": resp.onboarding_mode,
+        "tags": resp.tags,
+        "hostname": hostname_audit,
+        "server_id": resp.server_id,
+        "auth_key_id": resp.auth_key_id,
+        "expires_at": resp.expires_at,
+    })
+    .to_string();
+    let _ = AuditService::log(
+        &state.db,
+        &actor.user_id,
+        "tailscale.bare_metal_script.issue",
+        Some(&detail),
+        &ip,
+    )
+    .await;
+
+    ok(resp)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/tailscale/companion-pairing",
+    tag = "tailscale",
+    responses(
+        (status = 200, description = "iOS-compatible Tailnet QR pairing payload generated", body = TailscaleCompanionPairingResponse),
+        (status = 401, description = "Unauthorized"),
+        (status = 422, description = "No Tailnet server URL available"),
+    ),
+    security(("session_cookie" = []), ("api_key" = []), ("bearer_token" = []))
+)]
+pub async fn create_tailscale_companion_pairing(
+    State(state): State<Arc<AppState>>,
+    Extension(current_user): Extension<CurrentUser>,
+) -> Result<Json<ApiResponse<TailscaleCompanionPairingResponse>>, AppError> {
+    let resp = state
+        .tailscale_discovery
+        .create_companion_pairing(&state, &current_user.user_id)
+        .await?;
     ok(resp)
 }

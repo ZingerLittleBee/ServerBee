@@ -561,6 +561,16 @@ pub struct TailscaleConfig {
     pub ssh_deploy_timeout_secs: u64,
     #[serde(default)]
     pub ssh_install_script_url: String,
+    #[serde(default = "default_tailscale_auth_mode")]
+    pub auth_mode: String,
+    #[serde(default)]
+    pub oauth_client_id: String,
+    #[serde(default)]
+    pub oauth_client_secret: String,
+    #[serde(default, deserialize_with = "deserialize_csv_or_seq")]
+    pub bare_metal_default_tags: Vec<String>,
+    #[serde(default)]
+    pub headscale_user: String,
 }
 
 impl std::fmt::Debug for TailscaleConfig {
@@ -591,6 +601,18 @@ impl std::fmt::Debug for TailscaleConfig {
             .field("ssh_connect_timeout_secs", &self.ssh_connect_timeout_secs)
             .field("ssh_deploy_timeout_secs", &self.ssh_deploy_timeout_secs)
             .field("ssh_install_script_url", &self.ssh_install_script_url)
+            .field("auth_mode", &self.auth_mode)
+            .field("oauth_client_id", &self.oauth_client_id)
+            .field(
+                "oauth_client_secret",
+                &if self.oauth_client_secret.is_empty() {
+                    ""
+                } else {
+                    "<redacted>"
+                },
+            )
+            .field("bare_metal_default_tags", &self.bare_metal_default_tags)
+            .field("headscale_user", &self.headscale_user)
             .finish()
     }
 }
@@ -616,8 +638,17 @@ impl Default for TailscaleConfig {
             ssh_connect_timeout_secs: default_tailscale_ssh_connect_timeout_secs(),
             ssh_deploy_timeout_secs: default_tailscale_ssh_deploy_timeout_secs(),
             ssh_install_script_url: String::new(),
+            auth_mode: default_tailscale_auth_mode(),
+            oauth_client_id: String::new(),
+            oauth_client_secret: String::new(),
+            bare_metal_default_tags: Vec::new(),
+            headscale_user: String::new(),
         }
     }
+}
+
+fn default_tailscale_auth_mode() -> String {
+    "api_key".to_string()
 }
 
 fn default_tailscale_ssh_user() -> String {

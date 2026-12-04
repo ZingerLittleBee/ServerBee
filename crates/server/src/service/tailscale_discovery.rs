@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,27 +11,36 @@ use sea_orm::EntityTrait;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, RwLock};
+use url::Url;
 use uuid::Uuid;
 
 use crate::entity::server;
 use crate::error::AppError;
 use crate::service::agent_authority::{
-    Actor, AdmitTailscaleKnock, ClaimError, PreHashedRunToken, ProposedRunToken, RequestSource,
-    ServerId, TailscaleServerMetadata,
+    Actor, AdmitTailscaleKnock, ClaimError, OfferTtl, PreHashedRunToken, ProposedRunToken,
+    RequestSource, ServerId, TailscaleServerMetadata,
 };
 use crate::service::auth::AuthService;
 use crate::service::server::ServerService;
 use crate::service::server_onboarding::{
-    OnboardFromTailscaleKnock, OnboardingError, ServerProfile,
+    OnboardFromTailscaleKnock, OnboardServer, OnboardingError, OnboardingRequestId,
+    OnboardingResult, ServerProfile,
 };
+use crate::service::server_tag::validate_tags;
 use crate::service::tailscale_control::{
     LocalWhoIsError, LocalWhoIsFull, TailscaleControlService, derive_knock_url,
-    detect_local_socket, fetch_local_whois, find_matching_server_by_identity,
-    is_loopback_listen_addr, localapi_request, probe_local_socket_writable,
+    detect_local_socket, extract_listen_port, fetch_local_whois,
+    find_matching_server_by_identity, is_loopback_listen_addr, localapi_request,
+    localapi_request_with_headers, probe_local_serve_https_active, probe_local_socket_writable,
     probe_local_tailscaled_full, resolve_local_tailnet_name, self_https_ready,
-    validate_api_base_url,
+    validate_api_base_url, validate_preferred_server_url, validate_rfc1123_hostname,
+    validate_tailscale_acl_tags,
+};
+use crate::service::tailscale_ssh_deploy::{
+    DEFAULT_INSTALL_SCRIPT_URL, escape_posix_single_quoted,
 };
 use crate::state::{AppState, RateLimitEntry};
+use serverbee_common::constants::CapabilityKey;
 use serverbee_common::protocol::BrowserMessage;
 use serverbee_common::tailscale_types::{is_cgnat_ipv4, is_tailscale_ipv6};
 
@@ -131,7 +140,76 @@ pub struct LocalTailscaleStatusResponse {
     pub pending_knocks_count: usize,
     #[serde(default)]
     pub ssh_deploy_enabled: bool,
+    #[serde(default)]
+    pub cert_domains: Vec<String>,
+    #[serde(default)]
+    pub serve_https_active: bool,
+    #[serde(default)]
+    pub serve_can_configure: bool,
+    #[serde(default)]
+    pub serve_fallback_command: Option<String>,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
+pub struct ConfigureLocalTailscaleServeRequest {
+    pub enable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct ConfigureLocalTailscaleServeResponse {
+    pub serve_https_active: bool,
+    pub server_tailnet_url: Option<String>,
+    pub cert_domain: Option<String>,
+    pub fallback_command: String,
+    pub message: String,
+}
+
+fn default_bare_metal_mode() -> String {
+    "knock".to_string()
+}
+
+#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
+pub struct GenerateBareMetalScriptRequest {
+    #[serde(default = "default_bare_metal_mode")]
+    pub onboarding_mode: String,
+    #[serde(default)]
+    pub hostname: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub server_name: Option<String>,
+    #[serde(default)]
+    pub group_id: Option<String>,
+    #[serde(default)]
+    pub server_tags: Vec<String>,
+    #[serde(default)]
+    pub remark: Option<String>,
+    #[serde(default)]
+    pub capabilities: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct GenerateBareMetalScriptResponse {
+    pub command: String,
+    pub expires_at: String,
+    pub onboarding_mode: String,
+    pub provider: String,
+    pub server_id: Option<String>,
+    pub tailnet_server_url: String,
+    pub auth_key_id: Option<String>,
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct TailscaleCompanionPairingResponse {
+    pub code: String,
+    pub expires_in_secs: i64,
+    pub server_url: String,
+    pub qr_payload: String,
+    pub https_ready: bool,
+    pub ats_warning: Option<String>,
+    pub tailnet_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default, utoipa::ToSchema)]
@@ -453,6 +531,10 @@ impl TailscaleDiscoveryService {
         let effective = control.effective_config(db).await?;
         let probe = probe_local_tailscaled_full(&effective.socket_path).await;
         let pending_knocks_count = self.pending_count().await;
+        let listen_port = extract_listen_port(control.listen_addr());
+        let serve_fallback_command = Some(format!(
+            "tailscale serve --bg http://127.0.0.1:{listen_port}"
+        ));
 
         let Some(socket_path) = probe.socket_path else {
             let server_tailnet_url = control
@@ -477,6 +559,10 @@ impl TailscaleDiscoveryService {
                 online_peer_count: 0,
                 pending_knocks_count,
                 ssh_deploy_enabled: effective.ssh_deploy_enabled,
+                cert_domains: Vec::new(),
+                serve_https_active: false,
+                serve_can_configure: false,
+                serve_fallback_command,
                 error: probe.error,
             });
         };
@@ -507,6 +593,10 @@ impl TailscaleDiscoveryService {
                 online_peer_count: 0,
                 pending_knocks_count,
                 ssh_deploy_enabled: effective.ssh_deploy_enabled,
+                cert_domains: Vec::new(),
+                serve_https_active: false,
+                serve_can_configure: false,
+                serve_fallback_command,
                 error: probe.error,
             });
         };
@@ -522,6 +612,16 @@ impl TailscaleDiscoveryService {
         };
         let tailnet_name = resolve_local_tailnet_name(&status);
         let https_ready = self_https_ready(&status);
+        let cert_domains = normalize_cert_domains(&status.cert_domains);
+        let serve_https_active = if backend_state == "Running" {
+            probe_local_serve_https_active(&socket_path, &status, listen_port)
+                .await
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        let serve_can_configure =
+            socket_writable && backend_state == "Running" && !cert_domains.is_empty();
         let self_node = status.self_node.as_ref().map(|me| {
             let dns_name = {
                 let d = me.dns_name.trim().trim_end_matches('.');
@@ -587,6 +687,10 @@ impl TailscaleDiscoveryService {
             online_peer_count,
             pending_knocks_count,
             ssh_deploy_enabled: effective.ssh_deploy_enabled,
+            cert_domains,
+            serve_https_active,
+            serve_can_configure,
+            serve_fallback_command,
             error,
         })
     }
@@ -1581,6 +1685,646 @@ impl TailscaleDiscoveryService {
             rejected: true,
         })
     }
+
+    pub async fn configure_local_serve(
+        &self,
+        db: &sea_orm::DatabaseConnection,
+        control: &TailscaleControlService,
+        req: ConfigureLocalTailscaleServeRequest,
+    ) -> Result<ConfigureLocalTailscaleServeResponse, AppError> {
+        let effective = control.effective_config(db).await?;
+        let listen_port = extract_listen_port(control.listen_addr());
+        let fallback_command = format!("tailscale serve --bg http://127.0.0.1:{listen_port}");
+
+        let Some(socket_path) = detect_local_socket(&effective.socket_path) else {
+            return Err(AppError::BadRequest(
+                "tailscaled socket not found".to_string(),
+            ));
+        };
+
+        if !probe_local_socket_writable(&socket_path).await {
+            return Err(AppError::Forbidden(
+                "Insufficient permissions on tailscaled.sock; remove ':ro' from Docker volume mount or run 'sudo tailscale set --operator=<user>'"
+                    .to_string(),
+            ));
+        }
+
+        let probe = probe_local_tailscaled_full(&socket_path).await;
+        let Some(status) = probe.status.as_ref() else {
+            return Err(AppError::BadGateway(
+                probe
+                    .error
+                    .unwrap_or_else(|| "Unable to read local tailscaled status".to_string()),
+            ));
+        };
+        if status.backend_state != "Running" {
+            return Err(AppError::Validation(format!(
+                "Local tailscaled is not running (state: {})",
+                status.backend_state
+            )));
+        }
+
+        let cert_domains = normalize_cert_domains(&status.cert_domains);
+        if cert_domains.is_empty() {
+            return Err(AppError::Validation(
+                "https_certs_unavailable: Enable MagicDNS and HTTPS Certificates in Tailscale Admin Console -> DNS"
+                    .to_string(),
+            ));
+        }
+
+        let self_dns = status
+            .self_node
+            .as_ref()
+            .map(|s| s.dns_name.trim().trim_end_matches('.'))
+            .filter(|s| !s.is_empty());
+        let cert_domain = self_dns
+            .and_then(|dns| {
+                cert_domains
+                    .iter()
+                    .find(|d| d.eq_ignore_ascii_case(dns))
+                    .cloned()
+            })
+            .unwrap_or_else(|| cert_domains[0].clone());
+
+        let host_key = format!("{cert_domain}:443");
+        let proxy_target = format!("http://127.0.0.1:{listen_port}");
+
+        let mut updated = false;
+        for attempt in 0..2 {
+            let Some((get_code, get_headers, get_body)) = localapi_request_with_headers(
+                &socket_path,
+                "GET",
+                "/localapi/v0/serve-config",
+                &[],
+                None,
+                Duration::from_secs(3),
+            )
+            .await
+            else {
+                return Err(AppError::BadGateway(
+                    "Unable to communicate with local tailscaled socket".to_string(),
+                ));
+            };
+
+            match get_code {
+                200..=299 => {}
+                401 | 403 => {
+                    return Err(AppError::Forbidden(
+                        "Insufficient permissions on tailscaled.sock; remove ':ro' from Docker volume mount or run 'sudo tailscale set --operator=<user>'"
+                            .to_string(),
+                    ));
+                }
+                code => {
+                    return Err(AppError::BadGateway(format!(
+                        "tailscaled serve-config read failed (HTTP {code}): {}",
+                        get_body.trim()
+                    )));
+                }
+            }
+
+            let etag = get_headers.get("etag").cloned();
+            let mut serve_cfg = parse_serve_config_object(&get_body)?;
+            apply_serve_https_rmw(&mut serve_cfg, &host_key, &proxy_target, req.enable);
+            let serialized = serde_json::to_string(&serve_cfg).map_err(|e| {
+                AppError::Internal(format!("Failed to serialize Tailscale serve config: {e}"))
+            })?;
+
+            let extra_headers: Vec<(&str, &str)> = match etag.as_deref() {
+                Some(tag) if !tag.is_empty() => vec![("If-Match", tag)],
+                _ => Vec::new(),
+            };
+
+            let Some((post_code, _, post_body)) = localapi_request_with_headers(
+                &socket_path,
+                "POST",
+                "/localapi/v0/serve-config",
+                &extra_headers,
+                Some(&serialized),
+                Duration::from_secs(5),
+            )
+            .await
+            else {
+                return Err(AppError::BadGateway(
+                    "Unable to communicate with local tailscaled socket".to_string(),
+                ));
+            };
+
+            match post_code {
+                200..=299 => {
+                    updated = true;
+                    break;
+                }
+                401 | 403 => {
+                    return Err(AppError::Forbidden(
+                        "Insufficient permissions on tailscaled.sock; remove ':ro' from Docker volume mount or run 'sudo tailscale set --operator=<user>'"
+                            .to_string(),
+                    ));
+                }
+                412 if attempt == 0 => {
+                    continue;
+                }
+                412 => {
+                    return Err(AppError::Conflict(
+                        "Tailscale serve config changed concurrently; please retry".to_string(),
+                    ));
+                }
+                code => {
+                    return Err(AppError::BadGateway(format!(
+                        "tailscaled serve-config update failed (HTTP {code}): {}",
+                        post_body.trim()
+                    )));
+                }
+            }
+        }
+
+        if !updated {
+            return Err(AppError::BadGateway(
+                "tailscaled serve-config update did not complete".to_string(),
+            ));
+        }
+
+        control.invalidate_cache().await;
+        let refreshed_probe = probe_local_tailscaled_full(&socket_path).await;
+        let server_tailnet_url = control
+            .resolve_server_tailnet_url_with_local(&effective, refreshed_probe.status.as_ref())
+            .await;
+
+        let message = if req.enable {
+            format!("Tailscale HTTPS Serve enabled at https://{cert_domain}")
+        } else {
+            format!("Tailscale HTTPS Serve disabled for {cert_domain}")
+        };
+
+        Ok(ConfigureLocalTailscaleServeResponse {
+            serve_https_active: req.enable,
+            server_tailnet_url,
+            cert_domain: Some(cert_domain),
+            fallback_command,
+            message,
+        })
+    }
+
+    pub async fn generate_bare_metal_script(
+        &self,
+        state: &AppState,
+        actor_id: &str,
+        req: GenerateBareMetalScriptRequest,
+    ) -> Result<GenerateBareMetalScriptResponse, AppError> {
+        let effective = state.tailscale_control.effective_config(&state.db).await?;
+        if !effective.is_control_configured() {
+            return Err(AppError::Validation(
+                "control_api_not_configured: Configure Tailscale or Headscale control plane credentials in Settings -> Tailscale first"
+                    .to_string(),
+            ));
+        }
+
+        let probe = probe_local_tailscaled_full(&effective.socket_path).await;
+        let tailnet_server_url_raw = state
+            .tailscale_control
+            .resolve_server_tailnet_url_with_local(&effective, probe.status.as_ref())
+            .await
+            .filter(|u| !u.trim().is_empty())
+            .ok_or_else(|| {
+                AppError::Validation(
+                    "No Tailnet server URL available; set preferred_server_url in Settings -> Tailscale or ensure local tailscaled is running"
+                        .to_string(),
+                )
+            })?;
+        let tailnet_server_url = validate_preferred_server_url(&tailnet_server_url_raw)?;
+        if tailnet_server_url.is_empty() {
+            return Err(AppError::Validation(
+                "No Tailnet server URL available; set preferred_server_url in Settings -> Tailscale or ensure local tailscaled is running"
+                    .to_string(),
+            ));
+        }
+
+        let install_script_url =
+            resolve_bare_metal_install_script_url(&effective.ssh_install_script_url)?;
+
+        let onboarding_mode = req.onboarding_mode.trim().to_ascii_lowercase();
+        if onboarding_mode != "knock" && onboarding_mode != "offer" {
+            return Err(AppError::Validation(
+                "onboarding_mode must be 'knock' or 'offer'".to_string(),
+            ));
+        }
+
+        let hostname = match req.hostname.as_deref().map(str::trim) {
+            Some(raw) if !raw.is_empty() => Some(validate_rfc1123_hostname(raw)?),
+            _ => None,
+        };
+
+        let requested_tags = validate_tailscale_acl_tags(&req.tags)?;
+        let tags = if requested_tags.is_empty() {
+            validate_tailscale_acl_tags(&effective.bare_metal_default_tags)?
+        } else {
+            requested_tags
+        };
+
+        if effective.provider == "tailscale" && effective.auth_mode == "oauth" && tags.is_empty() {
+            return Err(AppError::Validation(
+                "tag_owners_required: Tailscale OAuth clients require at least one ACL tag (e.g. tag:serverbee-agent)"
+                    .to_string(),
+            ));
+        }
+
+        let capabilities = validate_bare_metal_capabilities(req.capabilities.as_deref())?;
+
+        let offer_plan = if onboarding_mode == "offer" {
+            let server_name = req
+                .server_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| hostname.clone())
+                .ok_or_else(|| {
+                    AppError::Validation(
+                        "server_name or hostname is required when onboarding_mode is 'offer'"
+                            .to_string(),
+                    )
+                })?;
+            if server_name.len() > 128 || server_name.chars().any(char::is_control) {
+                return Err(AppError::Validation(
+                    "server_name must be 1-128 non-control characters".to_string(),
+                ));
+            }
+            let server_tags = validate_tags(&req.server_tags)?;
+            let servers = ServerService::list_servers(&state.db).await?;
+            if state.config.auth.max_servers > 0
+                && servers.len() >= state.config.auth.max_servers as usize
+            {
+                return Err(AppError::Conflict(format!(
+                    "Server limit reached ({}). Delete unused servers or increase max_servers in config.",
+                    state.config.auth.max_servers
+                )));
+            }
+            Some((
+                server_name,
+                clean_opt(req.group_id),
+                server_tags,
+                clean_opt(req.remark),
+            ))
+        } else {
+            None
+        };
+
+        let (minted, expires_at) = state
+            .tailscale_control
+            .mint_bare_metal_preauth_key(&effective, &tags, probe.status.as_ref())
+            .await?;
+
+        let (server_id, enrollment_code) = if let Some((server_name, group_id, server_tags, remark)) =
+            offer_plan
+        {
+            let request_id =
+                OnboardingRequestId::parse(format!("ts-bare-metal-{}", Uuid::new_v4()))
+                    .map_err(AppError::BadRequest)?;
+            let source = RequestSource::parse("tailscale:bare-metal".to_string())
+                .map_err(|e| AppError::Internal(format!("invalid request source: {e}")))?;
+            let input = OnboardServer {
+                actor_id: actor_id.to_string(),
+                request_id,
+                source,
+                profile: ServerProfile {
+                    renewal: None,
+                    name: server_name,
+                    group_id,
+                    tags: server_tags,
+                    remark,
+                    public_remark: None,
+                    price: None,
+                    currency: None,
+                    billing_cycle: None,
+                    billing_start_day: None,
+                    expired_at: None,
+                    traffic_limit: None,
+                    traffic_limit_type: None,
+                },
+                offer_ttl: OfferTtl::default_ttl(),
+            };
+            match state
+                .server_onboarding
+                .onboard(input)
+                .await
+                .map_err(map_onboarding_error)?
+            {
+                OnboardingResult::Created {
+                    server_id,
+                    enrollment,
+                } => {
+                    let sid = server_id.into_inner();
+                    let _ = state.browser_tx.send(BrowserMessage::ServerCatalogChanged {
+                        server_ids: vec![sid.clone()],
+                    });
+                    (Some(sid), Some(enrollment.code.expose().to_string()))
+                }
+                OnboardingResult::Replayed { .. } => {
+                    return Err(AppError::Conflict(
+                        "onboarding_request_id was already used with different input".to_string(),
+                    ));
+                }
+            }
+        } else {
+            (None, None)
+        };
+
+        let login_server = if effective.provider == "headscale" {
+            Some(effective.api_base_url.trim().trim_end_matches('/'))
+        } else {
+            None
+        };
+
+        let command = build_bare_metal_command(
+            &minted.key,
+            login_server,
+            hostname.as_deref(),
+            &install_script_url,
+            &tailnet_server_url,
+            enrollment_code.as_deref(),
+            &capabilities,
+        );
+
+        Ok(GenerateBareMetalScriptResponse {
+            command,
+            expires_at,
+            onboarding_mode,
+            provider: effective.provider,
+            server_id,
+            tailnet_server_url,
+            auth_key_id: minted.id,
+            tags,
+        })
+    }
+
+    pub async fn create_companion_pairing(
+        &self,
+        state: &AppState,
+        user_id: &str,
+    ) -> Result<TailscaleCompanionPairingResponse, AppError> {
+        let effective = state.tailscale_control.effective_config(&state.db).await?;
+        let probe = probe_local_tailscaled_full(&effective.socket_path).await;
+        let server_url = state
+            .tailscale_control
+            .resolve_server_tailnet_url_with_local(&effective, probe.status.as_ref())
+            .await
+            .filter(|u| !u.trim().is_empty())
+            .ok_or_else(|| AppError::Validation("No Tailnet server URL available".to_string()))?;
+
+        let tailnet_name = probe
+            .status
+            .as_ref()
+            .and_then(resolve_local_tailnet_name)
+            .or_else(|| {
+                let t = effective.tailnet.trim();
+                (!t.is_empty() && t != "-").then(|| t.to_string())
+            });
+
+        let (code, expires_in_secs) =
+            crate::router::api::mobile::issue_mobile_pair_code(state, user_id).await?;
+
+        #[derive(Serialize)]
+        struct CompanionQrPayload<'a> {
+            r#type: &'static str,
+            server_url: &'a str,
+            code: &'a str,
+        }
+
+        let qr_payload = serde_json::to_string(&CompanionQrPayload {
+            r#type: "serverbee_pair",
+            server_url: &server_url,
+            code: &code,
+        })
+        .map_err(|e| AppError::Internal(format!("Failed to serialize pairing QR payload: {e}")))?;
+
+        let https_ready = server_url.to_ascii_lowercase().starts_with("https://");
+        let ats_warning = (!https_ready).then(|| "http_only_ats_blocked".to_string());
+
+        Ok(TailscaleCompanionPairingResponse {
+            code,
+            expires_in_secs,
+            server_url,
+            qr_payload,
+            https_ready,
+            ats_warning,
+            tailnet_name,
+        })
+    }
+}
+
+fn normalize_cert_domains(raw: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in raw {
+        let cleaned = item.trim().trim_end_matches('.');
+        if !cleaned.is_empty() && !out.iter().any(|d: &String| d.eq_ignore_ascii_case(cleaned)) {
+            out.push(cleaned.to_string());
+        }
+    }
+    out
+}
+
+fn parse_serve_config_object(
+    body: &str,
+) -> Result<serde_json::Map<String, serde_json::Value>, AppError> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() || trimmed == "null" {
+        return Ok(serde_json::Map::new());
+    }
+    match serde_json::from_str::<serde_json::Value>(trimmed) {
+        Ok(serde_json::Value::Object(map)) => Ok(map),
+        Ok(serde_json::Value::Null) => Ok(serde_json::Map::new()),
+        Ok(_) => Err(AppError::BadGateway(
+            "tailscaled serve-config returned unexpected JSON shape".to_string(),
+        )),
+        Err(e) => Err(AppError::BadGateway(format!(
+            "Failed to parse tailscaled serve-config JSON: {e}"
+        ))),
+    }
+}
+
+fn apply_serve_https_rmw(
+    root: &mut serde_json::Map<String, serde_json::Value>,
+    host_key: &str,
+    proxy_target: &str,
+    enable: bool,
+) {
+    if enable {
+        if !matches!(root.get("TCP"), Some(serde_json::Value::Object(_))) {
+            root.insert(
+                "TCP".to_string(),
+                serde_json::Value::Object(serde_json::Map::new()),
+            );
+        }
+        if let Some(serde_json::Value::Object(tcp)) = root.get_mut("TCP") {
+            tcp.insert("443".to_string(), serde_json::json!({ "HTTPS": true }));
+        }
+
+        if !matches!(root.get("Web"), Some(serde_json::Value::Object(_))) {
+            root.insert(
+                "Web".to_string(),
+                serde_json::Value::Object(serde_json::Map::new()),
+            );
+        }
+        if let Some(serde_json::Value::Object(web)) = root.get_mut("Web") {
+            let target_key = web
+                .keys()
+                .find(|k| k.eq_ignore_ascii_case(host_key))
+                .cloned()
+                .unwrap_or_else(|| host_key.to_string());
+            if !matches!(web.get(&target_key), Some(serde_json::Value::Object(_))) {
+                web.insert(
+                    target_key.clone(),
+                    serde_json::Value::Object(serde_json::Map::new()),
+                );
+            }
+            if let Some(serde_json::Value::Object(host_obj)) = web.get_mut(&target_key) {
+                if !matches!(host_obj.get("Handlers"), Some(serde_json::Value::Object(_))) {
+                    host_obj.insert(
+                        "Handlers".to_string(),
+                        serde_json::Value::Object(serde_json::Map::new()),
+                    );
+                }
+                if let Some(serde_json::Value::Object(handlers)) = host_obj.get_mut("Handlers") {
+                    handlers.insert(
+                        "/".to_string(),
+                        serde_json::json!({ "Proxy": proxy_target }),
+                    );
+                }
+            }
+        }
+    } else {
+        let mut any_443_left = false;
+        if let Some(serde_json::Value::Object(web)) = root.get_mut("Web") {
+            let existing_key = web
+                .keys()
+                .find(|k| k.eq_ignore_ascii_case(host_key))
+                .cloned();
+            if let Some(key) = existing_key {
+                let mut remove_host = false;
+                if let Some(serde_json::Value::Object(host_obj)) = web.get_mut(&key) {
+                    if let Some(serde_json::Value::Object(handlers)) = host_obj.get_mut("Handlers")
+                    {
+                        handlers.remove("/");
+                        if handlers.is_empty() {
+                            remove_host = true;
+                        }
+                    } else {
+                        remove_host = true;
+                    }
+                }
+                if remove_host {
+                    web.remove(&key);
+                }
+            }
+            any_443_left = web.keys().any(|k| k.ends_with(":443"));
+        }
+
+        if !any_443_left
+            && let Some(serde_json::Value::Object(tcp)) = root.get_mut("TCP")
+        {
+            tcp.remove("443");
+        }
+    }
+}
+
+fn validate_bare_metal_capabilities(raw: Option<&[String]>) -> Result<Vec<String>, AppError> {
+    let Some(items) = raw else {
+        return Ok(Vec::new());
+    };
+    let mut set = BTreeSet::new();
+    for item in items {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parsed: CapabilityKey = trimmed.parse().map_err(AppError::Validation)?;
+        set.insert(parsed.as_str());
+    }
+    Ok(set.into_iter().map(str::to_string).collect())
+}
+
+fn resolve_bare_metal_install_script_url(configured: &str) -> Result<String, AppError> {
+    let trimmed = configured.trim();
+    if trimmed.is_empty() {
+        return Ok(DEFAULT_INSTALL_SCRIPT_URL.to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(AppError::Validation(
+            "ssh_install_script_url must not contain whitespace or control characters".to_string(),
+        ));
+    }
+    let parsed = Url::parse(trimmed)
+        .map_err(|e| AppError::Validation(format!("Invalid ssh_install_script_url: {e}")))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(AppError::Validation(
+            "ssh_install_script_url must use http or https".to_string(),
+        ));
+    }
+    if parsed.host_str().is_none() {
+        return Err(AppError::Validation(
+            "ssh_install_script_url must contain a host".to_string(),
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(AppError::Validation(
+            "ssh_install_script_url must not contain embedded credentials".to_string(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn build_bare_metal_command(
+    pre_auth_key: &str,
+    login_server: Option<&str>,
+    hostname: Option<&str>,
+    install_script_url: &str,
+    tailnet_server_url: &str,
+    enrollment_code: Option<&str>,
+    capabilities: &[String],
+) -> String {
+    let mut ts_cmd = format!(
+        "(command -v tailscale >/dev/null 2>&1 || curl -fsSL https://tailscale.com/install.sh | sudo sh) && sudo tailscale up --authkey={}",
+        escape_posix_single_quoted(pre_auth_key)
+    );
+    if let Some(server) = login_server
+        && !server.is_empty()
+    {
+        ts_cmd.push_str(&format!(
+            " --login-server={}",
+            escape_posix_single_quoted(server)
+        ));
+    }
+    if let Some(host) = hostname
+        && !host.is_empty()
+    {
+        ts_cmd.push_str(&format!(" --hostname={}", escape_posix_single_quoted(host)));
+    }
+
+    let caps_flag = if capabilities.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " --caps {}",
+            escape_posix_single_quoted(&capabilities.join(","))
+        )
+    };
+
+    let agent_cmd = match enrollment_code {
+        Some(code) => format!(
+            "curl -fsSL {} | sudo sh -s -- agent -y --server-url {} --enrollment-code {}{}",
+            escape_posix_single_quoted(install_script_url),
+            escape_posix_single_quoted(tailnet_server_url),
+            escape_posix_single_quoted(code),
+            caps_flag,
+        ),
+        None => format!(
+            "curl -fsSL {} | sudo sh -s -- agent -y --tailscale --server-url {}{}",
+            escape_posix_single_quoted(install_script_url),
+            escape_posix_single_quoted(tailnet_server_url),
+            caps_flag,
+        ),
+    };
+
+    format!("{ts_cmd} && {agent_cmd}")
 }
 
 fn project_wait_response(
