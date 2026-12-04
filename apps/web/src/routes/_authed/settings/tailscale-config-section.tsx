@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, ChevronDown, PlugZap, Save, XCircle } from 'lucide-react'
+import { CheckCircle2, ChevronDown, KeyRound, PlugZap, Save, ShieldCheck, XCircle } from 'lucide-react'
 import { type FormEvent, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -16,10 +16,12 @@ import { Switch } from '@/components/ui/switch'
 import { api } from '@/lib/api-client'
 import type {
   TailscaleAdminConfigResponse,
+  TailscaleAuthMode,
   TailscaleConnectionTestResponse,
   TestTailscaleConfigRequest,
   UpdateTailscaleConfigRequest
 } from '@/lib/api-schema'
+import { parseTailscaleAclTags } from '@/lib/tailscale-types'
 import { cn } from '@/lib/utils'
 
 const AUTO_PROVISION_DISABLED_VALUE = '__disabled__'
@@ -39,9 +41,14 @@ export function TailscaleConfigSection({ config, defaultCollapsed = false, isLoa
   const [enabled, setEnabled] = useState(false)
   const [discoveryEnabled, setDiscoveryEnabled] = useState(true)
   const [provider, setProvider] = useState('tailscale')
+  const [authMode, setAuthMode] = useState<TailscaleAuthMode>('api_key')
   const [apiBaseUrl, setApiBaseUrl] = useState('https://api.tailscale.com')
   const [tailnet, setTailnet] = useState('-')
   const [apiKey, setApiKey] = useState('')
+  const [oauthClientId, setOauthClientId] = useState('')
+  const [oauthClientSecret, setOauthClientSecret] = useState('')
+  const [bareMetalDefaultTagsInput, setBareMetalDefaultTagsInput] = useState('')
+  const [headscaleUser, setHeadscaleUser] = useState('')
   const [preferredServerUrl, setPreferredServerUrl] = useState('')
   const [authEnabled, setAuthEnabled] = useState(false)
   const [autoProvisionRole, setAutoProvisionRole] = useState('')
@@ -57,11 +64,19 @@ export function TailscaleConfigSection({ config, defaultCollapsed = false, isLoa
     if (!config) {
       return
     }
+    const nextProvider = config.provider || 'tailscale'
+    const nextAuthMode: TailscaleAuthMode =
+      nextProvider === 'tailscale' && config.auth_mode === 'oauth' ? 'oauth' : 'api_key'
     setEnabled(config.enabled)
     setDiscoveryEnabled(config.discovery_enabled ?? true)
-    setProvider(config.provider || 'tailscale')
+    setProvider(nextProvider)
+    setAuthMode(nextAuthMode)
     setApiBaseUrl(config.api_base_url || 'https://api.tailscale.com')
     setTailnet(config.tailnet || '-')
+    setOauthClientId(config.oauth_client_id || '')
+    setOauthClientSecret('')
+    setBareMetalDefaultTagsInput((config.bare_metal_default_tags ?? []).join(', '))
+    setHeadscaleUser(config.headscale_user || '')
     setPreferredServerUrl(config.preferred_server_url || '')
     setAuthEnabled(config.auth_enabled)
     setAutoProvisionRole(config.auto_provision_role || '')
@@ -73,6 +88,7 @@ export function TailscaleConfigSection({ config, defaultCollapsed = false, isLoa
       api.put<TailscaleAdminConfigResponse>('/api/tailscale/config', payload),
     onSuccess: (updated) => {
       setApiKey('')
+      setOauthClientSecret('')
       queryClient.setQueryData(['tailscale', 'config'], updated)
       queryClient.invalidateQueries({ queryKey: ['tailscale', 'overview'] }).catch(() => undefined)
       queryClient.invalidateQueries({ queryKey: ['tailscale', 'local-status'] }).catch(() => undefined)
@@ -104,16 +120,29 @@ export function TailscaleConfigSection({ config, defaultCollapsed = false, isLoa
     }
   })
 
+  const effectiveAuthMode: TailscaleAuthMode = provider === 'headscale' ? 'api_key' : authMode
+  const parsedBareMetalTags = parseTailscaleAclTags(bareMetalDefaultTagsInput)
+
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault()
+    if (parsedBareMetalTags.invalid.length > 0) {
+      toast.error(t('settings.bareMetalTagsInvalid', { tags: parsedBareMetalTags.invalid.join(', ') }))
+      return
+    }
     const trimmedKey = apiKey.trim()
+    const trimmedOauthSecret = oauthClientSecret.trim()
     saveMutation.mutate({
       enabled,
       discovery_enabled: discoveryEnabled,
       provider,
+      auth_mode: effectiveAuthMode,
       api_base_url: apiBaseUrl.trim() || 'https://api.tailscale.com',
       tailnet: tailnet.trim() || '-',
       api_key: trimmedKey ? trimmedKey : undefined,
+      oauth_client_id: oauthClientId.trim(),
+      oauth_client_secret: trimmedOauthSecret ? trimmedOauthSecret : undefined,
+      bare_metal_default_tags: parsedBareMetalTags.tags,
+      headscale_user: headscaleUser.trim(),
       preferred_server_url: preferredServerUrl.trim(),
       auth_enabled: authEnabled,
       auto_provision_role: autoProvisionRole,
@@ -124,11 +153,16 @@ export function TailscaleConfigSection({ config, defaultCollapsed = false, isLoa
 
   const handleTestConnection = () => {
     const trimmedKey = apiKey.trim()
+    const trimmedOauthSecret = oauthClientSecret.trim()
     testMutation.mutate({
       provider,
+      auth_mode: effectiveAuthMode,
       api_base_url: apiBaseUrl.trim() || undefined,
       tailnet: tailnet.trim() || undefined,
-      api_key: trimmedKey || undefined
+      api_key: trimmedKey || undefined,
+      oauth_client_id: oauthClientId.trim() || undefined,
+      oauth_client_secret: trimmedOauthSecret || undefined,
+      headscale_user: headscaleUser.trim() || undefined
     })
   }
 
@@ -210,7 +244,9 @@ export function TailscaleConfigSection({ config, defaultCollapsed = false, isLoa
                     return
                   }
                   setProvider(value)
-                  if (value === 'tailscale' && !apiBaseUrl.trim()) {
+                  if (value === 'headscale') {
+                    setAuthMode('api_key')
+                  } else if (value === 'tailscale' && !apiBaseUrl.trim()) {
                     setApiBaseUrl('https://api.tailscale.com')
                   }
                 }}
@@ -242,6 +278,59 @@ export function TailscaleConfigSection({ config, defaultCollapsed = false, isLoa
             </div>
           </div>
 
+          {provider === 'tailscale' && (
+            <div className="space-y-2">
+              <p className="font-medium text-sm">{t('settings.authModeLabel')}</p>
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                <button
+                  className={cn(
+                    'flex flex-col gap-1 rounded-lg border p-3 text-left transition-colors',
+                    effectiveAuthMode === 'api_key'
+                      ? 'border-primary bg-primary/5 ring-1 ring-primary'
+                      : 'border-border hover:bg-muted/40'
+                  )}
+                  disabled={isLoading}
+                  onClick={() => setAuthMode('api_key')}
+                  type="button"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 font-medium text-sm">
+                      <KeyRound aria-hidden="true" className="size-3.5" />
+                      {t('settings.authModeApiKey')}
+                    </span>
+                  </div>
+                  <p className="text-muted-foreground text-xs">{t('settings.authModeApiKeyDesc')}</p>
+                </button>
+
+                <button
+                  className={cn(
+                    'flex flex-col gap-1 rounded-lg border p-3 text-left transition-colors',
+                    effectiveAuthMode === 'oauth'
+                      ? 'border-primary bg-primary/5 ring-1 ring-primary'
+                      : 'border-border hover:bg-muted/40'
+                  )}
+                  disabled={isLoading}
+                  onClick={() => setAuthMode('oauth')}
+                  type="button"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 font-medium text-sm">
+                      <ShieldCheck aria-hidden="true" className="size-3.5" />
+                      {t('settings.authModeOauth')}
+                    </span>
+                    <Badge
+                      className="border-emerald-500/30 bg-emerald-500/10 text-[10px] text-emerald-700 dark:text-emerald-400"
+                      variant="outline"
+                    >
+                      {t('settings.authModeOauthRecommended')}
+                    </Badge>
+                  </div>
+                  <p className="text-muted-foreground text-xs">{t('settings.authModeOauthDesc')}</p>
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
               <label className="font-medium text-sm" htmlFor="tailscale-api-base-url">
@@ -262,49 +351,198 @@ export function TailscaleConfigSection({ config, defaultCollapsed = false, isLoa
               </p>
             </div>
 
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label className="font-medium text-sm" htmlFor="tailscale-api-key">
-                  {t('settings.apiKeyLabel')}
-                </label>
-                {config?.has_api_key && (
-                  <Badge
-                    className="border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                    variant="outline"
-                  >
-                    {t('settings.apiKeySavedBadge')}
-                  </Badge>
-                )}
+            {effectiveAuthMode === 'api_key' ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="font-medium text-sm" htmlFor="tailscale-api-key">
+                    {t('settings.apiKeyLabel')}
+                  </label>
+                  {config?.has_api_key && (
+                    <Badge
+                      className="border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                      variant="outline"
+                    >
+                      {t('settings.apiKeySavedBadge')}
+                    </Badge>
+                  )}
+                </div>
+                <Input
+                  autoComplete="new-password"
+                  disabled={isLoading}
+                  id="tailscale-api-key"
+                  onChange={(e) => setApiKey(e.target.value)}
+                  placeholder={
+                    config?.has_api_key ? t('settings.apiKeyPlaceholderSet') : t('settings.apiKeyPlaceholderEmpty')
+                  }
+                  type="password"
+                  value={apiKey}
+                />
+                <p className="text-muted-foreground text-xs">{t('settings.apiKeyHint')}</p>
               </div>
-              <Input
-                autoComplete="new-password"
-                disabled={isLoading}
-                id="tailscale-api-key"
-                onChange={(e) => setApiKey(e.target.value)}
-                placeholder={
-                  config?.has_api_key ? t('settings.apiKeyPlaceholderSet') : t('settings.apiKeyPlaceholderEmpty')
-                }
-                type="password"
-                value={apiKey}
-              />
-              <p className="text-muted-foreground text-xs">{t('settings.apiKeyHint')}</p>
-            </div>
+            ) : (
+              <div className="space-y-1.5">
+                <label className="font-medium text-sm" htmlFor="tailscale-oauth-client-id">
+                  {t('settings.oauthClientIdLabel')}
+                </label>
+                <Input
+                  autoComplete="off"
+                  className="font-mono text-xs"
+                  disabled={isLoading}
+                  id="tailscale-oauth-client-id"
+                  onChange={(e) => setOauthClientId(e.target.value)}
+                  placeholder={t('settings.oauthClientIdPlaceholder')}
+                  value={oauthClientId}
+                />
+                <p className="text-muted-foreground text-xs">{t('settings.oauthClientIdHint')}</p>
+              </div>
+            )}
           </div>
 
-          <div className="space-y-1.5">
-            <label className="font-medium text-sm" htmlFor="tailscale-preferred-server-url">
-              {t('settings.preferredServerUrlLabel')}
-            </label>
-            <Input
-              autoComplete="off"
-              disabled={isLoading}
-              id="tailscale-preferred-server-url"
-              onChange={(e) => setPreferredServerUrl(e.target.value)}
-              placeholder={t('settings.preferredServerUrlPlaceholder')}
-              value={preferredServerUrl}
-            />
-            <p className="text-muted-foreground text-xs">{t('settings.preferredServerUrlHint')}</p>
+          {effectiveAuthMode === 'oauth' && (
+            <div className="space-y-4">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="font-medium text-sm" htmlFor="tailscale-oauth-client-secret">
+                    {t('settings.oauthClientSecretLabel')}
+                  </label>
+                  {config?.has_oauth_client_secret && (
+                    <Badge
+                      className="border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                      variant="outline"
+                    >
+                      {t('settings.apiKeySavedBadge')}
+                    </Badge>
+                  )}
+                </div>
+                <Input
+                  autoComplete="new-password"
+                  disabled={isLoading}
+                  id="tailscale-oauth-client-secret"
+                  onChange={(e) => setOauthClientSecret(e.target.value)}
+                  placeholder={
+                    config?.has_oauth_client_secret
+                      ? t('settings.oauthSecretPlaceholderSet')
+                      : t('settings.oauthSecretPlaceholderEmpty')
+                  }
+                  type="password"
+                  value={oauthClientSecret}
+                />
+                <p className="text-muted-foreground text-xs">{t('settings.oauthClientSecretHint')}</p>
+              </div>
+
+              <div className="space-y-2 rounded-lg border bg-muted/25 p-3.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-foreground">{t('settings.oauthScopesTitle')}</span>
+                  <span className="text-[11px] text-muted-foreground">{t('settings.oauthTokenRotationNote')}</span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Badge
+                    className={cn(
+                      'font-mono text-[11px]',
+                      testResult?.success &&
+                        testResult.auth_mode === 'oauth' &&
+                        'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                    )}
+                    variant="outline"
+                  >
+                    <CheckCircle2 aria-hidden="true" className="size-3" />
+                    devices:core:read
+                  </Badge>
+                  <Badge
+                    className={cn(
+                      'font-mono text-[11px]',
+                      testResult?.success &&
+                        testResult.auth_mode === 'oauth' &&
+                        testResult.can_mint_auth_keys &&
+                        'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                    )}
+                    variant="outline"
+                  >
+                    <CheckCircle2 aria-hidden="true" className="size-3" />
+                    auth_keys:write
+                  </Badge>
+                </div>
+                <p className="text-muted-foreground">{t('settings.oauthScopesHint')}</p>
+              </div>
+            </div>
+          )}
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <label className="font-medium text-sm" htmlFor="tailscale-bare-metal-default-tags">
+                {t('settings.bareMetalDefaultTagsLabel')}
+              </label>
+              <Input
+                aria-invalid={parsedBareMetalTags.invalid.length > 0}
+                autoComplete="off"
+                className="font-mono text-xs"
+                disabled={isLoading}
+                id="tailscale-bare-metal-default-tags"
+                onChange={(e) => setBareMetalDefaultTagsInput(e.target.value)}
+                placeholder="tag:serverbee-agent"
+                value={bareMetalDefaultTagsInput}
+              />
+              <p
+                className={cn(
+                  'text-xs',
+                  parsedBareMetalTags.invalid.length > 0 ? 'text-destructive' : 'text-muted-foreground'
+                )}
+              >
+                {parsedBareMetalTags.invalid.length > 0
+                  ? t('settings.bareMetalTagsInvalid', { tags: parsedBareMetalTags.invalid.join(', ') })
+                  : t('settings.bareMetalDefaultTagsHint')}
+              </p>
+            </div>
+
+            {provider === 'headscale' ? (
+              <div className="space-y-1.5">
+                <label className="font-medium text-sm" htmlFor="tailscale-headscale-user">
+                  {t('settings.headscaleUserLabel')}
+                </label>
+                <Input
+                  autoComplete="off"
+                  disabled={isLoading}
+                  id="tailscale-headscale-user"
+                  onChange={(e) => setHeadscaleUser(e.target.value)}
+                  placeholder={t('settings.headscaleUserPlaceholder')}
+                  value={headscaleUser}
+                />
+                <p className="text-muted-foreground text-xs">{t('settings.headscaleUserHint')}</p>
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                <label className="font-medium text-sm" htmlFor="tailscale-preferred-server-url">
+                  {t('settings.preferredServerUrlLabel')}
+                </label>
+                <Input
+                  autoComplete="off"
+                  disabled={isLoading}
+                  id="tailscale-preferred-server-url"
+                  onChange={(e) => setPreferredServerUrl(e.target.value)}
+                  placeholder={t('settings.preferredServerUrlPlaceholder')}
+                  value={preferredServerUrl}
+                />
+                <p className="text-muted-foreground text-xs">{t('settings.preferredServerUrlHint')}</p>
+              </div>
+            )}
           </div>
+
+          {provider === 'headscale' && (
+            <div className="space-y-1.5">
+              <label className="font-medium text-sm" htmlFor="tailscale-preferred-server-url">
+                {t('settings.preferredServerUrlLabel')}
+              </label>
+              <Input
+                autoComplete="off"
+                disabled={isLoading}
+                id="tailscale-preferred-server-url"
+                onChange={(e) => setPreferredServerUrl(e.target.value)}
+                placeholder={t('settings.preferredServerUrlPlaceholder')}
+                value={preferredServerUrl}
+              />
+              <p className="text-muted-foreground text-xs">{t('settings.preferredServerUrlHint')}</p>
+            </div>
+          )}
 
           <Separator />
 
@@ -359,22 +597,60 @@ export function TailscaleConfigSection({ config, defaultCollapsed = false, isLoa
 
           {testResult && (
             <output
-              className={`flex items-center gap-2 rounded-md border px-3 py-2 text-xs ${
+              className={`block space-y-2 rounded-md border px-3 py-2.5 text-xs ${
                 testResult.success
                   ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                   : 'border-destructive/30 bg-destructive/10 text-destructive'
               }`}
             >
-              {testResult.success ? (
-                <CheckCircle2 aria-hidden="true" className="size-4 shrink-0" />
-              ) : (
-                <XCircle aria-hidden="true" className="size-4 shrink-0" />
+              <div className="flex items-center gap-2">
+                {testResult.success ? (
+                  <CheckCircle2 aria-hidden="true" className="size-4 shrink-0" />
+                ) : (
+                  <XCircle aria-hidden="true" className="size-4 shrink-0" />
+                )}
+                <span>
+                  {testResult.success
+                    ? `${t('settings.testSuccess', { count: testResult.device_count })} — ${testResult.message}`
+                    : testResult.message}
+                </span>
+              </div>
+              {(testResult.auth_mode ||
+                typeof testResult.can_mint_auth_keys === 'boolean' ||
+                testResult.resolved_headscale_user) && (
+                <div className="flex flex-wrap items-center gap-1.5 pl-6">
+                  {testResult.auth_mode && (
+                    <Badge className="font-mono text-[10px]" variant="outline">
+                      {t('settings.testDiagAuthMode', {
+                        mode:
+                          testResult.auth_mode === 'oauth'
+                            ? t('settings.authModeOauth')
+                            : t('settings.authModeApiKey')
+                      })}
+                    </Badge>
+                  )}
+                  {typeof testResult.can_mint_auth_keys === 'boolean' && (
+                    <Badge
+                      className={cn(
+                        'text-[10px]',
+                        testResult.can_mint_auth_keys
+                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-800 dark:text-emerald-300'
+                          : 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+                      )}
+                      variant="outline"
+                    >
+                      {testResult.can_mint_auth_keys
+                        ? t('settings.testDiagCanMintYes')
+                        : t('settings.testDiagCanMintNo')}
+                    </Badge>
+                  )}
+                  {testResult.resolved_headscale_user && (
+                    <Badge className="font-mono text-[10px]" variant="outline">
+                      {t('settings.testDiagHeadscaleUser', { user: testResult.resolved_headscale_user })}
+                    </Badge>
+                  )}
+                </div>
               )}
-              <span>
-                {testResult.success
-                  ? `${t('settings.testSuccess', { count: testResult.device_count })} — ${testResult.message}`
-                  : testResult.message}
-              </span>
             </output>
           )}
 

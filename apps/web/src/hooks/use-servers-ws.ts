@@ -461,6 +461,7 @@ export function handleWsMessage(raw: unknown, queryClient: QueryClient): void {
       if (typeof raw.pending_count === 'number') {
         useTailscaleDiscoveryStore.getState().setPendingCount(raw.pending_count)
       }
+      dispatchToSubscribers('tailscale_discovery_changed', raw)
       queryClient.invalidateQueries({ queryKey: ['tailscale', 'discoveries'] }).catch(() => undefined)
       queryClient.invalidateQueries({ queryKey: ['tailscale', 'overview'] }).catch(() => undefined)
       queryClient.invalidateQueries({ queryKey: ['tailscale', 'local-status'] }).catch(() => undefined)

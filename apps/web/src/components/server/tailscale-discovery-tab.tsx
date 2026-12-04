@@ -3,6 +3,7 @@ import { Link } from '@tanstack/react-router'
 import {
   AlertTriangle,
   Bell,
+  Box,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -78,6 +79,7 @@ interface TailscaleDiscoveryTabProps {
   isAdmin?: boolean
   localStatus: LocalTailscaleStatusResponse | undefined
   onCloseDialog: () => void
+  onOpenBareMetal?: () => void
   onPrefillDevice: (device: TailnetDeviceItem) => void
   onRefresh: () => void
   onStartSshDeploy?: (device: TailnetDeviceItem) => void
@@ -643,6 +645,7 @@ export function TailscaleDiscoveryTab({
   isAdmin = true,
   localStatus,
   onCloseDialog,
+  onOpenBareMetal,
   onPrefillDevice,
   onRefresh,
   onStartSshDeploy,
@@ -1004,6 +1007,15 @@ export function TailscaleDiscoveryTab({
           </Button>
         </div>
         <p className="text-[11px] text-muted-foreground">{t('discovery.universalCommandHint')}</p>
+        {isAdmin && onOpenBareMetal && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5">
+            <span className="text-muted-foreground text-xs">{t('discovery.bareMetalPrompt')}</span>
+            <Button onClick={onOpenBareMetal} size="xs" type="button" variant="outline">
+              <Box aria-hidden="true" className="size-3.5" />
+              {t('discovery.bareMetalButton')}
+            </Button>
+          </div>
+        )}
       </div>
 
       <div className="space-y-3">

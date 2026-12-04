@@ -19,7 +19,11 @@ import { sanitizeTailscaleTags } from '@/lib/tailscale-types'
 import { cn } from '@/lib/utils'
 import { TailscaleConfigSection } from './tailscale-config-section'
 import { TailscaleDevicesSection } from './tailscale-devices-section'
-import { TailscaleLocalSection, TailscaleSshDeploySettingsCard } from './tailscale-local-section'
+import {
+  TailscaleHttpsCompanionCard,
+  TailscaleLocalSection,
+  TailscaleSshDeploySettingsCard
+} from './tailscale-local-section'
 
 export const Route = createFileRoute('/_authed/settings/tailscale')({
   component: TailscaleSettingsPage
@@ -31,7 +35,7 @@ export function TailscaleSettingsPage() {
   const isAdmin = user?.role === 'admin'
   const [loginPolling, setLoginPolling] = useState(false)
   const [dialogOpen, setDialogOpen] = useState(false)
-  const [dialogTab, setDialogTab] = useState<'manual' | 'tailscale' | undefined>(undefined)
+  const [dialogTab, setDialogTab] = useState<'baremetal' | 'manual' | 'tailscale' | undefined>(undefined)
   const [dialogPrefill, setDialogPrefill] = useState<AddServerPrefill | null>(null)
   const [sshDeployDevice, setSshDeployDevice] = useState<TailnetDeviceItem | null>(null)
 
@@ -125,6 +129,13 @@ export function TailscaleSettingsPage() {
           localStatus={localStatus}
           onLoginPollingChange={setLoginPolling}
           onOpenDiscovery={handleOpenDiscovery}
+          overview={overview}
+        />
+
+        <TailscaleHttpsCompanionCard
+          isAdmin={isAdmin}
+          isLoading={localStatusLoading}
+          localStatus={localStatus}
           overview={overview}
         />
 

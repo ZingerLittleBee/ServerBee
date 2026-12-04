@@ -124,9 +124,14 @@ Agent 依次使用内置默认值、`/etc/serverbee/agent.toml`、工作目录�
 |----------|--------|------|
 | `SERVERBEE_TAILSCALE__ENABLED` | `false` | 启用 Tailscale / Headscale 控制面 API 集成 |
 | `SERVERBEE_TAILSCALE__PROVIDER` | `"tailscale"` | 控制面提供方：`"tailscale"` 或 `"headscale"` |
+| `SERVERBEE_TAILSCALE__AUTH_MODE` | `"api_key"` | 控制面鉴权模式：`"api_key"` 或 `"oauth"`（仅官方 Tailscale 支持 `"oauth"`） |
 | `SERVERBEE_TAILSCALE__API_BASE_URL` | `"https://api.tailscale.com"` | 控制面 API 基础 URL（`provider = "headscale"` 时设为自建 Headscale 地址；SSRF 校验会拦截回环与云元数据地址，同时允许内网 LAN / Tailnet 上的 Headscale） |
-| `SERVERBEE_TAILSCALE__TAILNET` | `"-"` | Tailscale API 使用的 Tailnet 标识（`"-"` 表示使用 `api_key` 对应的默认 Tailnet） |
-| `SERVERBEE_TAILSCALE__API_KEY` | `""` | 只读 Tailscale API Access Token（`tskey-api-...`）或 Headscale API Key。`GET /api/tailscale/config` 不会返回明文 |
+| `SERVERBEE_TAILSCALE__TAILNET` | `"-"` | Tailscale API 使用的 Tailnet 标识（`"-"` 表示使用当前凭据所属的默认 Tailnet） |
+| `SERVERBEE_TAILSCALE__API_KEY` | `""` | Tailscale API Access Token（`tskey-api-...`）或 Headscale API Key。`GET /api/tailscale/config` 不会返回明文 |
+| `SERVERBEE_TAILSCALE__OAUTH_CLIENT_ID` | `""` | Tailscale OAuth Client ID（建议授予最小权限 `devices:core:read` + `auth_keys:write`） |
+| `SERVERBEE_TAILSCALE__OAUTH_CLIENT_SECRET` | `""` | Tailscale OAuth Client Secret（只写不回显，`GET /api/tailscale/config` 绝不返回明文） |
+| `SERVERBEE_TAILSCALE__BARE_METAL_DEFAULT_TAGS` | `[]` | 裸机二合一脚本默认预填的 ACL 标签（逗号分隔，如 `tag:serverbee-agent`） |
+| `SERVERBEE_TAILSCALE__HEADSCALE_USER` | `""` | 可选：Headscale 签发 Pre-Auth Key 的目标用户名或数字 ID（单用户 Headscale 留空即可自动识别） |
 | `SERVERBEE_TAILSCALE__PREFERRED_SERVER_URL` | `""` | 当前 Server 的首选 Tailnet 访问地址（如 `https://serverbee.tailnet-name.ts.net`），用于「添加服务器」弹窗中的 Tailnet URL 切换开关 |
 | `SERVERBEE_TAILSCALE__SOCKET_PATH` | `""` | Server 宿主机上本地 `tailscaled` 守护进程的自定义 Unix Socket 路径。留空时依次探测 `/var/run/tailscale/tailscaled.sock`、`/run/tailscale/tailscaled.sock` 和 `/var/run/tailscaled.socket` |
 | `SERVERBEE_TAILSCALE__DISCOVERY_ENABLED` | `true` | 开启 LocalAPI 零密钥设备发现与 WhoIs 验身 Agent 自动敲门（`/.well-known/serverbee` 与 `/api/agent/tailscale-knock`） |
@@ -411,9 +416,14 @@ Server 保留已认证订阅、接收方检查、持久化加密 outbox/重试�
 |----|------|--------|------|
 | `enabled` | bool | `false` | 启用 Tailscale / Headscale 控制面集成（`GET /api/tailscale/overview`） |
 | `provider` | string | `"tailscale"` | 控制面提供方：`"tailscale"` 或 `"headscale"` |
+| `auth_mode` | string | `"api_key"` | 控制面鉴权模式：`"api_key"` 或 `"oauth"`（仅 Tailscale 官方支持） |
 | `api_base_url` | string | `"https://api.tailscale.com"` | 控制面 API 基础 URL（`provider = "headscale"` 时设为自建 Headscale 地址） |
-| `tailnet` | string | `"-"` | Tailnet 标识（`"-"` 表示使用与 `api_key` 关联的默认 Tailnet） |
-| `api_key` | string | `""` | 只读 Tailscale API Access Token 或 Headscale API Key（GET 接口绝不返回明文） |
+| `tailnet` | string | `"-"` | Tailnet 标识（`"-"` 表示使用当前凭据关联的默认 Tailnet） |
+| `api_key` | string | `""` | Tailscale API Access Token 或 Headscale API Key（GET 接口绝不返回明文） |
+| `oauth_client_id` | string | `""` | Tailscale OAuth Client ID（建议授予 `devices:core:read` + `auth_keys:write`） |
+| `oauth_client_secret` | string | `""` | Tailscale OAuth Client Secret（只写不回显，GET 接口绝不返回明文） |
+| `bare_metal_default_tags` | string[] | `[]` | 在「添加服务器 → 全新裸机（二合一）」默认预填的 ACL 标签（如 `["tag:serverbee-agent"]`） |
+| `headscale_user` | string | `""` | 可选：Headscale 签发 Pre-Auth Key 的目标用户名或数字 ID（单用户 Headscale 留空自动识别） |
 | `preferred_server_url` | string | `""` | 当前 Server 的首选 Tailnet URL，供「添加服务器」弹窗切换使用 |
 | `socket_path` | string | `""` | Server 宿主机上本地 `tailscaled` 守护进程的自定义 Unix Socket 路径 |
 | `discovery_enabled` | bool | `true` | 开启 LocalAPI 零密钥设备发现与 WhoIs 验身 Agent 自动敲门 |

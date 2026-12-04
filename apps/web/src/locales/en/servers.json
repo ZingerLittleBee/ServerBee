@@ -3,6 +3,7 @@
   "add_server.button": "Add server",
   "add_server.pending_discoveries": "{{count}} pending",
   "add_server.tab_tailscale": "Tailscale Discovery",
+  "add_server.tab_bare_metal": "Bare-Metal (2-in-1)",
   "add_server.tab_manual": "Manual",
   "add_server.prefilled_banner_title": "Prefilled from Tailnet device",
   "add_server.prefilled_tailnet_url": "Tailnet Server URL enabled: {{url}}",

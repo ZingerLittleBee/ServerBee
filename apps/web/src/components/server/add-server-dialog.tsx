@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { TFunction } from 'i18next'
-import { ArrowLeft, CalendarIcon, CheckCircle2, Copy, ExternalLink, Loader2, Network, Plus } from 'lucide-react'
+import { ArrowLeft, Box, CalendarIcon, CheckCircle2, Copy, ExternalLink, Loader2, Network, Plus } from 'lucide-react'
 import { type FormEvent, useEffect, useReducer, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -10,6 +10,7 @@ import {
   DEFAULT_AGENT_CAPABILITY_KEYS,
   resolveAgentCapabilitySelection
 } from '@/components/server/agent-capability-picker'
+import { TailscaleBareMetalPanel } from '@/components/server/tailscale-bare-metal-dialog'
 import { TailscaleDiscoveryTab } from '@/components/server/tailscale-discovery-tab'
 import { TailscaleSshDeployPanel } from '@/components/server/tailscale-ssh-deploy-dialog'
 import { Badge } from '@/components/ui/badge'
@@ -672,7 +673,7 @@ export function AddServerDialog({
   open
 }: {
   initialPrefill?: AddServerPrefill | null
-  initialTab?: 'manual' | 'tailscale'
+  initialTab?: 'baremetal' | 'manual' | 'tailscale'
   onClose: () => void
   open: boolean
 }) {
@@ -681,7 +682,7 @@ export function AddServerDialog({
   const isAdmin = user?.role === 'admin'
   const queryClient = useQueryClient()
   const [state, dispatch] = useReducer(addServerFormReducer, undefined, initialAddServerFormState)
-  const [activeTab, setActiveTab] = useState<'manual' | 'tailscale'>(initialTab ?? 'manual')
+  const [activeTab, setActiveTab] = useState<'baremetal' | 'manual' | 'tailscale'>(initialTab ?? 'manual')
   const [userPickedTab, setUserPickedTab] = useState(Boolean(initialTab || initialPrefill))
   const [sshDeployDevice, setSshDeployDevice] = useState<TailnetDeviceItem | null>(null)
 
@@ -917,6 +918,7 @@ export function AddServerDialog({
   const replayOffer = issued?.outstanding_offer ?? null
   const inIssuedOrReplay = Boolean(issued?.enrollment || issued?.replayed)
   const showTailscaleView = !inIssuedOrReplay && activeTab === 'tailscale'
+  const showBareMetalView = !inIssuedOrReplay && activeTab === 'baremetal'
   const sshDeployEnabled = Boolean(
     localStatus?.ssh_deploy_enabled ?? tailscaleOverview?.ssh_deploy_enabled ?? tailscaleConfig?.ssh_deploy_enabled
   )
@@ -931,7 +933,7 @@ export function AddServerDialog({
       }}
       open={open}
     >
-      <DialogContent className={cn(showTailscaleView ? 'sm:max-w-2xl' : 'sm:max-w-lg')}>
+      <DialogContent className={cn(showTailscaleView || showBareMetalView ? 'sm:max-w-2xl' : 'sm:max-w-lg')}>
         <DialogHeader>
           <DialogTitle>{t('add_server.title')}</DialogTitle>
         </DialogHeader>
@@ -941,7 +943,7 @@ export function AddServerDialog({
             onValueChange={(value) => {
               setSshDeployDevice(null)
               setUserPickedTab(true)
-              setActiveTab(value as 'manual' | 'tailscale')
+              setActiveTab(value as 'baremetal' | 'manual' | 'tailscale')
             }}
             value={activeTab}
           >
@@ -958,6 +960,12 @@ export function AddServerDialog({
                   </Badge>
                 )}
               </TabsTrigger>
+              {isAdmin && (
+                <TabsTrigger value="baremetal">
+                  <Box aria-hidden="true" className="size-3.5" />
+                  <span>{t('add_server.tab_bare_metal', { defaultValue: 'Bare-Metal (2-in-1)' })}</span>
+                </TabsTrigger>
+              )}
               <TabsTrigger value="manual">
                 <Plus aria-hidden="true" className="size-3.5" />
                 <span>{t('add_server.tab_manual', { defaultValue: 'Manual' })}</span>
@@ -1023,6 +1031,20 @@ export function AddServerDialog({
             onClose={handleClose}
           />
         )}
+        {showBareMetalView && isAdmin && (
+          <TailscaleBareMetalPanel
+            config={tailscaleConfig}
+            discoveries={discoveries}
+            groups={groups}
+            localStatus={localStatus}
+            onClose={handleClose}
+            onOpenDiscoveryTab={() => {
+              setUserPickedTab(true)
+              setActiveTab('tailscale')
+            }}
+            overview={tailscaleOverview}
+          />
+        )}
         {showTailscaleView && !sshDeployDevice && (
           <>
             <DialogBody>
@@ -1033,6 +1055,14 @@ export function AddServerDialog({
                 isAdmin={isAdmin}
                 localStatus={localStatus}
                 onCloseDialog={handleClose}
+                onOpenBareMetal={
+                  isAdmin
+                    ? () => {
+                        setUserPickedTab(true)
+                        setActiveTab('baremetal')
+                      }
+                    : undefined
+                }
                 onPrefillDevice={handlePrefillDevice}
                 onRefresh={handleRefreshDiscovery}
                 onStartSshDeploy={(device) => setSshDeployDevice(device)}

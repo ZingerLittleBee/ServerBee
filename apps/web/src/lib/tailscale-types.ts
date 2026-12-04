@@ -68,6 +68,7 @@ export interface LocalTailscaleSelfNode {
 export interface LocalTailscaleStatusResponse {
   auth_url?: string | null
   backend_state: string
+  cert_domains?: string[]
   discovery_enabled: boolean
   error?: string | null
   knock_url?: string | null
@@ -75,11 +76,36 @@ export interface LocalTailscaleStatusResponse {
   peer_count: number
   pending_knocks_count: number
   self_node?: LocalTailscaleSelfNode | null
+  serve_can_configure?: boolean
+  serve_fallback_command?: string | null
+  serve_https_active?: boolean
   server_tailnet_url?: string | null
   socket_detected: boolean
   socket_path?: string | null
   socket_writable: boolean
   ssh_deploy_enabled?: boolean
+}
+
+export interface ConfigureLocalTailscaleServeRequest {
+  enable: boolean
+}
+
+export interface ConfigureLocalTailscaleServeResponse {
+  cert_domain?: string | null
+  fallback_command: string
+  message: string
+  serve_https_active: boolean
+  server_tailnet_url?: string | null
+}
+
+export interface TailscaleCompanionPairingResponse {
+  ats_warning?: string | null
+  code: string
+  expires_in_secs: number
+  https_ready: boolean
+  qr_payload: string
+  server_url: string
+  tailnet_name?: string | null
 }
 
 export interface LocalTailscaleLoginRequest {
@@ -203,13 +229,20 @@ export interface TailnetOverviewResponse {
   total_devices: number
 }
 
+export type TailscaleAuthMode = 'api_key' | 'oauth'
+
 export interface TailscaleAdminConfigResponse {
   api_base_url: string
   auth_enabled: boolean
+  auth_mode?: TailscaleAuthMode | string
   auto_provision_role: string
+  bare_metal_default_tags?: string[]
   discovery_enabled?: boolean
   enabled: boolean
   has_api_key: boolean
+  has_oauth_client_secret?: boolean
+  headscale_user?: string
+  oauth_client_id?: string
   preferred_server_url: string
   provider: string
   ssh_default_user?: string
@@ -222,9 +255,14 @@ export interface UpdateTailscaleConfigRequest {
   api_base_url: string
   api_key?: string | null
   auth_enabled?: boolean
+  auth_mode?: TailscaleAuthMode | string
   auto_provision_role?: string
+  bare_metal_default_tags?: string[]
   discovery_enabled?: boolean
   enabled: boolean
+  headscale_user?: string | null
+  oauth_client_id?: string | null
+  oauth_client_secret?: string | null
   preferred_server_url?: string | null
   provider: string
   ssh_default_user?: string
@@ -328,14 +366,52 @@ export interface SshDeployDoneEvent {
 export interface TestTailscaleConfigRequest {
   api_base_url?: string
   api_key?: string
+  auth_mode?: TailscaleAuthMode | string
+  headscale_user?: string
+  oauth_client_id?: string
+  oauth_client_secret?: string
   provider?: string
   tailnet?: string
 }
 
 export interface TailscaleConnectionTestResponse {
+  auth_mode?: TailscaleAuthMode | string
+  can_mint_auth_keys?: boolean
   device_count: number
   message: string
+  resolved_headscale_user?: string | null
   success: boolean
+}
+
+export type BareMetalOnboardingMode = 'knock' | 'offer'
+
+export type BareMetalErrorCode =
+  | 'control_api_not_configured'
+  | 'oauth_scope_missing'
+  | 'tag_owners_required'
+  | 'headscale_user_not_found'
+  | 'headscale_user_ambiguous'
+
+export interface GenerateBareMetalScriptRequest {
+  capabilities?: string[]
+  group_id?: string
+  hostname?: string
+  onboarding_mode?: BareMetalOnboardingMode
+  remark?: string
+  server_name?: string
+  server_tags?: string[]
+  tags?: string[]
+}
+
+export interface GenerateBareMetalScriptResponse {
+  auth_key_id?: string | null
+  command: string
+  expires_at: string
+  onboarding_mode: BareMetalOnboardingMode | string
+  provider: string
+  server_id?: string | null
+  tags: string[]
+  tailnet_server_url: string
 }
 
 const ZERO_TIME_PREFIX = '0001-01-01'
@@ -416,6 +492,74 @@ export const UNIVERSAL_TAILSCALE_INSTALL_CMD =
   'curl -fsSL https://raw.githubusercontent.com/ZingerLittleBee/ServerBee/main/deploy/install.sh | sudo bash -s -- agent --tailscale'
 
 export const SSH_USERNAME_RE = /^[a-z_][a-z0-9_-]{0,31}$/
+
+export const TAILSCALE_ACL_TAG_RE = /^tag:[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
+
+export const RFC1123_HOSTNAME_RE = /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/
+
+export const TAILSCALE_TAG_OWNERS_ACL_EXAMPLE = `{
+  "tagOwners": {
+    "tag:serverbee-agent": ["autogroup:admin"]
+  }
+}`
+
+export function parseTailscaleAclTags(raw: string): { invalid: string[]; tags: string[] } {
+  const parts = raw
+    .split(/[\s,]+/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+  const seen = new Set<string>()
+  const tags: string[] = []
+  const invalid: string[] = []
+  for (const part of parts) {
+    if (!TAILSCALE_ACL_TAG_RE.test(part)) {
+      invalid.push(part)
+      continue
+    }
+    if (seen.has(part)) {
+      continue
+    }
+    seen.add(part)
+    tags.push(part)
+  }
+  return { tags, invalid }
+}
+
+const BARE_METAL_ERROR_CODES: readonly BareMetalErrorCode[] = [
+  'control_api_not_configured',
+  'oauth_scope_missing',
+  'tag_owners_required',
+  'headscale_user_not_found',
+  'headscale_user_ambiguous'
+]
+
+export function extractBareMetalErrorCode(err: unknown): BareMetalErrorCode | null {
+  if (!err || typeof err !== 'object') {
+    return null
+  }
+  const codeField = 'code' in err && typeof err.code === 'string' ? err.code : ''
+  const messageField = 'message' in err && typeof err.message === 'string' ? err.message : ''
+  const combined = `${codeField} ${messageField}`.toLowerCase()
+  for (const candidate of BARE_METAL_ERROR_CODES) {
+    if (combined.includes(candidate)) {
+      return candidate
+    }
+  }
+  return null
+}
+
+export function isTailscaleControlConfigured(config?: TailscaleAdminConfigResponse | null): boolean {
+  if (!config?.enabled) {
+    return false
+  }
+  if (!config.api_base_url?.trim()) {
+    return false
+  }
+  if (config.provider === 'tailscale' && config.auth_mode === 'oauth') {
+    return Boolean(config.oauth_client_id?.trim() && config.has_oauth_client_secret)
+  }
+  return Boolean(config.has_api_key)
+}
 
 export const TAILSCALE_SSH_ACL_EXAMPLE = `{
   "ssh": [

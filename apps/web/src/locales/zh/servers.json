@@ -3,6 +3,7 @@
   "add_server.button": "添加服务器",
   "add_server.pending_discoveries": "{{count}} 台待批准",
   "add_server.tab_tailscale": "Tailscale 自动发现",
+  "add_server.tab_bare_metal": "全新裸机（二合一）",
   "add_server.tab_manual": "手动添加",
   "add_server.prefilled_banner_title": "已从 Tailnet 设备自动预填",
   "add_server.prefilled_tailnet_url": "已启用 Tailnet 服务地址：{{url}}",

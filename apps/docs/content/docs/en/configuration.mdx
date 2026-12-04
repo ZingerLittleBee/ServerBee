@@ -124,9 +124,14 @@ Configures the Server's [Tailscale & Headscale integration](/en/docs/tailscale) 
 |---------------------|---------|-------------|
 | `SERVERBEE_TAILSCALE__ENABLED` | `false` | Enable the Tailscale / Headscale control-plane API integration |
 | `SERVERBEE_TAILSCALE__PROVIDER` | `"tailscale"` | Control-plane provider: `"tailscale"` or `"headscale"` |
+| `SERVERBEE_TAILSCALE__AUTH_MODE` | `"api_key"` | Control-plane auth mode: `"api_key"` or `"oauth"` (`"oauth"` is supported for Tailscale SaaS only) |
 | `SERVERBEE_TAILSCALE__API_BASE_URL` | `"https://api.tailscale.com"` | Control-plane API base URL (set to your Headscale URL when `provider = "headscale"`; SSRF checks block loopback and cloud metadata while allowing LAN/Tailnet Headscale hosts) |
-| `SERVERBEE_TAILSCALE__TAILNET` | `"-"` | Tailnet identifier for Tailscale API calls (`"-"` uses the default tailnet of `api_key`) |
-| `SERVERBEE_TAILSCALE__API_KEY` | `""` | Read-only Tailscale API access token (`tskey-api-...`) or Headscale API key. Never returned in plaintext by `GET /api/tailscale/config` |
+| `SERVERBEE_TAILSCALE__TAILNET` | `"-"` | Tailnet identifier for Tailscale API calls (`"-"` uses the default tailnet of `api_key` / OAuth client) |
+| `SERVERBEE_TAILSCALE__API_KEY` | `""` | Tailscale API access token (`tskey-api-...`) or Headscale API key. Never returned in plaintext by `GET /api/tailscale/config` |
+| `SERVERBEE_TAILSCALE__OAUTH_CLIENT_ID` | `""` | Tailscale OAuth Client ID (grant least-privilege scopes `devices:core:read` + `auth_keys:write`) |
+| `SERVERBEE_TAILSCALE__OAUTH_CLIENT_SECRET` | `""` | Tailscale OAuth Client Secret (write-only; never returned in plaintext by `GET /api/tailscale/config`) |
+| `SERVERBEE_TAILSCALE__BARE_METAL_DEFAULT_TAGS` | `[]` | Default ACL tags prefilled for bare-metal 2-in-1 Pre-Auth Key minting (comma-separated, e.g. `tag:serverbee-agent`) |
+| `SERVERBEE_TAILSCALE__HEADSCALE_USER` | `""` | Optional Headscale username or numeric user ID for minting Pre-Auth Keys (auto-detected when Headscale has a single user) |
 | `SERVERBEE_TAILSCALE__PREFERRED_SERVER_URL` | `""` | Explicit Tailnet URL for this Server (e.g. `https://serverbee.tailnet-name.ts.net`), powering the **Add Server** Tailnet URL switch |
 | `SERVERBEE_TAILSCALE__SOCKET_PATH` | `""` | Custom Unix socket path for a local `tailscaled` daemon on the Server host. Empty probes standard `/var/run/tailscale/tailscaled.sock`, `/run/tailscale/tailscaled.sock`, and `/var/run/tailscaled.socket` paths |
 | `SERVERBEE_TAILSCALE__DISCOVERY_ENABLED` | `true` | Enable LocalAPI zero-key peer discovery and WhoIs-verified Agent auto-knock (`/.well-known/serverbee` and `/api/agent/tailscale-knock`) |
@@ -411,9 +416,14 @@ Configures the global Tailnet / Headscale control-plane client and optional Tail
 |-----|------|---------|-------------|
 | `enabled` | bool | `false` | Enable the Tailscale / Headscale control-plane integration (`GET /api/tailscale/overview`) |
 | `provider` | string | `"tailscale"` | Control-plane provider: `"tailscale"` or `"headscale"` |
+| `auth_mode` | string | `"api_key"` | Control-plane auth mode: `"api_key"` or `"oauth"` (Tailscale SaaS only) |
 | `api_base_url` | string | `"https://api.tailscale.com"` | Control-plane API base URL (set to your Headscale server URL when `provider = "headscale"`) |
-| `tailnet` | string | `"-"` | Tailnet identifier (`"-"` uses the default tailnet associated with `api_key`) |
-| `api_key` | string | `""` | Read-only Tailscale API access token or Headscale API key (never returned in GET responses) |
+| `tailnet` | string | `"-"` | Tailnet identifier (`"-"` uses the default tailnet associated with the configured credential) |
+| `api_key` | string | `""` | Tailscale API access token or Headscale API key (never returned in GET responses) |
+| `oauth_client_id` | string | `""` | Tailscale OAuth Client ID (recommended scopes: `devices:core:read` + `auth_keys:write`) |
+| `oauth_client_secret` | string | `""` | Tailscale OAuth Client Secret (write-only; never returned in GET responses) |
+| `bare_metal_default_tags` | string[] | `[]` | Default ACL tags prefilled in **Add Server → Bare-Metal (2-in-1)** (e.g. `["tag:serverbee-agent"]`) |
+| `headscale_user` | string | `""` | Optional Headscale username or numeric ID for minting Pre-Auth Keys (auto-detected on single-user Headscale) |
 | `preferred_server_url` | string | `""` | Preferred Tailnet URL for this Server, offered as a switch in **Add Server** |
 | `socket_path` | string | `""` | Custom Unix socket path for a local `tailscaled` daemon on the Server host |
 | `discovery_enabled` | bool | `true` | Enable LocalAPI zero-key peer discovery and WhoIs-verified Agent auto-knock |
