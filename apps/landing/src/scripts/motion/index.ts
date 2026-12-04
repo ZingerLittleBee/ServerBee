@@ -14,11 +14,13 @@ import { mountPush } from './push'
 import { mountRail } from './rail'
 import { mountReveal } from './reveal'
 import { reduced } from './stage'
+import { mountTailscale } from './tailscale'
 
 export function mountMotion(): void {
   // These two also have a settled form: the routes drawn, and a rail that follows the scroll.
   mountHero()
   mountRail()
+  mountTailscale()
   if (reduced) {
     return
   }

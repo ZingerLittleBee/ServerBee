@@ -1133,6 +1133,82 @@
   --after: 650ms;
 }
 
+.ts-steps li,
+.ts-stream li,
+.ts-pipeline li,
+.ts-sas-banner {
+  opacity: 0;
+  transform: translateY(6px);
+  transition:
+    opacity 320ms var(--ease-out),
+    transform 320ms var(--ease-out);
+}
+
+.ts-steps li[data-on],
+.ts-stream li[data-on],
+.ts-pipeline li[data-on],
+.ts-sas-banner[data-on] {
+  opacity: 1;
+  transform: none;
+}
+
+.ts-card[data-ts-inbox] {
+  transition:
+    border-color 320ms ease,
+    box-shadow 320ms ease;
+}
+
+.ts-card[data-ts-inbox][data-arrived]:not([data-online]) {
+  border-color: color-mix(in oklab, var(--accent) 55%, var(--line));
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 12%, transparent);
+}
+
+.ts-card[data-ts-inbox][data-online],
+.ts-card[data-ts-ios-card][data-paired] {
+  border-color: color-mix(in oklab, var(--ok) 55%, var(--line));
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--ok) 12%, transparent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ts-stage[data-phase="active"] .ts-wire-packet,
+  .ts-stage[data-phase="ready"] .ts-wire-packet,
+  .ts-stage[data-phase="online"] .ts-wire-packet {
+    animation: ts-packet 1800ms linear infinite;
+  }
+
+  .ts-stage[data-phase="online"] .ts-wire-packet {
+    animation-duration: 2400ms;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ts-steps li,
+  .ts-stream li,
+  .ts-pipeline li,
+  .ts-sas-banner {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+}
+
+@keyframes ts-packet {
+  from {
+    opacity: 0;
+    transform: translateX(0);
+  }
+
+  12%,
+  88% {
+    opacity: 1;
+  }
+
+  to {
+    opacity: 0;
+    transform: translateX(120px);
+  }
+}
+
 /* The empty sketch. */
 .sketch[data-empty] .sk-days i,
 .sketch[data-empty] .sk-chip,

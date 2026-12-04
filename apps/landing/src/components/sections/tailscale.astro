@@ -1,0 +1,353 @@
+---
+import Check from '@lucide/astro/icons/check'
+import Lock from '@lucide/astro/icons/lock'
+import RotateCcw from '@lucide/astro/icons/rotate-ccw'
+import ShieldCheck from '@lucide/astro/icons/shield-check'
+import Smartphone from '@lucide/astro/icons/smartphone'
+import Terminal from '@lucide/astro/icons/terminal'
+import Zap from '@lucide/astro/icons/zap'
+import Heading from '@/components/heading.astro'
+import OutLink from '@/components/out-link.astro'
+import Points from '@/components/points.astro'
+import { landingCopy, type TailscaleMode } from '@/i18n/copy'
+import type { Lang } from '@/lib/site'
+
+interface Props {
+  lang: Lang
+}
+
+const { lang } = Astro.props
+const copy = landingCopy[lang].tailscale
+const { stage } = copy
+const modes: TailscaleMode[] = ['knock', 'ssh', 'baremetal']
+const qrCells = [
+  1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1,
+  1, 0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 0, 1,
+  1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1,
+  1, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 0, 1,
+  1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1,
+  0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0,
+  1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 0, 1, 1,
+  0, 1, 0, 0, 1, 0, 0, 1, 1, 0, 1, 0, 0,
+  1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 0, 1, 1,
+  1, 0, 0, 0, 1, 0, 1, 1, 0, 0, 1, 0, 1,
+  1, 0, 1, 0, 1, 0, 0, 1, 1, 1, 0, 1, 0,
+  1, 0, 0, 0, 1, 0, 1, 0, 0, 1, 1, 0, 1,
+  1, 1, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1
+]
+---
+
+<section id="tailscale" class="feature">
+  <div class="wrap headrow">
+    <Heading text={copy.h2} lang={lang} />
+    <div class="feature-text">
+      <p class="lede">{copy.lede}</p>
+      <OutLink href={copy.link.href}>{copy.link.label}</OutLink>
+    </div>
+  </div>
+  <div class="wrap">
+    <tailscale-stage class="ts-stage" data-mode="knock" data-phase="idle">
+      <div class="ts-bar">
+        <div class="ts-tabs" role="tablist" aria-label={stage.modeLabel}>
+          {
+            modes.map((mode, index) => (
+              <button
+                type="button"
+                role="tab"
+                id={`ts-tab-${mode}`}
+                aria-selected={index === 0 ? 'true' : 'false'}
+                aria-controls={`ts-panel-${mode}`}
+                tabindex={index === 0 ? 0 : -1}
+                data-ts-tab={mode}
+              >
+                {stage.modes[mode]}
+              </button>
+            ))
+          }
+        </div>
+        <button type="button" class="ts-replay" data-ts-replay>
+          <RotateCcw aria-hidden="true" />
+          <span>{stage.knock.replay}</span>
+        </button>
+      </div>
+
+      <div class="ts-panels">
+        <div
+          class="ts-panel"
+          id="ts-panel-knock"
+          role="tabpanel"
+          aria-labelledby="ts-tab-knock"
+          data-ts-panel="knock"
+          data-active
+        >
+        <div class="ts-grid">
+          <div class="ts-term">
+            <div class="ts-pane-head">
+              <span class="ts-pane-title"><Terminal aria-hidden="true" />{stage.knock.hostLabel}</span>
+              <span class="ts-pill-mono">prod-web-01</span>
+            </div>
+            <pre class="ts-cmd"><code><span class="cmd-dim">$</span> <span data-ts-cmd>install.sh agent --tailscale</span></code></pre>
+            <ol class="ts-steps">
+              {
+                stage.knock.terminalSteps.map((line, index) => (
+                  <li data-ts-step={index}>
+                    <i class="ts-dot" aria-hidden="true" />
+                    <span>{line}</span>
+                  </li>
+                ))
+              }
+            </ol>
+            <div class="ts-sas-banner" data-ts-sas>
+              <span class="ts-sas-label">{stage.knock.sasLabel}</span>
+              <b class="ts-sas-code">Z1T-T1D</b>
+            </div>
+          </div>
+
+          <div class="ts-bridge" aria-hidden="true">
+            <div class="ts-wire">
+              <span class="ts-wire-line" />
+              <span class="ts-wire-packet" />
+            </div>
+            <div
+              class="ts-bridge-badge"
+              data-ts-knock-pipe
+              data-knocking={stage.knock.pipeKnocking}
+              data-whois={stage.knock.pipeWhois}
+              data-approved={stage.knock.pipeApproved}
+            >
+              <Lock />
+              <span data-ts-knock-pipe-text>{stage.knock.pipeWhois}</span>
+            </div>
+          </div>
+
+          <div class="ts-card" data-ts-inbox>
+            <div class="ts-pane-head">
+              <span class="ts-pane-title"><ShieldCheck aria-hidden="true" />{stage.knock.inboxLabel}</span>
+              <span
+                class="ts-badge ts-badge-warn"
+                data-ts-inbox-badge
+                data-pending={stage.knock.inboxBadge}
+                data-online={stage.knock.online}
+              >
+                {stage.knock.inboxBadge}
+              </span>
+            </div>
+            <div class="ts-node-box">
+              <div class="ts-node-row">
+                <div class="ts-node-meta">
+                  <b>prod-web-01</b>
+                  <span>100.64.0.2 · ubuntu · alice@tailnet</span>
+                </div>
+                <span class="ts-badge ts-badge-ok">{stage.knock.whoisBadge}</span>
+              </div>
+              <div class="ts-verify-row">
+                <span class="ts-verify-label">{stage.knock.sasLabel}</span>
+                <b class="ts-sas-chip">Z1T-T1D</b>
+              </div>
+              <div class="ts-metrics" data-ts-metrics>
+                <div>
+                  <span>CPU</span>
+                  <b data-ts-cpu data-live="14%">—</b>
+                </div>
+                <div>
+                  <span>MEM</span>
+                  <b data-ts-mem data-live="42%">—</b>
+                </div>
+                <div>
+                  <span>RTT</span>
+                  <b data-ts-rtt data-live="1.8 ms">—</b>
+                </div>
+              </div>
+              <div class="ts-card-foot">
+                <span
+                  class="ts-status-text"
+                  data-ts-knock-status
+                  data-pending={stage.knock.pending}
+                  data-approved={stage.knock.approved}
+                >
+                  {stage.knock.pending}
+                </span>
+                <button
+                  type="button"
+                  class="ts-action"
+                  data-ts-approve
+                  data-idle={stage.knock.approve}
+                  data-done={stage.knock.metricsLabel}
+                >
+                  <Check aria-hidden="true" />
+                  <span data-ts-approve-label>{stage.knock.approve}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div
+        class="ts-panel"
+        id="ts-panel-ssh"
+        role="tabpanel"
+        aria-labelledby="ts-tab-ssh"
+        aria-hidden="true"
+        inert
+        data-ts-panel="ssh"
+      >
+        <div class="ts-grid">
+          <div class="ts-card">
+            <div class="ts-pane-head">
+              <span class="ts-pane-title"><Zap aria-hidden="true" />{stage.ssh.serverLabel}</span>
+              <span class="ts-badge ts-badge-muted">{stage.ssh.optIn}</span>
+            </div>
+            <div class="ts-node-box">
+              <div class="ts-node-row">
+                <div class="ts-node-meta">
+                  <b>ssh-node-01</b>
+                  <span>100.64.0.3 · linux · root@100.64.0.3:22</span>
+                </div>
+                <span class="ts-badge ts-badge-ok">{stage.ssh.ready}</span>
+              </div>
+              <div class="ts-verify-row">
+                <span class="ts-verify-label">LocalAPI</span>
+                <span class="ts-pill-mono">{stage.ssh.hostKeys}</span>
+              </div>
+              <div class="ts-card-foot">
+                <span
+                  class="ts-status-text"
+                  data-ts-ssh-status
+                  data-idle={stage.ssh.ready}
+                  data-deploying={stage.ssh.deploying}
+                  data-done={stage.ssh.deployed}
+                >
+                  {stage.ssh.ready}
+                </span>
+                <button
+                  type="button"
+                  class="ts-action"
+                  data-ts-deploy
+                  data-idle={stage.ssh.deploy}
+                  data-busy={stage.ssh.deploying}
+                  data-done={stage.ssh.deployed}
+                >
+                  <Zap aria-hidden="true" />
+                  <span data-ts-deploy-label>{stage.ssh.deploy}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="ts-bridge" aria-hidden="true">
+            <div class="ts-wire">
+              <span class="ts-wire-line" />
+              <span class="ts-wire-packet" />
+            </div>
+            <div
+              class="ts-bridge-badge"
+              data-ts-ssh-pipe
+              data-hostkey={stage.ssh.pipeHostKey}
+              data-install={stage.ssh.pipeInstall}
+              data-online={stage.ssh.pipeOnline}
+            >
+              <Lock />
+              <span data-ts-ssh-pipe-text>{stage.ssh.pipeHostKey}</span>
+            </div>
+          </div>
+
+          <div class="ts-term">
+            <div class="ts-pane-head">
+              <span class="ts-pane-title"><Terminal aria-hidden="true" />{stage.ssh.terminalLabel}</span>
+              <span class="ts-pill-mono">russh</span>
+            </div>
+            <ol class="ts-stream">
+              {
+                stage.ssh.terminalLines.map((line, index) => (
+                  <li data-ts-ssh-line={index}>
+                    <span>{line}</span>
+                  </li>
+                ))
+              }
+            </ol>
+          </div>
+        </div>
+      </div>
+
+      <div
+        class="ts-panel"
+        id="ts-panel-baremetal"
+        role="tabpanel"
+        aria-labelledby="ts-tab-baremetal"
+        aria-hidden="true"
+        inert
+        data-ts-panel="baremetal"
+      >
+        <div class="ts-grid">
+          <div class="ts-term">
+            <div class="ts-pane-head">
+              <span class="ts-pane-title"><Terminal aria-hidden="true" />{stage.baremetal.hostLabel}</span>
+              <span class="ts-pill-mono">TTL 10m</span>
+            </div>
+            <pre class="ts-cmd"><code><span class="cmd-dim">$</span> tailscale up --authkey=tskey-auth-*** &amp;&amp; install.sh agent --tailscale</code></pre>
+            <ol class="ts-pipeline">
+              {
+                stage.baremetal.stages.map((label, index) => (
+                  <li data-ts-bm-step={index}>
+                    <i class="ts-bm-dot" aria-hidden="true" />
+                    <span>{label}</span>
+                  </li>
+                ))
+              }
+            </ol>
+            <div class="ts-term-foot">
+              <button
+                type="button"
+                class="ts-action"
+                data-ts-bm-run
+                data-idle={stage.baremetal.action}
+                data-busy={stage.baremetal.running}
+                data-done={stage.baremetal.iosPaired}
+              >
+                <Check aria-hidden="true" />
+                <span data-ts-bm-label>{stage.baremetal.action}</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="ts-bridge" aria-hidden="true">
+            <div class="ts-wire">
+              <span class="ts-wire-line" />
+              <span class="ts-wire-packet" />
+            </div>
+            <div class="ts-bridge-badge">
+              <Lock />
+              <span>{stage.baremetal.pipeLabel}</span>
+            </div>
+          </div>
+
+          <div class="ts-card" data-ts-ios-card>
+            <div class="ts-pane-head">
+              <span class="ts-pane-title"><Smartphone aria-hidden="true" />{stage.baremetal.iosLabel}</span>
+              <span class="ts-badge ts-badge-ok">{stage.baremetal.atsBadge}</span>
+            </div>
+            <div class="ts-qr-wrap">
+              <div class="ts-qr" aria-hidden="true">
+                {qrCells.map((cell) => <i class:list={{ on: cell === 1 }} />)}
+              </div>
+              <div class="ts-qr-info">
+                <b class="ts-qr-url">https://{stage.baremetal.urlLabel}</b>
+                <p
+                  class="ts-qr-state"
+                  data-ts-ios-status
+                  data-waiting={stage.baremetal.iosWaiting}
+                  data-paired={stage.baremetal.iosPaired}
+                >
+                  {stage.baremetal.iosWaiting}
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      </div>
+    </tailscale-stage>
+    <Points items={copy.points} />
+  </div>
+</section>
