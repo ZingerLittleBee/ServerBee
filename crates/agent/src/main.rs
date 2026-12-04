@@ -14,6 +14,7 @@ mod reporter;
 mod run_token_store;
 mod security;
 mod tailscale;
+mod tailscale_discover;
 mod terminal;
 mod traceroute;
 mod upgrade;
@@ -55,6 +56,49 @@ fn flag_value(argv: &[String], flag: &str) -> Option<String> {
     argv.iter()
         .position(|a| a == flag)
         .and_then(|i| argv.get(i + 1).cloned())
+}
+
+fn apply_tailscale_cli_args(argv: &[String], config: &mut AgentConfig) -> anyhow::Result<bool> {
+    let mut explicit_server_url = false;
+    let mut i = 1;
+    while i < argv.len() {
+        let arg = argv[i].as_str();
+        if arg == "--tailscale" {
+            config.tailscale.discover = true;
+            i += 1;
+        } else if arg == "--server-url" {
+            let value = argv
+                .get(i + 1)
+                .filter(|v| !v.starts_with("--"))
+                .ok_or_else(|| anyhow::anyhow!("missing value for --server-url"))?;
+            config.server_url = value.clone();
+            explicit_server_url = true;
+            i += 2;
+        } else if let Some(value) = arg.strip_prefix("--server-url=") {
+            if value.is_empty() {
+                anyhow::bail!("missing value for --server-url");
+            }
+            config.server_url = value.to_string();
+            explicit_server_url = true;
+            i += 1;
+        } else if arg == "--tailscale-socket" {
+            let value = argv
+                .get(i + 1)
+                .filter(|v| !v.starts_with("--"))
+                .ok_or_else(|| anyhow::anyhow!("missing value for --tailscale-socket"))?;
+            config.tailscale.socket_path = value.clone();
+            i += 2;
+        } else if let Some(value) = arg.strip_prefix("--tailscale-socket=") {
+            if value.is_empty() {
+                anyhow::bail!("missing value for --tailscale-socket");
+            }
+            config.tailscale.socket_path = value.to_string();
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
+    Ok(explicit_server_url)
 }
 
 fn main() -> anyhow::Result<()> {
@@ -155,6 +199,7 @@ async fn async_main() -> anyhow::Result<()> {
     }
 
     let capability_overrides = parse_capability_args(std::env::args())?;
+    let explicit_server_url_cli = apply_tailscale_cli_args(&argv, &mut config)?;
     if let Some(repo) = crate::upgrade::parse_release_repo_arg(std::env::args()) {
         tracing::info!("release_repo_url overridden by --release-repo CLI flag");
         config.upgrade.release_repo_url = repo;
@@ -235,12 +280,46 @@ async fn async_main() -> anyhow::Result<()> {
         );
     }
 
-    if config.token.is_empty() {
+    let pending_tailscale_knock = tailscale_discover::has_pending_knock_marker(&config);
+    if config.tailscale.discover && (config.token.is_empty() || pending_tailscale_knock) {
+        tracing::info!("Starting Tailscale auto-discovery and enrollment...");
+        match tailscale_discover::discover_and_enroll(
+            &mut config,
+            agent_local_capabilities,
+            explicit_server_url_cli,
+        )
+        .await
+        {
+            Ok(tailscale_discover::DiscoveryOutcome::Approved { server_id }) => {
+                tracing::info!("Tailscale discovery approved (server_id={server_id})");
+            }
+            Err(tailscale_discover::TailscaleDiscoverError::Rejected(reason)) => {
+                let suffix = reason
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|r| !r.is_empty())
+                    .map(|r| format!(": {r}"))
+                    .unwrap_or_default();
+                eprintln!(
+                    "Permanent registration failure: Tailscale discovery request was rejected{suffix}"
+                );
+                std::process::exit(register::EXIT_CODE_PERMANENT_AUTH_FAILURE);
+            }
+            Err(e) => anyhow::bail!("Tailscale discovery failed: {e}"),
+        }
+    } else if config.token.is_empty() {
         if config.enrollment_code.is_empty() {
             anyhow::bail!(
                 "No token and no enrollment_code. Add a Server in the server UI and set \
                  its one-time code as `enrollment_code` in agent.toml or the \
-                 SERVERBEE_ENROLLMENT_CODE environment variable."
+                 SERVERBEE_ENROLLMENT_CODE environment variable, or run with --tailscale \
+                 for automatic Tailnet discovery."
+            );
+        }
+        if config.server_url.trim().is_empty() {
+            anyhow::bail!(
+                "No server_url configured. Set `server_url` in agent.toml, pass --server-url, \
+                 or run with --tailscale for automatic Tailnet discovery."
             );
         }
         tracing::info!("No run token found, staging one before claiming Agent authority...");
@@ -255,8 +334,6 @@ async fn async_main() -> anyhow::Result<()> {
                 );
             }
             Err(register::RegisterError::PermanentAuth(msg)) => {
-                // Stable installer acceptance contract. Keep this prefix in sync
-                // with deploy/install.sh::wait_for_agent_install.
                 eprintln!(
                     "Permanent registration failure: {msg}\n\
                      The enrollment code is invalid, expired, or already used. \
@@ -268,6 +345,10 @@ async fn async_main() -> anyhow::Result<()> {
             }
             Err(e) => anyhow::bail!("Registration failed after retries: {e}"),
         }
+    } else if config.server_url.trim().is_empty() {
+        anyhow::bail!(
+            "No server_url configured. Set `server_url` in agent.toml or pass --server-url."
+        );
     }
 
     // Process-wide capability authority: owns the effective bitmask (base +
