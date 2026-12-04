@@ -222,11 +222,7 @@ function TailscaleLocalRunningContent({
             />
           )}
           {localStatus.knock_url && (
-            <CopyableSnippet
-              label={t('settings.local.knockUrlLabel')}
-              onCopy={onCopy}
-              value={localStatus.knock_url}
-            />
+            <CopyableSnippet label={t('settings.local.knockUrlLabel')} onCopy={onCopy} value={localStatus.knock_url} />
           )}
         </div>
       )}
@@ -453,11 +449,7 @@ function TailscaleLocalUnavailableContent({ onCopy, t }: { onCopy: (text: string
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
         <CopyableSnippet label={t('settings.local.unavailableHostHint')} onCopy={onCopy} value="sudo tailscale up" />
-        <CopyableSnippet
-          label={t('settings.local.unavailableDockerHint')}
-          onCopy={onCopy}
-          value={DOCKER_MOUNT_HINT}
-        />
+        <CopyableSnippet label={t('settings.local.unavailableDockerHint')} onCopy={onCopy} value={DOCKER_MOUNT_HINT} />
       </div>
       <div className="flex items-center gap-1.5 text-muted-foreground text-xs">
         <CheckCircle2 aria-hidden="true" className="size-3.5 shrink-0" />
@@ -913,7 +905,7 @@ export function TailscaleSshDeploySettingsCard({
                 value={defaultUser}
               />
               <Button
-                disabled={!config || isLoading || updateMutation.isPending || !userDirty || !userValid}
+                disabled={!config || isLoading || updateMutation.isPending || !(userDirty && userValid)}
                 onClick={handleSaveDefaultUser}
                 size="sm"
                 type="button"
@@ -1019,7 +1011,10 @@ function HttpsStatusBadge({
 }) {
   if (serveHttpsActive) {
     return (
-      <Badge className="border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400" variant="outline">
+      <Badge
+        className="border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+        variant="outline"
+      >
         <Lock aria-hidden="true" className="size-3" />
         {t('settings.httpsCompanion.serveActiveBadge')}
       </Badge>
@@ -1027,7 +1022,10 @@ function HttpsStatusBadge({
   }
   if (httpsReady) {
     return (
-      <Badge className="border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400" variant="outline">
+      <Badge
+        className="border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+        variant="outline"
+      >
         <ShieldCheck aria-hidden="true" className="size-3" />
         {t('settings.httpsCompanion.httpsReadyBadge')}
       </Badge>

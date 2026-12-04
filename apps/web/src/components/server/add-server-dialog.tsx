@@ -374,9 +374,7 @@ function AddServerIssuedView({
             </div>
             {countdown.text && (
               <span className="shrink-0 font-mono tabular-nums">
-                {countdown.expired
-                  ? t('add_server.live_expired', { defaultValue: 'Expired' })
-                  : countdown.text}
+                {countdown.expired ? t('add_server.live_expired', { defaultValue: 'Expired' }) : countdown.text}
               </span>
             )}
           </div>
@@ -805,6 +803,45 @@ function AddServerManualForm({
   )
 }
 
+function buildCreateServerBody(
+  state: AddServerFormState,
+  trimmedName: string,
+  tags: string[],
+  capabilitySelection: ReturnType<typeof resolveAgentCapabilitySelection>
+): CreateServerRequest {
+  const trafficLimitValue = numberOrUndefined(Math.round(parseFloatOrNaN(state.trafficLimit) * 1024 ** 3))
+  return {
+    onboarding_request_id: state.onboardingRequestId,
+    name: trimmedName,
+    group_id: state.groupId || undefined,
+    tags: tags.length > 0 ? tags : undefined,
+    remark: nullIfBlank(state.remark),
+    public_remark: nullIfBlank(state.publicRemark),
+    price: numberOrUndefined(parseFloatOrNaN(state.price)),
+    currency: state.currency || undefined,
+    billing_cycle: state.billingCycle || undefined,
+    billing_start_day: numberOrUndefined(parseIntOrNaN(state.billingStartDay)),
+    expired_at: state.expiredAt ? `${state.expiredAt}T00:00:00Z` : undefined,
+    traffic_limit: trafficLimitValue,
+    traffic_limit_type: trafficLimitValue === undefined ? undefined : state.trafficLimitType,
+    caps: capabilitySelection.isDefault ? undefined : capabilitySelection.keys
+  }
+}
+
+function resolveTailscaleDiscoveryReady(
+  discoveries?: TailscaleDiscoveryListResponse,
+  localStatus?: LocalTailscaleStatusResponse,
+  tailscaleOverview?: TailnetOverviewResponse
+): { pendingKnocksCount: number; ready: boolean } {
+  const pendingKnocksCount = Array.isArray(discoveries?.items) ? discoveries.items.length : 0
+  const hasLocalRunning = Boolean(localStatus?.socket_detected && localStatus.backend_state === 'Running')
+  const hasOverviewDevices = Array.isArray(tailscaleOverview?.devices) && tailscaleOverview.devices.length > 0
+  return {
+    pendingKnocksCount,
+    ready: pendingKnocksCount > 0 || hasLocalRunning || hasOverviewDevices
+  }
+}
+
 export function AddServerDialog({
   initialPrefill = null,
   initialTab,
@@ -872,10 +909,11 @@ export function AddServerDialog({
     enabled: open
   })
 
-  const pendingKnocksCount = Array.isArray(discoveries?.items) ? discoveries.items.length : 0
-  const hasLocalRunning = Boolean(localStatus?.socket_detected && localStatus.backend_state === 'Running')
-  const hasOverviewDevices = Array.isArray(tailscaleOverview?.devices) && tailscaleOverview.devices.length > 0
-  const tailscaleDiscoveryReady = pendingKnocksCount > 0 || hasLocalRunning || hasOverviewDevices
+  const { pendingKnocksCount, ready: tailscaleDiscoveryReady } = resolveTailscaleDiscoveryReady(
+    discoveries,
+    localStatus,
+    tailscaleOverview
+  )
 
   useEffect(() => {
     if (!open) {
@@ -1014,26 +1052,6 @@ export function AddServerDialog({
     refetchDiscoveries().catch(() => undefined)
   }
 
-  const buildBody = (trimmedName: string, tags: string[]): CreateServerRequest => {
-    const trafficLimitValue = numberOrUndefined(Math.round(parseFloatOrNaN(state.trafficLimit) * 1024 ** 3))
-    return {
-      onboarding_request_id: state.onboardingRequestId,
-      name: trimmedName,
-      group_id: state.groupId || undefined,
-      tags: tags.length > 0 ? tags : undefined,
-      remark: nullIfBlank(state.remark),
-      public_remark: nullIfBlank(state.publicRemark),
-      price: numberOrUndefined(parseFloatOrNaN(state.price)),
-      currency: state.currency || undefined,
-      billing_cycle: state.billingCycle || undefined,
-      billing_start_day: numberOrUndefined(parseIntOrNaN(state.billingStartDay)),
-      expired_at: state.expiredAt ? `${state.expiredAt}T00:00:00Z` : undefined,
-      traffic_limit: trafficLimitValue,
-      traffic_limit_type: trafficLimitValue === undefined ? undefined : state.trafficLimitType,
-      caps: capabilitySelection.isDefault ? undefined : capabilitySelection.keys
-    }
-  }
-
   const handleSubmit = (e?: FormEvent) => {
     e?.preventDefault()
     const trimmedName = state.name.trim()
@@ -1045,7 +1063,7 @@ export function AddServerDialog({
       toast.error(t(parsed.error))
       return
     }
-    mutation.mutate(buildBody(trimmedName, parsed.tags))
+    mutation.mutate(buildCreateServerBody(state, trimmedName, parsed.tags, capabilitySelection))
   }
 
   const submitDisabled = mutation.isPending || !state.name.trim()
@@ -1072,7 +1090,7 @@ export function AddServerDialog({
           <DialogTitle>{t('add_server.title')}</DialogTitle>
         </DialogHeader>
 
-        {!inIssuedOrReplay && !sshDeployDevice && (
+        {!(inIssuedOrReplay || sshDeployDevice) && (
           <AddServerModeTabs
             activeTab={activeTab}
             isAdmin={isAdmin}

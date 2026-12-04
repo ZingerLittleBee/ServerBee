@@ -1,5 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
+import type { TFunction } from 'i18next'
 import {
   AlertTriangle,
   Bell,
@@ -105,7 +106,12 @@ function useTickingNow(enabled: boolean): number {
 
 function normalizeOsBucket(os?: string | null): 'linux' | 'macos' | 'windows' | 'other' {
   const lowered = (os ?? '').toLowerCase()
-  if (lowered.includes('linux') || lowered.includes('ubuntu') || lowered.includes('debian') || lowered.includes('alpine')) {
+  if (
+    lowered.includes('linux') ||
+    lowered.includes('ubuntu') ||
+    lowered.includes('debian') ||
+    lowered.includes('alpine')
+  ) {
     return 'linux'
   }
   if (lowered.includes('mac') || lowered.includes('darwin')) {
@@ -357,6 +363,99 @@ function ConflictResolveDialog({
   )
 }
 
+function KnockInboxCustomizeFields({
+  customGroupId,
+  customName,
+  customRemark,
+  customTags,
+  groups,
+  knockId,
+  onCustomGroupIdChange,
+  onCustomNameChange,
+  onCustomRemarkChange,
+  onCustomTagsChange,
+  t
+}: {
+  customGroupId: string
+  customName: string
+  customRemark: string
+  customTags: string
+  groups: ServerGroup[] | undefined
+  knockId: string
+  onCustomGroupIdChange: (value: string) => void
+  onCustomNameChange: (value: string) => void
+  onCustomRemarkChange: (value: string) => void
+  onCustomTagsChange: (value: string) => void
+  t: TFunction
+}) {
+  return (
+    <div className="mt-3 grid gap-2.5 border-t pt-3 sm:grid-cols-2">
+      <div className="space-y-1">
+        <label className="font-medium text-xs" htmlFor={`knock-name-${knockId}`}>
+          {t('discovery.customNameLabel')}
+        </label>
+        <Input
+          autoComplete="off"
+          className="h-8 text-xs"
+          id={`knock-name-${knockId}`}
+          onChange={(e) => onCustomNameChange(e.target.value)}
+          value={customName}
+        />
+      </div>
+      <div className="space-y-1">
+        <label className="font-medium text-xs" htmlFor={`knock-group-${knockId}`}>
+          {t('discovery.customGroupLabel')}
+        </label>
+        <Select
+          items={[
+            { value: '__none__', label: t('discovery.noGroup') },
+            ...(groups?.map((g) => ({ value: g.id, label: g.name })) ?? [])
+          ]}
+          onValueChange={(value) => onCustomGroupIdChange(!value || value === '__none__' ? '' : value)}
+          value={customGroupId || '__none__'}
+        >
+          <SelectTrigger className="h-8 w-full text-xs" id={`knock-group-${knockId}`}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="__none__">{t('discovery.noGroup')}</SelectItem>
+            {groups?.map((group) => (
+              <SelectItem key={group.id} value={group.id}>
+                {group.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+      <div className="space-y-1">
+        <label className="font-medium text-xs" htmlFor={`knock-tags-${knockId}`}>
+          {t('discovery.customTagsLabel')}
+        </label>
+        <Input
+          autoComplete="off"
+          className="h-8 text-xs"
+          id={`knock-tags-${knockId}`}
+          onChange={(e) => onCustomTagsChange(e.target.value)}
+          placeholder="prod, edge"
+          value={customTags}
+        />
+      </div>
+      <div className="space-y-1">
+        <label className="font-medium text-xs" htmlFor={`knock-remark-${knockId}`}>
+          {t('discovery.customRemarkLabel')}
+        </label>
+        <Input
+          autoComplete="off"
+          className="h-8 text-xs"
+          id={`knock-remark-${knockId}`}
+          onChange={(e) => onCustomRemarkChange(e.target.value)}
+          value={customRemark}
+        />
+      </div>
+    </div>
+  )
+}
+
 function KnockInboxCard({
   groups,
   isApproving,
@@ -393,7 +492,9 @@ function KnockInboxCard({
     invalidText: '—'
   })
   const identityText =
-    item.user_login || item.user_display_name || (item.tags.length > 0 ? item.tags.join(', ') : t('discovery.whoisFallback'))
+    item.user_login ||
+    item.user_display_name ||
+    (item.tags.length > 0 ? item.tags.join(', ') : t('discovery.whoisFallback'))
   const primaryIp = item.tailscale_ipv4 || item.tailscale_ipv6 || item.remote_addr
   const osSummary = [item.os, item.arch].filter(Boolean).join(' / ')
 
@@ -475,7 +576,7 @@ function KnockInboxCard({
                 <Tooltip>
                   <TooltipTrigger
                     render={
-                      <span className="inline-flex cursor-help items-center gap-1.5 rounded-md border bg-muted/60 px-2 py-0.5 font-bold font-mono text-xs tracking-wider tabular-nums">
+                      <span className="inline-flex cursor-help items-center gap-1.5 rounded-md border bg-muted/60 px-2 py-0.5 font-bold font-mono text-xs tabular-nums tracking-wider">
                         <span className="font-normal text-[10px] text-muted-foreground tracking-normal">SAS</span>
                         {item.sas_code}
                       </span>
@@ -492,9 +593,7 @@ function KnockInboxCard({
                 )}
               >
                 <Clock aria-hidden="true" className="size-3" />
-                {countdown.expired
-                  ? countdown.text
-                  : t('discovery.expiresIn', { countdown: countdown.text })}
+                {countdown.expired ? countdown.text : t('discovery.expiresIn', { countdown: countdown.text })}
               </span>
             </div>
           </div>
@@ -556,36 +655,151 @@ function KnockInboxCard({
       </div>
 
       {!hasConflict && customizeOpen && (
-        <div className="mt-3 grid gap-2.5 border-t pt-3 sm:grid-cols-2">
-          <div className="space-y-1">
-            <label className="font-medium text-xs" htmlFor={`knock-name-${item.knock_id}`}>
-              {t('discovery.customNameLabel')}
-            </label>
-            <Input
-              autoComplete="off"
-              className="h-8 text-xs"
-              id={`knock-name-${item.knock_id}`}
-              onChange={(e) => setCustomName(e.target.value)}
-              value={customName}
+        <KnockInboxCustomizeFields
+          customGroupId={customGroupId}
+          customName={customName}
+          customRemark={customRemark}
+          customTags={customTags}
+          groups={groups}
+          knockId={item.knock_id}
+          onCustomGroupIdChange={setCustomGroupId}
+          onCustomNameChange={setCustomName}
+          onCustomRemarkChange={setCustomRemark}
+          onCustomTagsChange={setCustomTags}
+          t={t}
+        />
+      )}
+    </div>
+  )
+}
+
+function getEmptyInboxHint(discoveryEnabled: boolean, localRunning: boolean, t: TFunction): string {
+  if (!discoveryEnabled) {
+    return t('discovery.inboxDisabledHint')
+  }
+  if (localRunning) {
+    return t('discovery.inboxListeningHint')
+  }
+  return t('discovery.inboxLocalRequiredHint')
+}
+
+function KnockInboxContent({
+  allSelectableSelected,
+  approvingId,
+  batchApprovePending,
+  batchGroupId,
+  discoveriesLoading,
+  discoveryEnabled,
+  groups,
+  items,
+  localRunning,
+  nonConflictCount,
+  nowMs,
+  onApprove,
+  onBatchApprove,
+  onBatchGroupIdChange,
+  onCloseDialog,
+  onOpenConflict,
+  onReject,
+  onToggleSelectAll,
+  onToggleSelectOne,
+  rejectingId,
+  selectedIdsArray,
+  selectedKnockIds,
+  t
+}: {
+  allSelectableSelected: boolean
+  approvingId: string | null
+  batchApprovePending: boolean
+  batchGroupId: string
+  discoveriesLoading: boolean
+  discoveryEnabled: boolean
+  groups: ServerGroup[] | undefined
+  items: TailscaleDiscoveryItem[]
+  localRunning: boolean
+  nonConflictCount: number
+  nowMs: number
+  onApprove: (knockId: string, body: ApproveTailscaleKnockRequest) => void
+  onBatchApprove: () => void
+  onBatchGroupIdChange: (value: string) => void
+  onCloseDialog: () => void
+  onOpenConflict: (item: TailscaleDiscoveryItem) => void
+  onReject: (knockId: string) => void
+  onToggleSelectAll: (checked: boolean) => void
+  onToggleSelectOne: (knockId: string, checked: boolean) => void
+  rejectingId: string | null
+  selectedIdsArray: string[]
+  selectedKnockIds: Set<string>
+  t: TFunction
+}) {
+  if (discoveriesLoading && items.length === 0) {
+    return (
+      <div className="space-y-2">
+        <Skeleton className="h-20 w-full" />
+      </div>
+    )
+  }
+
+  if (items.length === 0) {
+    return (
+      <div className="flex items-center justify-between gap-3 rounded-lg border border-dashed bg-muted/20 px-3.5 py-2.5 text-xs">
+        <div className="flex items-center gap-2 text-muted-foreground">
+          <Radio
+            aria-hidden="true"
+            className={cn(
+              'size-3.5 shrink-0',
+              localRunning && discoveryEnabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground'
+            )}
+          />
+          <span>{getEmptyInboxHint(discoveryEnabled, localRunning, t)}</span>
+        </div>
+        {!(localRunning && discoveryEnabled) && (
+          <Button
+            className="shrink-0"
+            nativeButton={false}
+            onClick={onCloseDialog}
+            render={<Link to="/settings/tailscale" />}
+            size="xs"
+            variant="outline"
+          >
+            <Settings aria-hidden="true" className="size-3" />
+            {t('discovery.openSettings')}
+          </Button>
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <div className="space-y-2.5">
+      {nonConflictCount >= 2 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-2">
+          <label
+            className="flex cursor-pointer items-center gap-2 font-medium text-xs"
+            htmlFor="tailscale-select-all-knocks"
+          >
+            <Checkbox
+              checked={allSelectableSelected}
+              id="tailscale-select-all-knocks"
+              onCheckedChange={(checked) => onToggleSelectAll(Boolean(checked))}
             />
-          </div>
-          <div className="space-y-1">
-            <label className="font-medium text-xs" htmlFor={`knock-group-${item.knock_id}`}>
-              {t('discovery.customGroupLabel')}
-            </label>
+            <span>{t('discovery.selectAllPending', { count: nonConflictCount })}</span>
+          </label>
+
+          <div className="flex flex-wrap items-center gap-2">
             <Select
               items={[
-                { value: '__none__', label: t('discovery.noGroup') },
+                { value: '__none__', label: t('discovery.batchGroupPlaceholder') },
                 ...(groups?.map((g) => ({ value: g.id, label: g.name })) ?? [])
               ]}
-              onValueChange={(value) => setCustomGroupId(!value || value === '__none__' ? '' : value)}
-              value={customGroupId || '__none__'}
+              onValueChange={(value) => onBatchGroupIdChange(!value || value === '__none__' ? '' : value)}
+              value={batchGroupId || '__none__'}
             >
-              <SelectTrigger className="h-8 w-full text-xs" id={`knock-group-${item.knock_id}`}>
+              <SelectTrigger className="h-7 w-36 text-xs">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="__none__">{t('discovery.noGroup')}</SelectItem>
+                <SelectItem value="__none__">{t('discovery.batchGroupPlaceholder')}</SelectItem>
                 {groups?.map((group) => (
                   <SelectItem key={group.id} value={group.id}>
                     {group.name}
@@ -593,33 +807,432 @@ function KnockInboxCard({
                 ))}
               </SelectContent>
             </Select>
-          </div>
-          <div className="space-y-1">
-            <label className="font-medium text-xs" htmlFor={`knock-tags-${item.knock_id}`}>
-              {t('discovery.customTagsLabel')}
-            </label>
-            <Input
-              autoComplete="off"
-              className="h-8 text-xs"
-              id={`knock-tags-${item.knock_id}`}
-              onChange={(e) => setCustomTags(e.target.value)}
-              placeholder="prod, edge"
-              value={customTags}
-            />
-          </div>
-          <div className="space-y-1">
-            <label className="font-medium text-xs" htmlFor={`knock-remark-${item.knock_id}`}>
-              {t('discovery.customRemarkLabel')}
-            </label>
-            <Input
-              autoComplete="off"
-              className="h-8 text-xs"
-              id={`knock-remark-${item.knock_id}`}
-              onChange={(e) => setCustomRemark(e.target.value)}
-              value={customRemark}
-            />
+
+            <Button
+              disabled={selectedIdsArray.length === 0 || batchApprovePending}
+              onClick={onBatchApprove}
+              size="xs"
+              type="button"
+            >
+              {batchApprovePending ? (
+                <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
+              ) : (
+                <CheckCircle2 aria-hidden="true" className="size-3.5" />
+              )}
+              {t('discovery.batchApproveButton', { count: selectedIdsArray.length })}
+            </Button>
           </div>
         </div>
+      )}
+
+      {items.map((item) => (
+        <KnockInboxCard
+          groups={groups}
+          isApproving={approvingId === item.knock_id}
+          isRejecting={rejectingId === item.knock_id}
+          item={item}
+          key={item.knock_id}
+          nowMs={nowMs}
+          onApprove={onApprove}
+          onOpenConflict={onOpenConflict}
+          onReject={onReject}
+          onToggleSelect={onToggleSelectOne}
+          selected={selectedKnockIds.has(item.knock_id)}
+        />
+      ))}
+    </div>
+  )
+}
+
+function PeerExpiryBadges({ device, t }: { device: TailnetDeviceItem; t: TFunction }) {
+  const keyInfo = evaluateKeyExpiry(device.expires, device.key_expiry_disabled)
+  return (
+    <>
+      {keyInfo.state === 'expiring_soon' && (
+        <Badge
+          className="border-amber-500/30 bg-amber-500/10 text-[10px] text-amber-600 dark:text-amber-400"
+          variant="outline"
+        >
+          {t('overview.keyExpiresInDays', { days: keyInfo.daysRemaining ?? 0 })}
+        </Badge>
+      )}
+      {keyInfo.state === 'expired' && (
+        <Badge className="text-[10px]" variant="destructive">
+          {t('overview.keyExpired')}
+        </Badge>
+      )}
+    </>
+  )
+}
+
+function SshReadyPeersList({
+  isAdmin,
+  onCloseDialog,
+  onPrefillDevice,
+  onStartSshDeploy,
+  peers,
+  sshDeployEnabled,
+  t
+}: {
+  isAdmin: boolean
+  onCloseDialog: () => void
+  onPrefillDevice: (device: TailnetDeviceItem) => void
+  onStartSshDeploy?: (device: TailnetDeviceItem) => void
+  peers: TailnetDeviceItem[]
+  sshDeployEnabled: boolean
+  t: TFunction
+}) {
+  const canDeploy = Boolean(isAdmin && sshDeployEnabled && onStartSshDeploy)
+  return (
+    <div className="space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <Zap aria-hidden="true" className="size-3.5 text-blue-600 dark:text-blue-400" />
+          <p className="font-semibold text-xs">{t('discovery.sshReadyGroupTitle')}</p>
+          <Badge
+            className="border-blue-500/30 bg-blue-500/10 text-[10px] text-blue-700 tabular-nums dark:text-blue-400"
+            variant="outline"
+          >
+            {peers.length}
+          </Badge>
+        </div>
+      </div>
+
+      {!sshDeployEnabled && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-500/5 px-3 py-2 text-amber-800 text-xs dark:text-amber-300">
+          <span>{t('discovery.sshDeployOptInDisabledHint')}</span>
+          <Button
+            className="shrink-0"
+            nativeButton={false}
+            onClick={onCloseDialog}
+            render={<Link to="/settings/tailscale" />}
+            size="xs"
+            variant="outline"
+          >
+            <Settings aria-hidden="true" className="size-3" />
+            {t('discovery.enableSshInSettings')}
+          </Button>
+        </div>
+      )}
+
+      <div className="divide-y rounded-lg border border-blue-500/25">
+        {peers.map((device) => {
+          const primaryIp = device.addresses[0] || '—'
+          const hostKeysCount = device.ssh_host_keys_count ?? 0
+          return (
+            <div
+              className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+              key={device.id}
+            >
+              <div className="flex min-w-0 items-start gap-2.5">
+                <span aria-hidden="true" className="mt-1.5 size-2 shrink-0 rounded-full bg-emerald-500" />
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="truncate font-medium text-sm">{device.hostname || device.name}</span>
+                    {device.os && (
+                      <Badge className="text-[10px]" variant="secondary">
+                        {device.os}
+                      </Badge>
+                    )}
+                    <Badge
+                      className="border-blue-500/30 bg-blue-500/10 text-[10px] text-blue-700 dark:text-blue-400"
+                      variant="outline"
+                    >
+                      <ShieldCheck aria-hidden="true" className="size-3" />
+                      {hostKeysCount > 0
+                        ? t('sshDeploy.hostKeysVerifiedCount', { count: hostKeysCount })
+                        : t('discovery.sshReadyBadge')}
+                    </Badge>
+                    <PeerExpiryBadges device={device} t={t} />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[11px] text-muted-foreground">
+                    <span>{primaryIp}</span>
+                    {device.tags.map((tag) => (
+                      <span key={tag}>{tag}</span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                {device.pending_knock_id ? (
+                  <Badge
+                    className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                    variant="outline"
+                  >
+                    {t('discovery.pendingAboveBadge')}
+                  </Badge>
+                ) : (
+                  <>
+                    <Button disabled={!canDeploy} onClick={() => onStartSshDeploy?.(device)} size="xs" type="button">
+                      <Zap aria-hidden="true" className="size-3" />
+                      {t('discovery.oneClickDeployButton')}
+                    </Button>
+                    <Button onClick={() => onPrefillDevice(device)} size="xs" type="button" variant="outline">
+                      <Plus aria-hidden="true" className="size-3" />
+                      {t('discovery.prefillButton')}
+                    </Button>
+                  </>
+                )}
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+function StandardOnlinePeersList({
+  hasSshReadyPeers,
+  onPrefillDevice,
+  peers,
+  t
+}: {
+  hasSshReadyPeers: boolean
+  onPrefillDevice: (device: TailnetDeviceItem) => void
+  peers: TailnetDeviceItem[]
+  t: TFunction
+}) {
+  return (
+    <div className="space-y-1.5">
+      {hasSshReadyPeers && (
+        <p className="font-medium text-muted-foreground text-xs">
+          {t('discovery.onlineUnlinkedGroupTitle', { count: peers.length })}
+        </p>
+      )}
+      <div className="divide-y rounded-lg border">
+        {peers.map((device) => (
+          <div
+            className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+            key={device.id}
+          >
+            <div className="flex min-w-0 items-start gap-2.5">
+              <span aria-hidden="true" className="mt-1.5 size-2 shrink-0 rounded-full bg-emerald-500" />
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="truncate font-medium text-sm">{device.hostname || device.name}</span>
+                  {device.os && (
+                    <Badge className="text-[10px]" variant="secondary">
+                      {device.os}
+                    </Badge>
+                  )}
+                  <PeerExpiryBadges device={device} t={t} />
+                </div>
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[11px] text-muted-foreground">
+                  <span>{device.addresses[0] || '—'}</span>
+                  {device.tags.map((tag) => (
+                    <span key={tag}>{tag}</span>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="shrink-0">
+              {device.pending_knock_id ? (
+                <Badge
+                  className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                  variant="outline"
+                >
+                  {t('discovery.pendingAboveBadge')}
+                </Badge>
+              ) : (
+                <Button onClick={() => onPrefillDevice(device)} size="xs" type="button" variant="outline">
+                  <Plus aria-hidden="true" className="size-3" />
+                  {t('discovery.prefillButton')}
+                </Button>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function TailnetPeersContent({
+  isAdmin,
+  linkedDevices,
+  offlineExpanded,
+  offlineOrAttention,
+  onCloseDialog,
+  onOfflineExpandedChange,
+  onPrefillDevice,
+  onStartSshDeploy,
+  onSwitchManual,
+  osFilter,
+  overviewConfigured,
+  overviewLoading,
+  search,
+  sshDeployEnabled,
+  sshReadyPeers,
+  standardOnlineUnlinked,
+  t
+}: {
+  isAdmin: boolean
+  linkedDevices: TailnetDeviceItem[]
+  offlineExpanded: boolean
+  offlineOrAttention: TailnetDeviceItem[]
+  onCloseDialog: () => void
+  onOfflineExpandedChange: (open: boolean) => void
+  onPrefillDevice: (device: TailnetDeviceItem) => void
+  onStartSshDeploy?: (device: TailnetDeviceItem) => void
+  onSwitchManual: () => void
+  osFilter: 'all' | 'linux' | 'macos' | 'windows' | 'other'
+  overviewConfigured: boolean
+  overviewLoading: boolean
+  search: string
+  sshDeployEnabled: boolean
+  sshReadyPeers: TailnetDeviceItem[]
+  standardOnlineUnlinked: TailnetDeviceItem[]
+  t: TFunction
+}) {
+  if (overviewLoading) {
+    return (
+      <div className="space-y-2">
+        <Skeleton className="h-12 w-full" />
+        <Skeleton className="h-12 w-full" />
+        <Skeleton className="h-12 w-full" />
+      </div>
+    )
+  }
+
+  if (!overviewConfigured) {
+    return (
+      <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed p-6 text-center">
+        <Laptop aria-hidden="true" className="size-8 text-muted-foreground" />
+        <p className="font-medium text-sm">{t('discovery.notConnectedTitle')}</p>
+        <p className="max-w-sm text-muted-foreground text-xs">{t('discovery.notConnectedDesc')}</p>
+        <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+          <Button
+            nativeButton={false}
+            onClick={onCloseDialog}
+            render={<Link to="/settings/tailscale" />}
+            size="sm"
+            variant="outline"
+          >
+            <Settings aria-hidden="true" className="size-3.5" />
+            {t('discovery.openSettings')}
+          </Button>
+          <Button onClick={onSwitchManual} size="sm" type="button">
+            {t('discovery.switchToManual')}
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="space-y-4">
+      {sshReadyPeers.length > 0 && (
+        <SshReadyPeersList
+          isAdmin={isAdmin}
+          onCloseDialog={onCloseDialog}
+          onPrefillDevice={onPrefillDevice}
+          onStartSshDeploy={onStartSshDeploy}
+          peers={sshReadyPeers}
+          sshDeployEnabled={sshDeployEnabled}
+          t={t}
+        />
+      )}
+
+      {standardOnlineUnlinked.length > 0 && (
+        <StandardOnlinePeersList
+          hasSshReadyPeers={sshReadyPeers.length > 0}
+          onPrefillDevice={onPrefillDevice}
+          peers={standardOnlineUnlinked}
+          t={t}
+        />
+      )}
+
+      {standardOnlineUnlinked.length === 0 && sshReadyPeers.length === 0 && (
+        <div className="rounded-lg border border-dashed px-4 py-5 text-center text-muted-foreground text-xs">
+          {search || osFilter !== 'all' ? t('settings.devices.noFilterMatch') : t('discovery.noUnlinkedOnline')}
+        </div>
+      )}
+
+      {linkedDevices.length > 0 && (
+        <div className="space-y-1.5">
+          <p className="font-medium text-muted-foreground text-xs">
+            {t('discovery.linkedGroupTitle', { count: linkedDevices.length })}
+          </p>
+          <div className="divide-y rounded-lg border opacity-75">
+            {linkedDevices.map((device) => (
+              <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs" key={device.id}>
+                <div className="flex min-w-0 items-center gap-2">
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      'size-2 shrink-0 rounded-full',
+                      device.online ? 'bg-emerald-500' : 'bg-muted-foreground/40'
+                    )}
+                  />
+                  <span className="truncate font-medium">{device.hostname || device.name}</span>
+                  <span className="hidden truncate font-mono text-muted-foreground sm:inline">
+                    {device.addresses[0] || ''}
+                  </span>
+                </div>
+                {device.matched_server_id && (
+                  <Link
+                    className="inline-flex shrink-0 items-center gap-1 font-medium text-primary hover:underline"
+                    onClick={onCloseDialog}
+                    params={{ id: device.matched_server_id }}
+                    search={{ range: 'realtime' }}
+                    to="/servers/$id"
+                  >
+                    <span>{device.matched_server_name || device.matched_server_id}</span>
+                    <ExternalLink aria-hidden="true" className="size-3" />
+                  </Link>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {offlineOrAttention.length > 0 && (
+        <Collapsible onOpenChange={onOfflineExpandedChange} open={offlineExpanded}>
+          <CollapsibleTrigger
+            render={
+              <button
+                className="inline-flex items-center gap-1.5 text-muted-foreground text-xs transition-colors hover:text-foreground"
+                type="button"
+              />
+            }
+          >
+            <ChevronDown
+              aria-hidden="true"
+              className={cn('size-3.5 transition-transform', offlineExpanded && 'rotate-180')}
+            />
+            {t('discovery.offlineToggle', { count: offlineOrAttention.length })}
+          </CollapsibleTrigger>
+          <CollapsibleContent className="mt-2 divide-y rounded-lg border">
+            {offlineOrAttention.map((device) => (
+              <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs" key={device.id}>
+                <div className="flex min-w-0 items-center gap-2">
+                  <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-muted-foreground/40" />
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="truncate font-medium">{device.hostname || device.name}</span>
+                      {!device.authorized && (
+                        <Badge className="text-[10px]" variant="destructive">
+                          {t('settings.devices.unauthorized')}
+                        </Badge>
+                      )}
+                    </div>
+                    <p className="font-mono text-[11px] text-muted-foreground">
+                      {device.addresses[0] || '—'} · {formatLastSeenShort(device.last_seen, t)}
+                    </p>
+                  </div>
+                </div>
+                <Button onClick={() => onPrefillDevice(device)} size="xs" type="button" variant="ghost">
+                  <Plus aria-hidden="true" className="size-3" />
+                  {t('discovery.prefillButton')}
+                </Button>
+              </div>
+            ))}
+          </CollapsibleContent>
+        </Collapsible>
       )}
     </div>
   )
@@ -654,10 +1267,7 @@ export function TailscaleDiscoveryTab({
   const [osFilter, setOsFilter] = useState<'all' | 'linux' | 'macos' | 'windows' | 'other'>('all')
   const [offlineExpanded, setOfflineExpanded] = useState(false)
 
-  const items = useMemo(
-    () => (Array.isArray(discoveries?.items) ? discoveries.items : []),
-    [discoveries]
-  )
+  const items = useMemo(() => (Array.isArray(discoveries?.items) ? discoveries.items : []), [discoveries])
   const nowMs = useTickingNow(items.length > 0)
 
   const nonConflictItems = useMemo(() => items.filter((item) => !item.conflict_server_id), [items])
@@ -761,10 +1371,7 @@ export function TailscaleDiscoveryTab({
     }
   }
 
-  const devices = useMemo(
-    () => (Array.isArray(overview?.devices) ? overview.devices : []),
-    [overview]
-  )
+  const devices = useMemo(() => (Array.isArray(overview?.devices) ? overview.devices : []), [overview])
 
   const filteredDevices = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -802,7 +1409,7 @@ export function TailscaleDiscoveryTab({
     [filteredDevices]
   )
   const offlineOrAttention = useMemo(
-    () => filteredDevices.filter((d) => !d.matched_server_id && (!d.online || !d.authorized)),
+    () => filteredDevices.filter((d) => !d.matched_server_id && !(d.online && d.authorized)),
     [filteredDevices]
   )
 
@@ -849,127 +1456,42 @@ export function TailscaleDiscoveryTab({
               </Badge>
             )}
           </div>
-          <Button
-            disabled={overviewFetching}
-            onClick={onRefresh}
-            size="xs"
-            type="button"
-            variant="ghost"
-          >
+          <Button disabled={overviewFetching} onClick={onRefresh} size="xs" type="button" variant="ghost">
             <RefreshCw aria-hidden="true" className={cn('size-3.5', overviewFetching && 'animate-spin')} />
             {t('refresh')}
           </Button>
         </div>
 
-        {discoveriesLoading && items.length === 0 ? (
-          <div className="space-y-2">
-            <Skeleton className="h-20 w-full" />
-          </div>
-        ) : items.length > 0 ? (
-          <div className="space-y-2.5">
-            {nonConflictItems.length >= 2 && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-2">
-                <label className="flex cursor-pointer items-center gap-2 font-medium text-xs">
-                  <Checkbox
-                    checked={allSelectableSelected}
-                    onCheckedChange={(checked) => toggleSelectAll(Boolean(checked))}
-                  />
-                  <span>{t('discovery.selectAllPending', { count: nonConflictItems.length })}</span>
-                </label>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <Select
-                    items={[
-                      { value: '__none__', label: t('discovery.batchGroupPlaceholder') },
-                      ...(groups?.map((g) => ({ value: g.id, label: g.name })) ?? [])
-                    ]}
-                    onValueChange={(value) => setBatchGroupId(!value || value === '__none__' ? '' : value)}
-                    value={batchGroupId || '__none__'}
-                  >
-                    <SelectTrigger className="h-7 w-36 text-xs">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="__none__">{t('discovery.batchGroupPlaceholder')}</SelectItem>
-                      {groups?.map((group) => (
-                        <SelectItem key={group.id} value={group.id}>
-                          {group.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-
-                  <Button
-                    disabled={selectedIdsArray.length === 0 || batchApproveMutation.isPending}
-                    onClick={() =>
-                      batchApproveMutation.mutate({
-                        knock_ids: selectedIdsArray,
-                        group_id: batchGroupId || undefined
-                      })
-                    }
-                    size="xs"
-                    type="button"
-                  >
-                    {batchApproveMutation.isPending ? (
-                      <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
-                    ) : (
-                      <CheckCircle2 aria-hidden="true" className="size-3.5" />
-                    )}
-                    {t('discovery.batchApproveButton', { count: selectedIdsArray.length })}
-                  </Button>
-                </div>
-              </div>
-            )}
-
-            {items.map((item) => (
-              <KnockInboxCard
-                groups={groups}
-                isApproving={approvingId === item.knock_id}
-                isRejecting={rejectingId === item.knock_id}
-                item={item}
-                key={item.knock_id}
-                nowMs={nowMs}
-                onApprove={(knockId, body) => approveMutation.mutate({ knockId, body })}
-                onOpenConflict={setConflictItem}
-                onReject={(knockId) => rejectMutation.mutate(knockId)}
-                onToggleSelect={toggleSelectOne}
-                selected={selectedKnockIds.has(item.knock_id)}
-              />
-            ))}
-          </div>
-        ) : (
-          <div className="flex items-center justify-between gap-3 rounded-lg border border-dashed bg-muted/20 px-3.5 py-2.5 text-xs">
-            <div className="flex items-center gap-2 text-muted-foreground">
-              <Radio
-                aria-hidden="true"
-                className={cn(
-                  'size-3.5 shrink-0',
-                  localRunning && discoveryEnabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground'
-                )}
-              />
-              <span>
-                {!discoveryEnabled
-                  ? t('discovery.inboxDisabledHint')
-                  : localRunning
-                    ? t('discovery.inboxListeningHint')
-                    : t('discovery.inboxLocalRequiredHint')}
-              </span>
-            </div>
-            {(!localRunning || !discoveryEnabled) && (
-              <Button
-                className="shrink-0"
-                nativeButton={false}
-                onClick={onCloseDialog}
-                render={<Link to="/settings/tailscale" />}
-                size="xs"
-                variant="outline"
-              >
-                <Settings aria-hidden="true" className="size-3" />
-                {t('discovery.openSettings')}
-              </Button>
-            )}
-          </div>
-        )}
+        <KnockInboxContent
+          allSelectableSelected={allSelectableSelected}
+          approvingId={approvingId}
+          batchApprovePending={batchApproveMutation.isPending}
+          batchGroupId={batchGroupId}
+          discoveriesLoading={discoveriesLoading}
+          discoveryEnabled={discoveryEnabled}
+          groups={groups}
+          items={items}
+          localRunning={localRunning}
+          nonConflictCount={nonConflictItems.length}
+          nowMs={nowMs}
+          onApprove={(knockId, body) => approveMutation.mutate({ knockId, body })}
+          onBatchApprove={() =>
+            batchApproveMutation.mutate({
+              knock_ids: selectedIdsArray,
+              group_id: batchGroupId || undefined
+            })
+          }
+          onBatchGroupIdChange={setBatchGroupId}
+          onCloseDialog={onCloseDialog}
+          onOpenConflict={setConflictItem}
+          onReject={(knockId) => rejectMutation.mutate(knockId)}
+          onToggleSelectAll={toggleSelectAll}
+          onToggleSelectOne={toggleSelectOne}
+          rejectingId={rejectingId}
+          selectedIdsArray={selectedIdsArray}
+          selectedKnockIds={selectedKnockIds}
+          t={t}
+        />
       </div>
 
       <div className="space-y-2 rounded-lg border bg-muted/30 p-3.5">
@@ -1018,9 +1540,7 @@ export function TailscaleDiscoveryTab({
                 {t('settings.sourceLocalApi')}
               </Badge>
             )}
-            {overview?.source === 'control_api' && (
-              <Badge variant="secondary">{t('settings.sourceControlApi')}</Badge>
-            )}
+            {overview?.source === 'control_api' && <Badge variant="secondary">{t('settings.sourceControlApi')}</Badge>}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1052,340 +1572,25 @@ export function TailscaleDiscoveryTab({
           />
         </div>
 
-        {overviewLoading ? (
-          <div className="space-y-2">
-            <Skeleton className="h-12 w-full" />
-            <Skeleton className="h-12 w-full" />
-            <Skeleton className="h-12 w-full" />
-          </div>
-        ) : !overview?.configured ? (
-          <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed p-6 text-center">
-            <Laptop aria-hidden="true" className="size-8 text-muted-foreground" />
-            <p className="font-medium text-sm">{t('discovery.notConnectedTitle')}</p>
-            <p className="max-w-sm text-muted-foreground text-xs">{t('discovery.notConnectedDesc')}</p>
-            <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
-              <Button
-                nativeButton={false}
-                onClick={onCloseDialog}
-                render={<Link to="/settings/tailscale" />}
-                size="sm"
-                variant="outline"
-              >
-                <Settings aria-hidden="true" className="size-3.5" />
-                {t('discovery.openSettings')}
-              </Button>
-              <Button onClick={onSwitchManual} size="sm" type="button">
-                {t('discovery.switchToManual')}
-              </Button>
-            </div>
-          </div>
-        ) : (
-          <div className="space-y-4">
-            {sshReadyPeers.length > 0 && (
-              <div className="space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    <Zap aria-hidden="true" className="size-3.5 text-blue-600 dark:text-blue-400" />
-                    <p className="font-semibold text-xs">{t('discovery.sshReadyGroupTitle')}</p>
-                    <Badge
-                      className="border-blue-500/30 bg-blue-500/10 text-[10px] text-blue-700 tabular-nums dark:text-blue-400"
-                      variant="outline"
-                    >
-                      {sshReadyPeers.length}
-                    </Badge>
-                  </div>
-                </div>
-
-                {!sshDeployEnabled && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-500/5 px-3 py-2 text-amber-800 text-xs dark:text-amber-300">
-                    <span>{t('discovery.sshDeployOptInDisabledHint')}</span>
-                    <Button
-                      className="shrink-0"
-                      nativeButton={false}
-                      onClick={onCloseDialog}
-                      render={<Link to="/settings/tailscale" />}
-                      size="xs"
-                      variant="outline"
-                    >
-                      <Settings aria-hidden="true" className="size-3" />
-                      {t('discovery.enableSshInSettings')}
-                    </Button>
-                  </div>
-                )}
-
-                <div className="divide-y rounded-lg border border-blue-500/25">
-                  {sshReadyPeers.map((device) => {
-                    const keyInfo = evaluateKeyExpiry(device.expires, device.key_expiry_disabled)
-                    const primaryIp = device.addresses[0] || '—'
-                    const hostKeysCount = device.ssh_host_keys_count ?? 0
-                    const canDeploy = Boolean(isAdmin && sshDeployEnabled && onStartSshDeploy)
-                    return (
-                      <div
-                        className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
-                        key={device.id}
-                      >
-                        <div className="flex min-w-0 items-start gap-2.5">
-                          <span
-                            aria-hidden="true"
-                            className="mt-1.5 size-2 shrink-0 rounded-full bg-emerald-500"
-                          />
-                          <div className="min-w-0 space-y-0.5">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="truncate font-medium text-sm">{device.hostname || device.name}</span>
-                              {device.os && (
-                                <Badge className="text-[10px]" variant="secondary">
-                                  {device.os}
-                                </Badge>
-                              )}
-                              <Badge
-                                className="border-blue-500/30 bg-blue-500/10 text-[10px] text-blue-700 dark:text-blue-400"
-                                variant="outline"
-                              >
-                                <ShieldCheck aria-hidden="true" className="size-3" />
-                                {hostKeysCount > 0
-                                  ? t('sshDeploy.hostKeysVerifiedCount', { count: hostKeysCount })
-                                  : t('discovery.sshReadyBadge')}
-                              </Badge>
-                              {keyInfo.state === 'expiring_soon' && (
-                                <Badge
-                                  className="border-amber-500/30 bg-amber-500/10 text-[10px] text-amber-600 dark:text-amber-400"
-                                  variant="outline"
-                                >
-                                  {t('overview.keyExpiresInDays', { days: keyInfo.daysRemaining ?? 0 })}
-                                </Badge>
-                              )}
-                              {keyInfo.state === 'expired' && (
-                                <Badge className="text-[10px]" variant="destructive">
-                                  {t('overview.keyExpired')}
-                                </Badge>
-                              )}
-                            </div>
-                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[11px] text-muted-foreground">
-                              <span>{primaryIp}</span>
-                              {device.tags.map((tag) => (
-                                <span key={tag}>{tag}</span>
-                              ))}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                          {device.pending_knock_id ? (
-                            <Badge
-                              className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400"
-                              variant="outline"
-                            >
-                              {t('discovery.pendingAboveBadge')}
-                            </Badge>
-                          ) : (
-                            <>
-                              <Button
-                                disabled={!canDeploy}
-                                onClick={() => onStartSshDeploy?.(device)}
-                                size="xs"
-                                type="button"
-                              >
-                                <Zap aria-hidden="true" className="size-3" />
-                                {t('discovery.oneClickDeployButton')}
-                              </Button>
-                              <Button
-                                onClick={() => onPrefillDevice(device)}
-                                size="xs"
-                                type="button"
-                                variant="outline"
-                              >
-                                <Plus aria-hidden="true" className="size-3" />
-                                {t('discovery.prefillButton')}
-                              </Button>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-            )}
-
-            {standardOnlineUnlinked.length > 0 ? (
-              <div className="space-y-1.5">
-                {sshReadyPeers.length > 0 && (
-                  <p className="font-medium text-muted-foreground text-xs">
-                    {t('discovery.onlineUnlinkedGroupTitle', { count: standardOnlineUnlinked.length })}
-                  </p>
-                )}
-                <div className="divide-y rounded-lg border">
-                  {standardOnlineUnlinked.map((device) => {
-                    const keyInfo = evaluateKeyExpiry(device.expires, device.key_expiry_disabled)
-                    const primaryIp = device.addresses[0] || '—'
-                    return (
-                      <div
-                        className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
-                        key={device.id}
-                      >
-                        <div className="flex min-w-0 items-start gap-2.5">
-                          <span
-                            aria-hidden="true"
-                            className="mt-1.5 size-2 shrink-0 rounded-full bg-emerald-500"
-                          />
-                          <div className="min-w-0 space-y-0.5">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="truncate font-medium text-sm">{device.hostname || device.name}</span>
-                              {device.os && (
-                                <Badge className="text-[10px]" variant="secondary">
-                                  {device.os}
-                                </Badge>
-                              )}
-                              {keyInfo.state === 'expiring_soon' && (
-                                <Badge
-                                  className="border-amber-500/30 bg-amber-500/10 text-[10px] text-amber-600 dark:text-amber-400"
-                                  variant="outline"
-                                >
-                                  {t('overview.keyExpiresInDays', { days: keyInfo.daysRemaining ?? 0 })}
-                                </Badge>
-                              )}
-                              {keyInfo.state === 'expired' && (
-                                <Badge className="text-[10px]" variant="destructive">
-                                  {t('overview.keyExpired')}
-                                </Badge>
-                              )}
-                            </div>
-                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[11px] text-muted-foreground">
-                              <span>{primaryIp}</span>
-                              {device.tags.map((tag) => (
-                                <span key={tag}>{tag}</span>
-                              ))}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="shrink-0">
-                          {device.pending_knock_id ? (
-                            <Badge
-                              className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400"
-                              variant="outline"
-                            >
-                              {t('discovery.pendingAboveBadge')}
-                            </Badge>
-                          ) : (
-                            <Button
-                              onClick={() => onPrefillDevice(device)}
-                              size="xs"
-                              type="button"
-                              variant="outline"
-                            >
-                              <Plus aria-hidden="true" className="size-3" />
-                              {t('discovery.prefillButton')}
-                            </Button>
-                          )}
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-            ) : sshReadyPeers.length === 0 ? (
-              <div className="rounded-lg border border-dashed px-4 py-5 text-center text-muted-foreground text-xs">
-                {search || osFilter !== 'all' ? t('settings.devices.noFilterMatch') : t('discovery.noUnlinkedOnline')}
-              </div>
-            ) : null}
-
-            {linkedDevices.length > 0 && (
-              <div className="space-y-1.5">
-                <p className="font-medium text-muted-foreground text-xs">
-                  {t('discovery.linkedGroupTitle', { count: linkedDevices.length })}
-                </p>
-                <div className="divide-y rounded-lg border opacity-75">
-                  {linkedDevices.map((device) => (
-                    <div
-                      className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
-                      key={device.id}
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span
-                          aria-hidden="true"
-                          className={cn(
-                            'size-2 shrink-0 rounded-full',
-                            device.online ? 'bg-emerald-500' : 'bg-muted-foreground/40'
-                          )}
-                        />
-                        <span className="truncate font-medium">{device.hostname || device.name}</span>
-                        <span className="hidden truncate font-mono text-muted-foreground sm:inline">
-                          {device.addresses[0] || ''}
-                        </span>
-                      </div>
-                      {device.matched_server_id && (
-                        <Link
-                          className="inline-flex shrink-0 items-center gap-1 font-medium text-primary hover:underline"
-                          onClick={onCloseDialog}
-                          params={{ id: device.matched_server_id }}
-                          search={{ range: 'realtime' }}
-                          to="/servers/$id"
-                        >
-                          <span>{device.matched_server_name || device.matched_server_id}</span>
-                          <ExternalLink aria-hidden="true" className="size-3" />
-                        </Link>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {offlineOrAttention.length > 0 && (
-              <Collapsible onOpenChange={setOfflineExpanded} open={offlineExpanded}>
-                <CollapsibleTrigger
-                  render={
-                    <button
-                      className="inline-flex items-center gap-1.5 text-muted-foreground text-xs transition-colors hover:text-foreground"
-                      type="button"
-                    />
-                  }
-                >
-                  <ChevronDown
-                    aria-hidden="true"
-                    className={cn('size-3.5 transition-transform', offlineExpanded && 'rotate-180')}
-                  />
-                  {t('discovery.offlineToggle', { count: offlineOrAttention.length })}
-                </CollapsibleTrigger>
-                <CollapsibleContent className="mt-2 divide-y rounded-lg border">
-                  {offlineOrAttention.map((device) => (
-                    <div
-                      className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
-                      key={device.id}
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-muted-foreground/40" />
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="truncate font-medium">{device.hostname || device.name}</span>
-                            {!device.authorized && (
-                              <Badge className="text-[10px]" variant="destructive">
-                                {t('settings.devices.unauthorized')}
-                              </Badge>
-                            )}
-                          </div>
-                          <p className="font-mono text-[11px] text-muted-foreground">
-                            {device.addresses[0] || '—'} · {formatLastSeenShort(device.last_seen, t)}
-                          </p>
-                        </div>
-                      </div>
-                      <Button
-                        onClick={() => onPrefillDevice(device)}
-                        size="xs"
-                        type="button"
-                        variant="ghost"
-                      >
-                        <Plus aria-hidden="true" className="size-3" />
-                        {t('discovery.prefillButton')}
-                      </Button>
-                    </div>
-                  ))}
-                </CollapsibleContent>
-              </Collapsible>
-            )}
-          </div>
-        )}
+        <TailnetPeersContent
+          isAdmin={isAdmin}
+          linkedDevices={linkedDevices}
+          offlineExpanded={offlineExpanded}
+          offlineOrAttention={offlineOrAttention}
+          onCloseDialog={onCloseDialog}
+          onOfflineExpandedChange={setOfflineExpanded}
+          onPrefillDevice={onPrefillDevice}
+          onStartSshDeploy={onStartSshDeploy}
+          onSwitchManual={onSwitchManual}
+          osFilter={osFilter}
+          overviewConfigured={Boolean(overview?.configured)}
+          overviewLoading={overviewLoading}
+          search={search}
+          sshDeployEnabled={sshDeployEnabled}
+          sshReadyPeers={sshReadyPeers}
+          standardOnlineUnlinked={standardOnlineUnlinked}
+          t={t}
+        />
       </div>
 
       <ConflictResolveDialog

@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
+import type { TFunction } from 'i18next'
 import {
   AlertTriangle,
   ArrowLeft,
@@ -16,7 +17,17 @@ import {
   Terminal,
   Zap
 } from 'lucide-react'
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  type Dispatch,
+  type FormEvent,
+  type RefObject,
+  type SetStateAction,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import {
@@ -173,6 +184,88 @@ function tryParseJson<T>(raw: string): T | null {
   }
 }
 
+interface SseFrameState {
+  dataLines: string[]
+  eventId: string
+  eventName: string
+  finished: boolean
+  lastSeq: number
+}
+
+function flushSseFrame(
+  frame: SseFrameState,
+  handlers: {
+    onDone: (event: SshDeployDoneEvent) => void
+    onLog: (line: SshDeployLogLine) => void
+    onStatus: (event: SshDeployStatusEvent) => void
+  }
+) {
+  if (frame.dataLines.length === 0) {
+    frame.eventName = 'message'
+    frame.eventId = ''
+    return
+  }
+  const rawData = frame.dataLines.join('\n')
+  const currentEvent = frame.eventName
+  const currentId = frame.eventId
+  frame.eventName = 'message'
+  frame.eventId = ''
+  frame.dataLines = []
+
+  const parsedId = Number.parseInt(currentId, 10)
+  if (!Number.isNaN(parsedId) && parsedId > frame.lastSeq) {
+    frame.lastSeq = parsedId
+  }
+
+  const parsed = tryParseJson<Record<string, unknown>>(rawData)
+  if (!parsed) {
+    return
+  }
+  if (typeof parsed.seq === 'number' && parsed.seq > frame.lastSeq) {
+    frame.lastSeq = parsed.seq
+  }
+  if (currentEvent === 'status') {
+    handlers.onStatus(parsed as unknown as SshDeployStatusEvent)
+  } else if (currentEvent === 'log') {
+    handlers.onLog(parsed as unknown as SshDeployLogLine)
+  } else if (currentEvent === 'done') {
+    frame.finished = true
+    handlers.onDone(parsed as unknown as SshDeployDoneEvent)
+  }
+}
+
+function applySseLine(
+  rawLine: string,
+  frame: SseFrameState,
+  handlers: {
+    onDone: (event: SshDeployDoneEvent) => void
+    onLog: (line: SshDeployLogLine) => void
+    onStatus: (event: SshDeployStatusEvent) => void
+  }
+) {
+  const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
+  if (line === '') {
+    flushSseFrame(frame, handlers)
+    return
+  }
+  if (line.startsWith(':')) {
+    return
+  }
+  const colonIndex = line.indexOf(':')
+  const field = colonIndex === -1 ? line : line.slice(0, colonIndex)
+  let fieldValue = colonIndex === -1 ? '' : line.slice(colonIndex + 1)
+  if (fieldValue.startsWith(' ')) {
+    fieldValue = fieldValue.slice(1)
+  }
+  if (field === 'event') {
+    frame.eventName = fieldValue || 'message'
+  } else if (field === 'data') {
+    frame.dataLines.push(fieldValue)
+  } else if (field === 'id') {
+    frame.eventId = fieldValue
+  }
+}
+
 async function consumeSshDeploySse({
   jobId,
   onDone,
@@ -205,15 +298,12 @@ async function consumeSshDeploySse({
 
   if (!response.ok) {
     const text = await response.text().catch(() => response.statusText)
-    let code: string | undefined
-    let message = text || `SSE stream failed with HTTP ${response.status}`
     const parsed = tryParseJson<{ error?: { code?: string; message?: string } }>(text)
-    if (parsed) {
-      code = parsed.error?.code
-      if (typeof parsed.error?.message === 'string' && parsed.error.message.length > 0) {
-        message = parsed.error.message
-      }
-    }
+    const code = parsed?.error?.code
+    const message =
+      typeof parsed?.error?.message === 'string' && parsed.error.message.length > 0
+        ? parsed.error.message
+        : text || `SSE stream failed with HTTP ${response.status}`
     throw new ApiError(message, response.status, code)
   }
 
@@ -224,47 +314,15 @@ async function consumeSshDeploySse({
 
   const reader = body.getReader()
   const decoder = new TextDecoder('utf-8')
-  let buffer = ''
-  let eventName = 'message'
-  let eventId = ''
-  let dataLines: string[] = []
-  let lastSeq = sinceSeq
-  let finished = false
-
-  const flushEvent = () => {
-    if (dataLines.length === 0) {
-      eventName = 'message'
-      eventId = ''
-      return
-    }
-    const rawData = dataLines.join('\n')
-    const currentEvent = eventName
-    const currentId = eventId
-    eventName = 'message'
-    eventId = ''
-    dataLines = []
-
-    const parsedId = Number.parseInt(currentId, 10)
-    if (!Number.isNaN(parsedId) && parsedId > lastSeq) {
-      lastSeq = parsedId
-    }
-
-    const parsed = tryParseJson<Record<string, unknown>>(rawData)
-    if (!parsed) {
-      return
-    }
-    if (typeof parsed.seq === 'number' && parsed.seq > lastSeq) {
-      lastSeq = parsed.seq
-    }
-    if (currentEvent === 'status') {
-      onStatus(parsed as unknown as SshDeployStatusEvent)
-    } else if (currentEvent === 'log') {
-      onLog(parsed as unknown as SshDeployLogLine)
-    } else if (currentEvent === 'done') {
-      finished = true
-      onDone(parsed as unknown as SshDeployDoneEvent)
-    }
+  const frame: SseFrameState = {
+    eventName: 'message',
+    eventId: '',
+    dataLines: [],
+    lastSeq: sinceSeq,
+    finished: false
   }
+  const handlers = { onDone, onLog, onStatus }
+  let buffer = ''
 
   try {
     while (true) {
@@ -276,36 +334,17 @@ async function consumeSshDeploySse({
       buffer += decoder.decode(value, { stream: true })
       let newlineIndex = buffer.indexOf('\n')
       while (newlineIndex !== -1) {
-        const rawLine = buffer.slice(0, newlineIndex)
+        applySseLine(buffer.slice(0, newlineIndex), frame, handlers)
         buffer = buffer.slice(newlineIndex + 1)
-        const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
-
-        if (line === '') {
-          flushEvent()
-        } else if (!line.startsWith(':')) {
-          const colonIndex = line.indexOf(':')
-          const field = colonIndex === -1 ? line : line.slice(0, colonIndex)
-          let fieldValue = colonIndex === -1 ? '' : line.slice(colonIndex + 1)
-          if (fieldValue.startsWith(' ')) {
-            fieldValue = fieldValue.slice(1)
-          }
-          if (field === 'event') {
-            eventName = fieldValue || 'message'
-          } else if (field === 'data') {
-            dataLines.push(fieldValue)
-          } else if (field === 'id') {
-            eventId = fieldValue
-          }
-        }
         newlineIndex = buffer.indexOf('\n')
       }
     }
-    flushEvent()
+    flushSseFrame(frame, handlers)
   } finally {
     reader.releaseLock()
   }
 
-  return { finished, lastSeq }
+  return { finished: frame.finished, lastSeq: frame.lastSeq }
 }
 
 function StepIndicator({
@@ -334,8 +373,11 @@ function StepIndicator({
   return (
     <div className="grid grid-cols-5 gap-1.5">
       {DEPLOY_STEPS.map((step, index) => {
-        const isCurrent = !isFailed && !isCancelled && !isSucceeded && currentIdx === index
-        const isDone = isSucceeded || (!isFailed && !isCancelled && currentIdx > index) || ((isFailed || isCancelled) && index < lastActiveStep)
+        const isCurrent = !(isFailed || isCancelled || isSucceeded) && currentIdx === index
+        const isDone =
+          isSucceeded ||
+          (!(isFailed || isCancelled) && currentIdx > index) ||
+          ((isFailed || isCancelled) && index < lastActiveStep)
         const isErrorStep = isFailed && index === lastActiveStep
         const isCancelledStep = isCancelled && index === lastActiveStep
         const isSkippedCheck = step === 'awaiting_check' && !sawCheckMode && isDone
@@ -347,9 +389,7 @@ function StepIndicator({
               isCurrent &&
                 step === 'awaiting_check' &&
                 'border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-300',
-              isCurrent &&
-                step !== 'awaiting_check' &&
-                'border-primary/40 bg-primary/10 text-foreground',
+              isCurrent && step !== 'awaiting_check' && 'border-primary/40 bg-primary/10 text-foreground',
               isDone &&
                 !isSkippedCheck &&
                 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400',
@@ -450,9 +490,7 @@ function DeployErrorActionCard({
             )}
           </div>
           <p className="text-foreground/85 leading-relaxed">{guidance}</p>
-          {errorMessage && (
-            <p className="break-all font-mono text-[11px] opacity-90">{errorMessage}</p>
-          )}
+          {errorMessage && <p className="break-all font-mono text-[11px] opacity-90">{errorMessage}</p>}
         </div>
       </div>
 
@@ -542,6 +580,679 @@ function DeployErrorActionCard({
   )
 }
 
+function mergeStatusIntoJob(
+  prev: ActiveDeployState | null,
+  activeJobId: string,
+  ev: SshDeployStatusEvent
+): ActiveDeployState | null {
+  if (!prev || prev.jobId !== activeJobId) {
+    return prev
+  }
+  const nextStep = stepIndexForStatus(ev.status)
+  return {
+    ...prev,
+    status: ev.status,
+    serverId: ev.server_id ?? prev.serverId,
+    checkUrl: ev.check_url,
+    errorCode: ev.error_code ?? prev.errorCode,
+    errorMessage: ev.error_message ?? prev.errorMessage,
+    exitCode: ev.exit_code ?? prev.exitCode,
+    sawCheckMode: prev.sawCheckMode || ev.status === 'awaiting_check' || Boolean(ev.check_url),
+    lastActiveStep:
+      nextStep >= 0 ? Math.max(prev.lastActiveStep, Math.min(nextStep, DEPLOY_STEPS.length - 1)) : prev.lastActiveStep
+  }
+}
+
+function mergeDoneIntoJob(
+  prev: ActiveDeployState | null,
+  activeJobId: string,
+  ev: SshDeployDoneEvent
+): ActiveDeployState | null {
+  if (!prev || prev.jobId !== activeJobId) {
+    return prev
+  }
+  return {
+    ...prev,
+    status: ev.status,
+    serverId: ev.server_id ?? prev.serverId,
+    checkUrl: null,
+    errorCode: ev.error_code ?? prev.errorCode,
+    errorMessage: ev.error_message ?? prev.errorMessage,
+    exitCode: ev.exit_code ?? prev.exitCode,
+    finishedAt: ev.finished_at
+  }
+}
+
+function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    signal.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer)
+        resolve()
+      },
+      { once: true }
+    )
+  })
+}
+
+function useSshDeployStream({
+  activeJobId,
+  applyJobSnapshot,
+  lastSeqRef,
+  setActiveJob,
+  setStreamWarning,
+  t,
+  terminalRef
+}: {
+  activeJobId: string | null
+  applyJobSnapshot: (snapshot: TailscaleSshDeployJobResponse) => void
+  lastSeqRef: RefObject<number>
+  setActiveJob: Dispatch<SetStateAction<ActiveDeployState | null>>
+  setStreamWarning: (warning: string | null) => void
+  t: TFunction
+  terminalRef: RefObject<boolean>
+}) {
+  useEffect(() => {
+    if (!activeJobId) {
+      return
+    }
+    const controller = new AbortController()
+    let active = true
+    let retryDelayMs = 1500
+
+    const shouldStop = () => !active || controller.signal.aborted || terminalRef.current
+
+    const failNonRetryable = (status: number, err: unknown) => {
+      terminalRef.current = true
+      setStreamWarning(null)
+      const errorMessage = err instanceof Error && err.message ? err.message : `HTTP ${status}`
+      const errorCode = nonRetryableErrorCodeForStatus(status)
+      setActiveJob((prev) => {
+        if (!prev || prev.jobId !== activeJobId) {
+          return prev
+        }
+        return {
+          ...prev,
+          status: 'failed',
+          checkUrl: null,
+          errorCode,
+          errorMessage,
+          finishedAt: new Date().toISOString()
+        }
+      })
+    }
+
+    const pollSnapshot = async (): Promise<boolean> => {
+      try {
+        const snapshot = await api.get<TailscaleSshDeployJobResponse>(
+          `/api/tailscale/ssh-deploy/${encodeURIComponent(activeJobId)}`,
+          { signal: controller.signal }
+        )
+        applyJobSnapshot(snapshot)
+        if (isSshDeployTerminalStatus(snapshot.status)) {
+          setStreamWarning(null)
+          return true
+        }
+      } catch (err) {
+        if (!active || controller.signal.aborted) {
+          return true
+        }
+        const httpStatus = getHttpErrorStatus(err)
+        if (isNonRetryableHttpStatus(httpStatus)) {
+          failNonRetryable(httpStatus, err)
+          return true
+        }
+      }
+      return false
+    }
+
+    const runStream = async () => {
+      while (!shouldStop()) {
+        try {
+          setStreamWarning(null)
+          const result = await consumeSshDeploySse({
+            jobId: activeJobId,
+            sinceSeq: lastSeqRef.current,
+            signal: controller.signal,
+            onStatus: (ev) => {
+              lastSeqRef.current = Math.max(lastSeqRef.current, ev.seq)
+              if (isSshDeployTerminalStatus(ev.status)) {
+                terminalRef.current = true
+              }
+              setActiveJob((prev) => mergeStatusIntoJob(prev, activeJobId, ev))
+            },
+            onLog: (line) => {
+              lastSeqRef.current = Math.max(lastSeqRef.current, line.seq)
+              setActiveJob((prev) =>
+                prev && prev.jobId === activeJobId ? { ...prev, logs: mergeLogs(prev.logs, [line]) } : prev
+              )
+            },
+            onDone: (ev) => {
+              lastSeqRef.current = Math.max(lastSeqRef.current, ev.seq)
+              terminalRef.current = true
+              setActiveJob((prev) => mergeDoneIntoJob(prev, activeJobId, ev))
+            }
+          })
+          lastSeqRef.current = Math.max(lastSeqRef.current, result.lastSeq)
+          if (result.finished || shouldStop()) {
+            break
+          }
+          retryDelayMs = 1500
+        } catch (err) {
+          if (shouldStop()) {
+            break
+          }
+          const httpStatus = getHttpErrorStatus(err)
+          if (isNonRetryableHttpStatus(httpStatus)) {
+            failNonRetryable(httpStatus, err)
+            break
+          }
+          setStreamWarning(t('sshDeploy.reconnectingHint'))
+        }
+
+        if (shouldStop() || (await pollSnapshot())) {
+          break
+        }
+        await waitAbortable(retryDelayMs, controller.signal)
+        retryDelayMs = Math.min(retryDelayMs * 2, 5000)
+      }
+    }
+
+    runStream().catch(() => undefined)
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [activeJobId, applyJobSnapshot, lastSeqRef, setActiveJob, setStreamWarning, t, terminalRef])
+}
+
+function SshDeployConfigForm({
+  capabilitySelection,
+  capsOpen,
+  groupId,
+  groups,
+  initialName,
+  onCapsOpenChange,
+  onGroupIdChange,
+  onRemarkChange,
+  onResetCaps,
+  onSelectAllCaps,
+  onSelectNoCaps,
+  onServerNameChange,
+  onSshUserChange,
+  onSubmit,
+  onTagsInputChange,
+  onToggleCap,
+  remark,
+  selectedCaps,
+  serverName,
+  sshUser,
+  sshUserValid,
+  t,
+  tServers,
+  tagsInput,
+  trimmedSshUser
+}: {
+  capabilitySelection: ReturnType<typeof resolveAgentCapabilitySelection>
+  capsOpen: boolean
+  groupId: string
+  groups: ServerGroup[] | undefined
+  initialName: string
+  onCapsOpenChange: (open: boolean) => void
+  onGroupIdChange: (value: string) => void
+  onRemarkChange: (value: string) => void
+  onResetCaps: () => void
+  onSelectAllCaps: () => void
+  onSelectNoCaps: () => void
+  onServerNameChange: (value: string) => void
+  onSshUserChange: (value: string) => void
+  onSubmit: (e: FormEvent) => void
+  onTagsInputChange: (value: string) => void
+  onToggleCap: (key: string) => void
+  remark: string
+  selectedCaps: Set<string>
+  serverName: string
+  sshUser: string
+  sshUserValid: boolean
+  t: TFunction
+  tServers: TFunction
+  tagsInput: string
+  trimmedSshUser: string
+}) {
+  return (
+    <form className="space-y-4" id="tailscale-ssh-deploy-form" onSubmit={onSubmit}>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div className="space-y-1.5">
+          <label className="font-medium text-xs" htmlFor="ssh-deploy-user">
+            {t('sshDeploy.sshUserLabel')}
+          </label>
+          <Input
+            aria-invalid={trimmedSshUser.length > 0 && !sshUserValid}
+            autoComplete="off"
+            className="font-mono text-xs"
+            id="ssh-deploy-user"
+            onChange={(e) => onSshUserChange(e.target.value)}
+            placeholder="root"
+            required
+            value={sshUser}
+          />
+          <div className="flex flex-wrap items-center gap-1">
+            {QUICK_SSH_USERS.map((preset) => (
+              <button
+                className={cn(
+                  'rounded border px-1.5 py-0.5 font-mono text-[10px] transition-colors',
+                  trimmedSshUser === preset
+                    ? 'border-primary/40 bg-primary/10 text-foreground'
+                    : 'border-border bg-muted/40 text-muted-foreground hover:text-foreground'
+                )}
+                key={preset}
+                onClick={() => onSshUserChange(preset)}
+                type="button"
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
+          <p className="text-[11px] text-muted-foreground">
+            {trimmedSshUser.length > 0 && !sshUserValid
+              ? t('settings.sshDeploy.invalidUserError')
+              : t('sshDeploy.sshUserHint')}
+          </p>
+        </div>
+
+        <div className="space-y-1.5">
+          <label className="font-medium text-xs" htmlFor="ssh-deploy-name">
+            {t('sshDeploy.serverNameLabel')}
+          </label>
+          <Input
+            autoComplete="off"
+            id="ssh-deploy-name"
+            onChange={(e) => onServerNameChange(e.target.value)}
+            placeholder={initialName}
+            required
+            value={serverName}
+          />
+          <p className="text-[11px] text-muted-foreground">{t('sshDeploy.serverNameHint')}</p>
+        </div>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div className="space-y-1.5">
+          <label className="font-medium text-xs" htmlFor="ssh-deploy-group">
+            {t('discovery.customGroupLabel')}
+          </label>
+          <Select
+            items={[
+              { value: '__none__', label: t('discovery.noGroup') },
+              ...(groups?.map((group) => ({ value: group.id, label: group.name })) ?? [])
+            ]}
+            onValueChange={(value) => onGroupIdChange(!value || value === '__none__' ? '' : value)}
+            value={groupId || '__none__'}
+          >
+            <SelectTrigger className="w-full" id="ssh-deploy-group">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__none__">{t('discovery.noGroup')}</SelectItem>
+              {groups?.map((group) => (
+                <SelectItem key={group.id} value={group.id}>
+                  {group.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+
+        <div className="space-y-1.5">
+          <label className="font-medium text-xs" htmlFor="ssh-deploy-tags">
+            {t('discovery.customTagsLabel')}
+          </label>
+          <Input
+            autoComplete="off"
+            id="ssh-deploy-tags"
+            onChange={(e) => onTagsInputChange(e.target.value)}
+            placeholder="prod, edge"
+            value={tagsInput}
+          />
+        </div>
+      </div>
+
+      <div className="space-y-1.5">
+        <label className="font-medium text-xs" htmlFor="ssh-deploy-remark">
+          {t('discovery.customRemarkLabel')}
+        </label>
+        <Input
+          autoComplete="off"
+          id="ssh-deploy-remark"
+          onChange={(e) => onRemarkChange(e.target.value)}
+          placeholder={t('sshDeploy.remarkPlaceholder')}
+          value={remark}
+        />
+      </div>
+
+      <Collapsible onOpenChange={onCapsOpenChange} open={capsOpen}>
+        <CollapsibleTrigger
+          render={
+            <button
+              className="inline-flex items-center gap-1.5 font-medium text-muted-foreground text-xs transition-colors hover:text-foreground"
+              type="button"
+            />
+          }
+        >
+          <ChevronDown
+            aria-hidden="true"
+            className={cn('size-3.5 transition-transform', capsOpen && 'rotate-180')}
+          />
+          {t('sshDeploy.capabilitiesToggle')}
+          {!capabilitySelection.isDefault && (
+            <Badge className="ml-1 text-[10px]" variant="secondary">
+              {t('sshDeploy.capabilitiesCustomCount', { count: capabilitySelection.keys.length })}
+            </Badge>
+          )}
+        </CollapsibleTrigger>
+        <CollapsibleContent className="mt-2.5">
+          <AgentCapabilityPicker
+            hintKey="add_server.caps_hint"
+            idPrefix="ssh-deploy-cap"
+            labelKey="add_server.caps_label"
+            onReset={onResetCaps}
+            onSelectAll={onSelectAllCaps}
+            onSelectNone={onSelectNoCaps}
+            onToggle={onToggleCap}
+            selected={selectedCaps}
+            t={tServers}
+          />
+        </CollapsibleContent>
+      </Collapsible>
+
+      <p className="text-[11px] text-muted-foreground">{t('sshDeploy.adrNote')}</p>
+    </form>
+  )
+}
+
+function SshDeployProgressView({
+  activeJob,
+  isTerminal,
+  onClose,
+  onCopyText,
+  onResetToConfig,
+  onRetryAsRoot,
+  onToggleSchemeB,
+  scrollAreaRef,
+  showSchemeB,
+  streamWarning,
+  t
+}: {
+  activeJob: ActiveDeployState
+  isTerminal: boolean
+  onClose: () => void
+  onCopyText: (value: string) => void
+  onResetToConfig: () => void
+  onRetryAsRoot: () => void
+  onToggleSchemeB: () => void
+  scrollAreaRef: RefObject<HTMLDivElement | null>
+  showSchemeB: boolean
+  streamWarning: string | null
+  t: TFunction
+}) {
+  return (
+    <div className="space-y-3.5">
+      <StepIndicator
+        lastActiveStep={activeJob.lastActiveStep}
+        sawCheckMode={activeJob.sawCheckMode}
+        status={activeJob.status}
+      />
+
+      {activeJob.status === 'awaiting_check' && activeJob.checkUrl && (
+        <div className="space-y-2.5 rounded-lg border border-amber-500/50 bg-amber-500/10 p-3.5 text-amber-900 text-xs dark:text-amber-200">
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-2.5">
+              <ShieldCheck aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <div className="space-y-0.5">
+                <p className="font-semibold text-sm">{t('sshDeploy.checkModeTitle')}</p>
+                <p className="opacity-90">{t('sshDeploy.checkModeDesc')}</p>
+              </div>
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              <a
+                className={buttonVariants({ size: 'xs' })}
+                href={activeJob.checkUrl}
+                rel="noopener noreferrer"
+                target="_blank"
+              >
+                <ExternalLink aria-hidden="true" className="size-3" />
+                {t('sshDeploy.openCheckUrl')}
+              </a>
+              <Button
+                onClick={() => onCopyText(activeJob.checkUrl || '')}
+                size="xs"
+                type="button"
+                variant="outline"
+              >
+                <Copy aria-hidden="true" className="size-3" />
+                {t('copy')}
+              </Button>
+            </div>
+          </div>
+          <p className="truncate font-mono text-[11px] opacity-80">{activeJob.checkUrl}</p>
+        </div>
+      )}
+
+      <div className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-100">
+        <div className="flex items-center justify-between gap-2 border-zinc-800 border-b bg-zinc-900/80 px-3 py-2 text-xs">
+          <div className="flex min-w-0 items-center gap-2">
+            <Terminal aria-hidden="true" className="size-3.5 shrink-0 text-zinc-400" />
+            <span className="truncate font-mono text-zinc-200">
+              {activeJob.sshUser}@{activeJob.targetIp}:22
+            </span>
+            <Badge
+              className={cn(
+                'font-mono text-[10px]',
+                activeJob.status === 'succeeded' && 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300',
+                activeJob.status === 'failed' && 'border-red-500/40 bg-red-500/15 text-red-300',
+                activeJob.status === 'awaiting_check' && 'border-amber-500/40 bg-amber-500/15 text-amber-300',
+                activeJob.status === 'cancelled' && 'border-zinc-600 bg-zinc-800 text-zinc-300',
+                !isTerminal &&
+                  activeJob.status !== 'awaiting_check' &&
+                  'border-blue-500/40 bg-blue-500/15 text-blue-300'
+              )}
+              variant="outline"
+            >
+              {t(`sshDeploy.statuses.${activeJob.status}`, { defaultValue: activeJob.status })}
+            </Badge>
+          </div>
+          <Button
+            className="h-6 border-zinc-700 bg-zinc-900 px-2 text-[11px] text-zinc-200 hover:bg-zinc-800 hover:text-white"
+            disabled={activeJob.logs.length === 0}
+            onClick={() =>
+              onCopyText(activeJob.logs.map((l) => `[${formatLogTime(l.timestamp)}] ${l.text}`).join('\n'))
+            }
+            size="xs"
+            type="button"
+            variant="outline"
+          >
+            <Copy aria-hidden="true" className="size-3" />
+            {t('sshDeploy.copyLogs')}
+          </Button>
+        </div>
+
+        <div ref={scrollAreaRef}>
+          <ScrollArea className="h-64 w-full" contentClassName="p-3 font-mono text-xs leading-relaxed">
+            {activeJob.logs.length === 0 ? (
+              <div className="flex items-center gap-2 text-zinc-400">
+                <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
+                <span>{t('sshDeploy.terminalInitializing')}</span>
+              </div>
+            ) : (
+              <div className="space-y-0.5">
+                {activeJob.logs.map((line) => (
+                  <div className="flex items-start gap-2 break-all" key={line.seq}>
+                    <span className="shrink-0 select-none text-zinc-500 tabular-nums">
+                      {formatLogTime(line.timestamp)}
+                    </span>
+                    <span
+                      className={cn(
+                        'min-w-0 flex-1 whitespace-pre-wrap',
+                        line.stream === 'stderr' && 'text-amber-300',
+                        line.stream === 'system' && 'text-sky-300',
+                        line.stream !== 'stderr' && line.stream !== 'system' && 'text-zinc-100'
+                      )}
+                    >
+                      {line.text}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </ScrollArea>
+        </div>
+      </div>
+
+      {streamWarning && !isTerminal && (
+        <div className="flex items-center gap-2 text-muted-foreground text-xs">
+          <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
+          <span>{streamWarning}</span>
+        </div>
+      )}
+
+      {activeJob.status === 'succeeded' && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2.5 text-emerald-700 text-xs dark:text-emerald-300">
+          <div className="flex items-center gap-2 font-medium">
+            <CheckCircle2 aria-hidden="true" className="size-4 shrink-0" />
+            <span>{t('sshDeploy.succeededBanner', { name: activeJob.serverName })}</span>
+          </div>
+          {activeJob.serverId && (
+            <Button
+              nativeButton={false}
+              onClick={onClose}
+              render={<Link params={{ id: activeJob.serverId }} search={{ range: 'realtime' }} to="/servers/$id" />}
+              size="xs"
+              variant="outline"
+            >
+              {t('sshDeploy.viewServer')}
+              <ExternalLink aria-hidden="true" className="size-3" />
+            </Button>
+          )}
+        </div>
+      )}
+
+      {activeJob.status === 'cancelled' && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-amber-800 text-xs dark:text-amber-300">
+          <span>{t('sshDeploy.cancelledBanner')}</span>
+          <Button onClick={onResetToConfig} size="xs" type="button" variant="outline">
+            <RotateCcw aria-hidden="true" className="size-3" />
+            {t('sshDeploy.configureAgain')}
+          </Button>
+        </div>
+      )}
+
+      {activeJob.status === 'failed' && (
+        <DeployErrorActionCard
+          errorCode={activeJob.errorCode}
+          errorMessage={activeJob.errorMessage}
+          exitCode={activeJob.exitCode}
+          logs={activeJob.logs}
+          onCloseDialog={onClose}
+          onCopyText={onCopyText}
+          onRetry={onResetToConfig}
+          onRetryAsRoot={onRetryAsRoot}
+          onShowSchemeB={onToggleSchemeB}
+          showSchemeB={showSchemeB}
+        />
+      )}
+    </div>
+  )
+}
+
+function SshDeployFooterActions({
+  activeJob,
+  cancelPending,
+  isTerminal,
+  onBack,
+  onCancel,
+  onClose,
+  serverName,
+  sshUserValid,
+  startPending,
+  t,
+  tServers
+}: {
+  activeJob: ActiveDeployState | null
+  cancelPending: boolean
+  isTerminal: boolean
+  onBack?: () => void
+  onCancel: (jobId: string) => void
+  onClose: () => void
+  serverName: string
+  sshUserValid: boolean
+  startPending: boolean
+  t: TFunction
+  tServers: TFunction
+}) {
+  if (!activeJob) {
+    return (
+      <>
+        <Button onClick={onBack ?? onClose} type="button" variant="outline">
+          {onBack ? t('sshDeploy.backToDiscovery') : tServers('common:cancel')}
+        </Button>
+        <Button
+          disabled={startPending || !(sshUserValid && serverName.trim())}
+          form="tailscale-ssh-deploy-form"
+          type="submit"
+        >
+          {startPending ? (
+            <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+          ) : (
+            <Zap aria-hidden="true" className="size-4" />
+          )}
+          {startPending ? t('sshDeploy.starting') : t('sshDeploy.startDeploy')}
+        </Button>
+      </>
+    )
+  }
+
+  if (!isTerminal) {
+    return (
+      <>
+        <Button
+          disabled={cancelPending}
+          onClick={() => onCancel(activeJob.jobId)}
+          type="button"
+          variant="destructive"
+        >
+          {cancelPending ? (
+            <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
+          ) : (
+            <Square aria-hidden="true" className="size-3.5" />
+          )}
+          {cancelPending ? t('sshDeploy.cancelling') : t('sshDeploy.cancelDeploy')}
+        </Button>
+        <Button onClick={onClose} type="button" variant="outline">
+          {t('sshDeploy.closeInBackground')}
+        </Button>
+      </>
+    )
+  }
+
+  return (
+    <>
+      <div>
+        {onBack && (
+          <Button onClick={onBack} type="button" variant="outline">
+            <ArrowLeft aria-hidden="true" className="size-3.5" />
+            {t('sshDeploy.backToDiscovery')}
+          </Button>
+        )}
+      </div>
+      <Button onClick={onClose} type="button">
+        {tServers('add_server.done')}
+      </Button>
+    </>
+  )
+}
+
 export interface TailscaleSshDeployPanelProps {
   defaultSshUser?: string
   device: TailnetDeviceItem
@@ -618,7 +1329,7 @@ export function TailscaleSshDeployPanel({
   }, [device.id])
 
   useEffect(() => {
-    if (!activeJob && !sshUserDirtyRef.current) {
+    if (!(activeJob || sshUserDirtyRef.current)) {
       setSshUser(defaultSshUser || 'root')
     }
   }, [activeJob, defaultSshUser])
@@ -668,7 +1379,8 @@ export function TailscaleSshDeployPanel({
         exitCode: snapshot.exit_code,
         finishedAt: snapshot.finished_at,
         sawCheckMode: Boolean(prev?.sawCheckMode || snapshot.status === 'awaiting_check' || snapshot.check_url),
-        lastActiveStep: nextStep >= 0 ? Math.max(prevLastStep, Math.min(nextStep, DEPLOY_STEPS.length - 1)) : prevLastStep,
+        lastActiveStep:
+          nextStep >= 0 ? Math.max(prevLastStep, Math.min(nextStep, DEPLOY_STEPS.length - 1)) : prevLastStep,
         logs: mergeLogs(prev?.logs ?? [], snapshot.logs)
       }
     })
@@ -701,172 +1413,15 @@ export function TailscaleSshDeployPanel({
     return () => unsubOnline()
   }, [activeJobId, activeServerId, activeStatus, applyJobSnapshot])
 
-  useEffect(() => {
-    if (!activeJobId) {
-      return
-    }
-    const controller = new AbortController()
-    let active = true
-    let retryDelayMs = 1500
-
-    const failWithNonRetryableHttpError = (status: number, err: unknown) => {
-      terminalRef.current = true
-      setStreamWarning(null)
-      const errorMessage = err instanceof Error && err.message ? err.message : `HTTP ${status}`
-      const errorCode = nonRetryableErrorCodeForStatus(status)
-      setActiveJob((prev) => {
-        if (!prev || prev.jobId !== activeJobId) {
-          return prev
-        }
-        return {
-          ...prev,
-          status: 'failed',
-          checkUrl: null,
-          errorCode,
-          errorMessage,
-          finishedAt: new Date().toISOString()
-        }
-      })
-    }
-
-    const runStream = async () => {
-      while (active && !controller.signal.aborted && !terminalRef.current) {
-        try {
-          setStreamWarning(null)
-          const result = await consumeSshDeploySse({
-            jobId: activeJobId,
-            sinceSeq: lastSeqRef.current,
-            signal: controller.signal,
-            onStatus: (ev) => {
-              if (ev.seq > lastSeqRef.current) {
-                lastSeqRef.current = ev.seq
-              }
-              if (isSshDeployTerminalStatus(ev.status)) {
-                terminalRef.current = true
-              }
-              setActiveJob((prev) => {
-                if (!prev || prev.jobId !== activeJobId) {
-                  return prev
-                }
-                const nextStep = stepIndexForStatus(ev.status)
-                return {
-                  ...prev,
-                  status: ev.status,
-                  serverId: ev.server_id ?? prev.serverId,
-                  checkUrl: ev.check_url,
-                  errorCode: ev.error_code ?? prev.errorCode,
-                  errorMessage: ev.error_message ?? prev.errorMessage,
-                  exitCode: ev.exit_code ?? prev.exitCode,
-                  sawCheckMode: prev.sawCheckMode || ev.status === 'awaiting_check' || Boolean(ev.check_url),
-                  lastActiveStep:
-                    nextStep >= 0
-                      ? Math.max(prev.lastActiveStep, Math.min(nextStep, DEPLOY_STEPS.length - 1))
-                      : prev.lastActiveStep
-                }
-              })
-            },
-            onLog: (line) => {
-              if (line.seq > lastSeqRef.current) {
-                lastSeqRef.current = line.seq
-              }
-              setActiveJob((prev) => {
-                if (!prev || prev.jobId !== activeJobId) {
-                  return prev
-                }
-                return {
-                  ...prev,
-                  logs: mergeLogs(prev.logs, [line])
-                }
-              })
-            },
-            onDone: (ev) => {
-              if (ev.seq > lastSeqRef.current) {
-                lastSeqRef.current = ev.seq
-              }
-              terminalRef.current = true
-              setActiveJob((prev) => {
-                if (!prev || prev.jobId !== activeJobId) {
-                  return prev
-                }
-                return {
-                  ...prev,
-                  status: ev.status,
-                  serverId: ev.server_id ?? prev.serverId,
-                  checkUrl: null,
-                  errorCode: ev.error_code ?? prev.errorCode,
-                  errorMessage: ev.error_message ?? prev.errorMessage,
-                  exitCode: ev.exit_code ?? prev.exitCode,
-                  finishedAt: ev.finished_at
-                }
-              })
-            }
-          })
-
-          if (result.lastSeq > lastSeqRef.current) {
-            lastSeqRef.current = result.lastSeq
-          }
-          if (result.finished || terminalRef.current || controller.signal.aborted) {
-            break
-          }
-          retryDelayMs = 1500
-        } catch (err) {
-          if (controller.signal.aborted || !active || terminalRef.current) {
-            break
-          }
-          const httpStatus = getHttpErrorStatus(err)
-          if (isNonRetryableHttpStatus(httpStatus)) {
-            failWithNonRetryableHttpError(httpStatus, err)
-            break
-          }
-          setStreamWarning(t('sshDeploy.reconnectingHint'))
-        }
-
-        if (controller.signal.aborted || !active || terminalRef.current) {
-          break
-        }
-
-        try {
-          const snapshot = await api.get<TailscaleSshDeployJobResponse>(
-            `/api/tailscale/ssh-deploy/${encodeURIComponent(activeJobId)}`,
-            { signal: controller.signal }
-          )
-          applyJobSnapshot(snapshot)
-          if (isSshDeployTerminalStatus(snapshot.status)) {
-            setStreamWarning(null)
-            break
-          }
-        } catch (err) {
-          if (controller.signal.aborted || !active) {
-            break
-          }
-          const httpStatus = getHttpErrorStatus(err)
-          if (isNonRetryableHttpStatus(httpStatus)) {
-            failWithNonRetryableHttpError(httpStatus, err)
-            break
-          }
-        }
-
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, retryDelayMs)
-          controller.signal.addEventListener(
-            'abort',
-            () => {
-              clearTimeout(timer)
-              resolve()
-            },
-            { once: true }
-          )
-        })
-        retryDelayMs = Math.min(retryDelayMs * 2, 5000)
-      }
-    }
-
-    runStream().catch(() => undefined)
-    return () => {
-      active = false
-      controller.abort()
-    }
-  }, [activeJobId, applyJobSnapshot, t])
+  useSshDeployStream({
+    activeJobId,
+    applyJobSnapshot,
+    lastSeqRef,
+    setActiveJob,
+    setStreamWarning,
+    t,
+    terminalRef
+  })
 
   const logCount = activeJob?.logs.length ?? 0
   useEffect(() => {
@@ -1046,381 +1601,68 @@ export function TailscaleSshDeployPanel({
           )}
         </div>
 
-        {!activeJob ? (
-          <form className="space-y-4" id="tailscale-ssh-deploy-form" onSubmit={handleSubmit}>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <label className="font-medium text-xs" htmlFor="ssh-deploy-user">
-                  {t('sshDeploy.sshUserLabel')}
-                </label>
-                <Input
-                  aria-invalid={trimmedSshUser.length > 0 && !sshUserValid}
-                  autoComplete="off"
-                  className="font-mono text-xs"
-                  id="ssh-deploy-user"
-                  onChange={(e) => {
-                    sshUserDirtyRef.current = true
-                    setSshUser(e.target.value)
-                  }}
-                  placeholder="root"
-                  required
-                  value={sshUser}
-                />
-                <div className="flex flex-wrap items-center gap-1">
-                  {QUICK_SSH_USERS.map((preset) => (
-                    <button
-                      className={cn(
-                        'rounded border px-1.5 py-0.5 font-mono text-[10px] transition-colors',
-                        trimmedSshUser === preset
-                          ? 'border-primary/40 bg-primary/10 text-foreground'
-                          : 'border-border bg-muted/40 text-muted-foreground hover:text-foreground'
-                      )}
-                      key={preset}
-                      onClick={() => {
-                        sshUserDirtyRef.current = true
-                        setSshUser(preset)
-                      }}
-                      type="button"
-                    >
-                      {preset}
-                    </button>
-                  ))}
-                </div>
-                <p className="text-[11px] text-muted-foreground">
-                  {trimmedSshUser.length > 0 && !sshUserValid
-                    ? t('settings.sshDeploy.invalidUserError')
-                    : t('sshDeploy.sshUserHint')}
-                </p>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="font-medium text-xs" htmlFor="ssh-deploy-name">
-                  {t('sshDeploy.serverNameLabel')}
-                </label>
-                <Input
-                  autoComplete="off"
-                  id="ssh-deploy-name"
-                  onChange={(e) => setServerName(e.target.value)}
-                  placeholder={initialName}
-                  required
-                  value={serverName}
-                />
-                <p className="text-[11px] text-muted-foreground">{t('sshDeploy.serverNameHint')}</p>
-              </div>
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <label className="font-medium text-xs" htmlFor="ssh-deploy-group">
-                  {t('discovery.customGroupLabel')}
-                </label>
-                <Select
-                  items={[
-                    { value: '__none__', label: t('discovery.noGroup') },
-                    ...(groups?.map((group) => ({ value: group.id, label: group.name })) ?? [])
-                  ]}
-                  onValueChange={(value) => setGroupId(!value || value === '__none__' ? '' : value)}
-                  value={groupId || '__none__'}
-                >
-                  <SelectTrigger className="w-full" id="ssh-deploy-group">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="__none__">{t('discovery.noGroup')}</SelectItem>
-                    {groups?.map((group) => (
-                      <SelectItem key={group.id} value={group.id}>
-                        {group.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="font-medium text-xs" htmlFor="ssh-deploy-tags">
-                  {t('discovery.customTagsLabel')}
-                </label>
-                <Input
-                  autoComplete="off"
-                  id="ssh-deploy-tags"
-                  onChange={(e) => setTagsInput(e.target.value)}
-                  placeholder="prod, edge"
-                  value={tagsInput}
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="font-medium text-xs" htmlFor="ssh-deploy-remark">
-                {t('discovery.customRemarkLabel')}
-              </label>
-              <Input
-                autoComplete="off"
-                id="ssh-deploy-remark"
-                onChange={(e) => setRemark(e.target.value)}
-                placeholder={t('sshDeploy.remarkPlaceholder')}
-                value={remark}
-              />
-            </div>
-
-            <Collapsible onOpenChange={setCapsOpen} open={capsOpen}>
-              <CollapsibleTrigger
-                render={
-                  <button
-                    className="inline-flex items-center gap-1.5 font-medium text-muted-foreground text-xs transition-colors hover:text-foreground"
-                    type="button"
-                  />
-                }
-              >
-                <ChevronDown aria-hidden="true" className={cn('size-3.5 transition-transform', capsOpen && 'rotate-180')} />
-                {t('sshDeploy.capabilitiesToggle')}
-                {!capabilitySelection.isDefault && (
-                  <Badge className="ml-1 text-[10px]" variant="secondary">
-                    {t('sshDeploy.capabilitiesCustomCount', { count: capabilitySelection.keys.length })}
-                  </Badge>
-                )}
-              </CollapsibleTrigger>
-              <CollapsibleContent className="mt-2.5">
-                <AgentCapabilityPicker
-                  hintKey="add_server.caps_hint"
-                  idPrefix="ssh-deploy-cap"
-                  labelKey="add_server.caps_label"
-                  onReset={() => setSelectedCaps(new Set(DEFAULT_AGENT_CAPABILITY_KEYS))}
-                  onSelectAll={() => setSelectedCaps(new Set(ALL_AGENT_CAPABILITY_KEYS))}
-                  onSelectNone={() => setSelectedCaps(new Set())}
-                  onToggle={toggleCap}
-                  selected={selectedCaps}
-                  t={tServers}
-                />
-              </CollapsibleContent>
-            </Collapsible>
-
-            <p className="text-[11px] text-muted-foreground">{t('sshDeploy.adrNote')}</p>
-          </form>
+        {activeJob ? (
+          <SshDeployProgressView
+            activeJob={activeJob}
+            isTerminal={isTerminal}
+            onClose={onClose}
+            onCopyText={copyText}
+            onResetToConfig={handleResetToConfig}
+            onRetryAsRoot={handleRetryAsRoot}
+            onToggleSchemeB={() => setShowSchemeB((prev) => !prev)}
+            scrollAreaRef={scrollAreaRef}
+            showSchemeB={showSchemeB}
+            streamWarning={streamWarning}
+            t={t}
+          />
         ) : (
-          <div className="space-y-3.5">
-            <StepIndicator
-              lastActiveStep={activeJob.lastActiveStep}
-              sawCheckMode={activeJob.sawCheckMode}
-              status={activeJob.status}
-            />
-
-            {activeJob.status === 'awaiting_check' && activeJob.checkUrl && (
-              <div className="space-y-2.5 rounded-lg border border-amber-500/50 bg-amber-500/10 p-3.5 text-amber-900 text-xs dark:text-amber-200">
-                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="flex items-start gap-2.5">
-                    <ShieldCheck aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                    <div className="space-y-0.5">
-                      <p className="font-semibold text-sm">{t('sshDeploy.checkModeTitle')}</p>
-                      <p className="opacity-90">{t('sshDeploy.checkModeDesc')}</p>
-                    </div>
-                  </div>
-                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                    <a
-                      className={buttonVariants({ size: 'xs' })}
-                      href={activeJob.checkUrl}
-                      rel="noopener noreferrer"
-                      target="_blank"
-                    >
-                      <ExternalLink aria-hidden="true" className="size-3" />
-                      {t('sshDeploy.openCheckUrl')}
-                    </a>
-                    <Button
-                      onClick={() => copyText(activeJob.checkUrl || '')}
-                      size="xs"
-                      type="button"
-                      variant="outline"
-                    >
-                      <Copy aria-hidden="true" className="size-3" />
-                      {t('copy')}
-                    </Button>
-                  </div>
-                </div>
-                <p className="truncate font-mono text-[11px] opacity-80">{activeJob.checkUrl}</p>
-              </div>
-            )}
-
-            <div className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-100">
-              <div className="flex items-center justify-between gap-2 border-zinc-800 border-b bg-zinc-900/80 px-3 py-2 text-xs">
-                <div className="flex min-w-0 items-center gap-2">
-                  <Terminal aria-hidden="true" className="size-3.5 shrink-0 text-zinc-400" />
-                  <span className="truncate font-mono text-zinc-200">
-                    {activeJob.sshUser}@{activeJob.targetIp}:22
-                  </span>
-                  <Badge
-                    className={cn(
-                      'font-mono text-[10px]',
-                      activeJob.status === 'succeeded' &&
-                        'border-emerald-500/40 bg-emerald-500/15 text-emerald-300',
-                      activeJob.status === 'failed' && 'border-red-500/40 bg-red-500/15 text-red-300',
-                      activeJob.status === 'awaiting_check' &&
-                        'border-amber-500/40 bg-amber-500/15 text-amber-300',
-                      activeJob.status === 'cancelled' && 'border-zinc-600 bg-zinc-800 text-zinc-300',
-                      !isTerminal &&
-                        activeJob.status !== 'awaiting_check' &&
-                        'border-blue-500/40 bg-blue-500/15 text-blue-300'
-                    )}
-                    variant="outline"
-                  >
-                    {t(`sshDeploy.statuses.${activeJob.status}`, { defaultValue: activeJob.status })}
-                  </Badge>
-                </div>
-                <Button
-                  className="h-6 border-zinc-700 bg-zinc-900 px-2 text-[11px] text-zinc-200 hover:bg-zinc-800 hover:text-white"
-                  disabled={activeJob.logs.length === 0}
-                  onClick={() =>
-                    copyText(activeJob.logs.map((l) => `[${formatLogTime(l.timestamp)}] ${l.text}`).join('\n'))
-                  }
-                  size="xs"
-                  type="button"
-                  variant="outline"
-                >
-                  <Copy aria-hidden="true" className="size-3" />
-                  {t('sshDeploy.copyLogs')}
-                </Button>
-              </div>
-
-              <div ref={scrollAreaRef}>
-                <ScrollArea className="h-64 w-full" contentClassName="p-3 font-mono text-xs leading-relaxed">
-                  {activeJob.logs.length === 0 ? (
-                    <div className="flex items-center gap-2 text-zinc-400">
-                      <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
-                      <span>{t('sshDeploy.terminalInitializing')}</span>
-                    </div>
-                  ) : (
-                    <div className="space-y-0.5">
-                      {activeJob.logs.map((line) => (
-                        <div className="flex items-start gap-2 break-all" key={line.seq}>
-                          <span className="shrink-0 select-none text-zinc-500 tabular-nums">
-                            {formatLogTime(line.timestamp)}
-                          </span>
-                          <span
-                            className={cn(
-                              'min-w-0 flex-1 whitespace-pre-wrap',
-                              line.stream === 'stderr' && 'text-amber-300',
-                              line.stream === 'system' && 'text-sky-300',
-                              line.stream !== 'stderr' && line.stream !== 'system' && 'text-zinc-100'
-                            )}
-                          >
-                            {line.text}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </ScrollArea>
-              </div>
-            </div>
-
-            {streamWarning && !isTerminal && (
-              <div className="flex items-center gap-2 text-muted-foreground text-xs">
-                <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
-                <span>{streamWarning}</span>
-              </div>
-            )}
-
-            {activeJob.status === 'succeeded' && (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2.5 text-emerald-700 text-xs dark:text-emerald-300">
-                <div className="flex items-center gap-2 font-medium">
-                  <CheckCircle2 aria-hidden="true" className="size-4 shrink-0" />
-                  <span>{t('sshDeploy.succeededBanner', { name: activeJob.serverName })}</span>
-                </div>
-                {activeJob.serverId && (
-                  <Button
-                    nativeButton={false}
-                    onClick={onClose}
-                    render={<Link params={{ id: activeJob.serverId }} search={{ range: 'realtime' }} to="/servers/$id" />}
-                    size="xs"
-                    variant="outline"
-                  >
-                    {t('sshDeploy.viewServer')}
-                    <ExternalLink aria-hidden="true" className="size-3" />
-                  </Button>
-                )}
-              </div>
-            )}
-
-            {activeJob.status === 'cancelled' && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-amber-800 text-xs dark:text-amber-300">
-                <span>{t('sshDeploy.cancelledBanner')}</span>
-                <Button onClick={handleResetToConfig} size="xs" type="button" variant="outline">
-                  <RotateCcw aria-hidden="true" className="size-3" />
-                  {t('sshDeploy.configureAgain')}
-                </Button>
-              </div>
-            )}
-
-            {activeJob.status === 'failed' && (
-              <DeployErrorActionCard
-                errorCode={activeJob.errorCode}
-                errorMessage={activeJob.errorMessage}
-                exitCode={activeJob.exitCode}
-                logs={activeJob.logs}
-                onCloseDialog={onClose}
-                onCopyText={copyText}
-                onRetry={handleResetToConfig}
-                onRetryAsRoot={handleRetryAsRoot}
-                onShowSchemeB={() => setShowSchemeB((prev) => !prev)}
-                showSchemeB={showSchemeB}
-              />
-            )}
-          </div>
+          <SshDeployConfigForm
+            capabilitySelection={capabilitySelection}
+            capsOpen={capsOpen}
+            groupId={groupId}
+            groups={groups}
+            initialName={initialName}
+            onCapsOpenChange={setCapsOpen}
+            onGroupIdChange={setGroupId}
+            onRemarkChange={setRemark}
+            onResetCaps={() => setSelectedCaps(new Set(DEFAULT_AGENT_CAPABILITY_KEYS))}
+            onSelectAllCaps={() => setSelectedCaps(new Set(ALL_AGENT_CAPABILITY_KEYS))}
+            onSelectNoCaps={() => setSelectedCaps(new Set())}
+            onServerNameChange={setServerName}
+            onSshUserChange={(value) => {
+              sshUserDirtyRef.current = true
+              setSshUser(value)
+            }}
+            onSubmit={handleSubmit}
+            onTagsInputChange={setTagsInput}
+            onToggleCap={toggleCap}
+            remark={remark}
+            selectedCaps={selectedCaps}
+            serverName={serverName}
+            sshUser={sshUser}
+            sshUserValid={sshUserValid}
+            t={t}
+            tServers={tServers}
+            tagsInput={tagsInput}
+            trimmedSshUser={trimmedSshUser}
+          />
         )}
       </DialogBody>
 
       <DialogFooter className="sm:justify-between">
-        {!activeJob ? (
-          <>
-            <Button onClick={onBack ?? onClose} type="button" variant="outline">
-              {onBack ? t('sshDeploy.backToDiscovery') : tServers('common:cancel')}
-            </Button>
-            <Button
-              disabled={startMutation.isPending || !sshUserValid || !serverName.trim()}
-              form="tailscale-ssh-deploy-form"
-              type="submit"
-            >
-              {startMutation.isPending ? (
-                <Loader2 aria-hidden="true" className="size-4 animate-spin" />
-              ) : (
-                <Zap aria-hidden="true" className="size-4" />
-              )}
-              {startMutation.isPending ? t('sshDeploy.starting') : t('sshDeploy.startDeploy')}
-            </Button>
-          </>
-        ) : !isTerminal ? (
-          <>
-            <Button
-              disabled={cancelMutation.isPending}
-              onClick={() => cancelMutation.mutate(activeJob.jobId)}
-              type="button"
-              variant="destructive"
-            >
-              {cancelMutation.isPending ? (
-                <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
-              ) : (
-                <Square aria-hidden="true" className="size-3.5" />
-              )}
-              {cancelMutation.isPending ? t('sshDeploy.cancelling') : t('sshDeploy.cancelDeploy')}
-            </Button>
-            <Button onClick={onClose} type="button" variant="outline">
-              {t('sshDeploy.closeInBackground')}
-            </Button>
-          </>
-        ) : (
-          <>
-            <div>
-              {onBack && (
-                <Button onClick={onBack} type="button" variant="outline">
-                  <ArrowLeft aria-hidden="true" className="size-3.5" />
-                  {t('sshDeploy.backToDiscovery')}
-                </Button>
-              )}
-            </div>
-            <Button onClick={onClose} type="button">
-              {tServers('add_server.done')}
-            </Button>
-          </>
-        )}
+        <SshDeployFooterActions
+          activeJob={activeJob}
+          cancelPending={cancelMutation.isPending}
+          isTerminal={isTerminal}
+          onBack={onBack}
+          onCancel={(jobId) => cancelMutation.mutate(jobId)}
+          onClose={onClose}
+          serverName={serverName}
+          sshUserValid={sshUserValid}
+          startPending={startMutation.isPending}
+          t={t}
+          tServers={tServers}
+        />
       </DialogFooter>
     </>
   )
