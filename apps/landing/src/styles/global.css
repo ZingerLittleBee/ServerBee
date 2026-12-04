@@ -1224,6 +1224,11 @@ section[id] {
   line-height: 1.6;
 }
 
+.more-tile .out {
+  margin-top: 8px;
+  font-size: 0.875rem;
+}
+
 /* Four sketches in a row need about 200px each for their longest line. */
 @media (max-width: 1099px) {
   .more-tiles {
@@ -1561,7 +1566,7 @@ section[id] {
 
 /* Tailscale: one peer reached directly, one through a relay. */
 .sketch-tailscale {
-  row-gap: 5px;
+  row-gap: 4px;
 }
 
 .sk-peer {
@@ -1569,6 +1574,18 @@ section[id] {
   grid-template-columns: 54px minmax(0, 1fr) auto;
   gap: 9px;
   align-items: center;
+}
+
+.sk-sas {
+  justify-self: center;
+  padding: 0 6px;
+  font-size: 0.625rem;
+  line-height: 1.5;
+  color: var(--ink-2);
+  letter-spacing: 0.04em;
+  background: var(--sunken);
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
 }
 
 .sk-link {

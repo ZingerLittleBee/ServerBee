@@ -1129,6 +1129,10 @@
   --after: 1500ms;
 }
 
+.sketch-tailscale {
+  --after: 650ms;
+}
+
 /* The empty sketch. */
 .sketch[data-empty] .sk-days i,
 .sketch[data-empty] .sk-chip,

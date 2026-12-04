@@ -39,6 +39,7 @@ export const docsPages = [
   'mobile',
   'monitoring',
   'quick-start',
+  'tailscale',
   'testing'
 ] as const
 export type DocsPage = (typeof docsPages)[number]
