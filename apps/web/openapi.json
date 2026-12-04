@@ -6326,7 +6326,6 @@
           {
             "name": "days",
             "in": "query",
-            "description": "Number of days to include (default: 90, min: 1, max: 365).",
             "required": false,
             "schema": {
               "type": [
@@ -8138,6 +8137,66 @@
         ]
       }
     },
+    "/api/uptime-daily": {
+      "get": {
+        "tags": [
+          "uptime"
+        ],
+        "operationId": "get_uptime_daily_batch",
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "server_ids",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Daily uptime entries keyed by server ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_HashMap_String_Vec_UptimeDailyEntry"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid days parameter"
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "api_key": []
+          },
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
     "/api/users": {
       "get": {
         "tags": [
@@ -8965,6 +9024,51 @@
                   "$ref": "#/components/schemas/CycleTraffic"
                 }
               }
+            }
+          }
+        }
+      },
+      "ApiResponse_HashMap_String_Vec_UptimeDailyEntry": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "description": "A single day's uptime data, with gap-filling for missing dates.",
+                "required": [
+                  "date",
+                  "total_minutes",
+                  "online_minutes",
+                  "downtime_incidents"
+                ],
+                "properties": {
+                  "date": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "downtime_incidents": {
+                    "type": "integer",
+                    "format": "int32"
+                  },
+                  "online_minutes": {
+                    "type": "integer",
+                    "format": "int32"
+                  },
+                  "total_minutes": {
+                    "type": "integer",
+                    "format": "int32"
+                  }
+                }
+              }
+            },
+            "propertyNames": {
+              "type": "string"
             }
           }
         }
