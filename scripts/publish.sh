@@ -49,6 +49,7 @@ TAG="v${VERSION}"
 
 CARGO_VERSION=$(awk -F '"' '/^version = "/ { print $2; exit }' Cargo.toml)
 WEB_VERSION=$(bun -e "console.log(require('./apps/web/package.json').version)")
+INSTALLER_VERSION=$(awk -F '"' '/^INSTALLER_VERSION="/ { print $2; exit }' deploy/install.sh)
 PREPARED_RELEASE=
 if [[ "$LATEST_CHANGELOG_VERSION" == "$VERSION" ]]; then
     PREPARED_RELEASE=1
@@ -61,6 +62,8 @@ if [[ "$LATEST_CHANGELOG_VERSION" == "$VERSION" ]]; then
         || die "Cargo.toml version ${CARGO_VERSION} disagrees with prepared release ${VERSION}"
     [[ "$WEB_VERSION" == "$VERSION" ]] \
         || die "web version ${WEB_VERSION} disagrees with prepared release ${VERSION}"
+    [[ "$INSTALLER_VERSION" == "$VERSION" ]] \
+        || die "deploy/install.sh version ${INSTALLER_VERSION} disagrees with prepared release ${VERSION}"
 else
     [[ "${LATEST_TAG#v}" == "$LATEST_CHANGELOG_VERSION" ]] \
         || die "latest tag ${LATEST_TAG} disagrees with CHANGELOG ${LATEST_CHANGELOG_VERSION}"
@@ -94,6 +97,7 @@ else
     printf '  CHANGELOG.md          [Unreleased] -> [%s] - %s, new empty [Unreleased]\n' "$VERSION" "$TODAY"
     printf '  Cargo.toml            %s -> %s  ([workspace.package])\n' "$CARGO_VERSION" "$VERSION"
     printf '  apps/web/package.json %s -> %s  (release metadata)\n' "$WEB_VERSION" "$VERSION"
+    printf '  deploy/install.sh     %s -> %s  (INSTALLER_VERSION)\n' "$INSTALLER_VERSION" "$VERSION"
     printf '  Cargo.lock            regenerate via cargo update --workspace\n'
     printf '  bun.lock              regenerate via bun install\n\n'
     printf '  commit                chore: release %s\n' "$TAG"
@@ -149,6 +153,12 @@ VERSION="$VERSION" bun -e '
     await Bun.write(path, `${JSON.stringify(manifest, null, 2)}\n`);
 '
 
+VERSION="$VERSION" perl -0pi -e '
+    my $version = $ENV{VERSION};
+    s/^INSTALLER_VERSION="[^"]+"$/INSTALLER_VERSION="$version"/m
+        or die "missing INSTALLER_VERSION in deploy/install.sh\n";
+' deploy/install.sh
+
 cargo update --workspace
 bun install
 
@@ -156,6 +166,8 @@ bun install
     || die "Cargo.toml version update failed"
 [[ "$(bun -e "console.log(require('./apps/web/package.json').version)")" == "$VERSION" ]] \
     || die "web version update failed"
+[[ "$(awk -F '"' '/^INSTALLER_VERSION="/ { print $2; exit }' deploy/install.sh)" == "$VERSION" ]] \
+    || die "deploy/install.sh version update failed"
 for package in serverbee-common serverbee-agent serverbee-server; do
     lock_version=$(awk -v package="$package" '
         $1 == "name" && $3 == "\"" package "\"" { found=1; next }
@@ -167,7 +179,7 @@ grep -A3 '"apps/web":' bun.lock | grep -Fq "\"version\": \"${VERSION}\"" \
     || die "bun.lock web version update failed"
 git diff --check
 
-git add CHANGELOG.md Cargo.toml Cargo.lock apps/web/package.json bun.lock
+git add CHANGELOG.md Cargo.toml Cargo.lock apps/web/package.json bun.lock deploy/install.sh
 git commit -m "chore: release ${TAG}"
 
 if [[ -n "$PREPARE_ONLY" ]]; then
