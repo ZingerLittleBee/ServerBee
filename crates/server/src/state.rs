@@ -30,6 +30,7 @@ use crate::service::security::SecurityService;
 use crate::service::server_onboarding::ServerOnboarding;
 use crate::service::tailscale_control::TailscaleControlService;
 use crate::service::tailscale_discovery::TailscaleDiscoveryService;
+use crate::service::tailscale_ssh_deploy::TailscaleSshDeployService;
 use crate::service::task_scheduler::TaskScheduler;
 use crate::service::upgrade_release::UpgradeReleaseService;
 use crate::service::upgrade_tracker::UpgradeJobTracker;
@@ -143,6 +144,7 @@ pub struct AppState {
     /// Global Tailscale / Headscale control-plane client & runtime config store.
     pub tailscale_control: Arc<TailscaleControlService>,
     pub tailscale_discovery: Arc<TailscaleDiscoveryService>,
+    pub tailscale_ssh_deploy: Arc<TailscaleSshDeployService>,
 }
 
 static RATE_CHECK_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -362,6 +364,7 @@ impl AppState {
             config.server.listen.clone(),
         ));
         let tailscale_discovery = Arc::new(TailscaleDiscoveryService::new());
+        let tailscale_ssh_deploy = Arc::new(TailscaleSshDeployService::new());
         Ok(Arc::new(Self {
             db,
             renewal_clock,
@@ -399,6 +402,7 @@ impl AppState {
             monitor_check_runner: MonitorCheckRunner::new(),
             tailscale_control,
             tailscale_discovery,
+            tailscale_ssh_deploy,
         }))
     }
 }

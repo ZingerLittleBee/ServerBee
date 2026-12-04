@@ -279,6 +279,10 @@ impl Modify for SecurityAddon {
         crate::router::api::tailscale::approve_tailscale_discovery,
         crate::router::api::tailscale::batch_approve_tailscale_discoveries,
         crate::router::api::tailscale::reject_tailscale_discovery,
+        crate::router::api::tailscale::start_tailscale_ssh_deploy,
+        crate::router::api::tailscale::get_tailscale_ssh_deploy,
+        crate::router::api::tailscale::stream_tailscale_ssh_deploy,
+        crate::router::api::tailscale::cancel_tailscale_ssh_deploy,
     ),
     components(
         schemas(
@@ -547,6 +551,11 @@ impl Modify for SecurityAddon {
             crate::service::tailscale_discovery::BatchApproveTailscaleKnocksResponse,
             crate::service::tailscale_discovery::RejectTailscaleKnockRequest,
             crate::service::tailscale_discovery::RejectTailscaleKnockResponse,
+            crate::service::tailscale_ssh_deploy::StartTailscaleSshDeployRequest,
+            crate::service::tailscale_ssh_deploy::StartTailscaleSshDeployResponse,
+            crate::service::tailscale_ssh_deploy::SshDeployLogLine,
+            crate::service::tailscale_ssh_deploy::TailscaleSshDeployJobResponse,
+            crate::service::tailscale_ssh_deploy::CancelTailscaleSshDeployResponse,
         ),
     ),
     tags(

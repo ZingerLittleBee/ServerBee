@@ -45,6 +45,10 @@ pub struct StoredTailscaleConfig {
     pub auto_provision_role: Option<String>,
     #[serde(default)]
     pub discovery_enabled: Option<bool>,
+    #[serde(default)]
+    pub ssh_deploy_enabled: Option<bool>,
+    #[serde(default)]
+    pub ssh_default_user: Option<String>,
 }
 
 impl std::fmt::Debug for StoredTailscaleConfig {
@@ -65,6 +69,8 @@ impl std::fmt::Debug for StoredTailscaleConfig {
             .field("auth_enabled", &self.auth_enabled)
             .field("auto_provision_role", &self.auto_provision_role)
             .field("discovery_enabled", &self.discovery_enabled)
+            .field("ssh_deploy_enabled", &self.ssh_deploy_enabled)
+            .field("ssh_default_user", &self.ssh_default_user)
             .finish()
     }
 }
@@ -84,6 +90,11 @@ pub struct EffectiveTailscaleConfig {
     pub knock_listen: String,
     pub knock_ttl_secs: u64,
     pub knock_max_pending: usize,
+    pub ssh_deploy_enabled: bool,
+    pub ssh_default_user: String,
+    pub ssh_connect_timeout_secs: u64,
+    pub ssh_deploy_timeout_secs: u64,
+    pub ssh_install_script_url: String,
 }
 
 impl std::fmt::Debug for EffectiveTailscaleConfig {
@@ -109,6 +120,11 @@ impl std::fmt::Debug for EffectiveTailscaleConfig {
             .field("knock_listen", &self.knock_listen)
             .field("knock_ttl_secs", &self.knock_ttl_secs)
             .field("knock_max_pending", &self.knock_max_pending)
+            .field("ssh_deploy_enabled", &self.ssh_deploy_enabled)
+            .field("ssh_default_user", &self.ssh_default_user)
+            .field("ssh_connect_timeout_secs", &self.ssh_connect_timeout_secs)
+            .field("ssh_deploy_timeout_secs", &self.ssh_deploy_timeout_secs)
+            .field("ssh_install_script_url", &self.ssh_install_script_url)
             .finish()
     }
 }
@@ -118,6 +134,9 @@ impl EffectiveTailscaleConfig {
         let knock_listen = base.knock_listen.trim().to_string();
         let knock_ttl_secs = base.knock_ttl_secs.clamp(60, 3600);
         let knock_max_pending = base.knock_max_pending.clamp(1, 500);
+        let ssh_connect_timeout_secs = base.ssh_connect_timeout_secs.clamp(5, 60);
+        let ssh_deploy_timeout_secs = base.ssh_deploy_timeout_secs.clamp(30, 600);
+        let ssh_install_script_url = base.ssh_install_script_url.trim().to_string();
 
         let Some(stored) = stored else {
             return Self {
@@ -134,6 +153,11 @@ impl EffectiveTailscaleConfig {
                 knock_listen,
                 knock_ttl_secs,
                 knock_max_pending,
+                ssh_deploy_enabled: base.ssh_deploy_enabled,
+                ssh_default_user: normalize_ssh_user_or_default(&base.ssh_default_user),
+                ssh_connect_timeout_secs,
+                ssh_deploy_timeout_secs,
+                ssh_install_script_url,
             };
         };
 
@@ -173,6 +197,16 @@ impl EffectiveTailscaleConfig {
             knock_listen,
             knock_ttl_secs,
             knock_max_pending,
+            ssh_deploy_enabled: stored.ssh_deploy_enabled.unwrap_or(base.ssh_deploy_enabled),
+            ssh_default_user: normalize_ssh_user_or_default(
+                stored
+                    .ssh_default_user
+                    .as_deref()
+                    .unwrap_or(&base.ssh_default_user),
+            ),
+            ssh_connect_timeout_secs,
+            ssh_deploy_timeout_secs,
+            ssh_install_script_url,
         }
     }
 
@@ -191,6 +225,9 @@ impl EffectiveTailscaleConfig {
             auth_enabled: self.auth_enabled,
             auto_provision_role: self.auto_provision_role.clone(),
             discovery_enabled: self.discovery_enabled,
+            ssh_deploy_enabled: self.ssh_deploy_enabled,
+            ssh_default_user: self.ssh_default_user.clone(),
+            ssh_install_script_custom: !self.ssh_install_script_url.trim().is_empty(),
         }
     }
 }
@@ -216,6 +253,8 @@ pub struct TailnetDeviceItem {
     #[serde(default)]
     pub ssh_ready: bool,
     #[serde(default)]
+    pub ssh_host_keys_count: usize,
+    #[serde(default)]
     pub pending_knock_id: Option<String>,
 }
 
@@ -240,6 +279,8 @@ pub struct TailnetOverviewResponse {
     pub local_backend_state: Option<String>,
     #[serde(default)]
     pub pending_knocks_count: usize,
+    #[serde(default)]
+    pub ssh_deploy_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
@@ -253,6 +294,9 @@ pub struct TailscaleAdminConfigResponse {
     pub auth_enabled: bool,
     pub auto_provision_role: String,
     pub discovery_enabled: bool,
+    pub ssh_deploy_enabled: bool,
+    pub ssh_default_user: String,
+    pub ssh_install_script_custom: bool,
 }
 
 fn default_tailnet_field() -> String {
@@ -276,6 +320,10 @@ pub struct UpdateTailscaleConfigRequest {
     pub auto_provision_role: Option<String>,
     #[serde(default)]
     pub discovery_enabled: Option<bool>,
+    #[serde(default)]
+    pub ssh_deploy_enabled: Option<bool>,
+    #[serde(default)]
+    pub ssh_default_user: Option<String>,
 }
 
 impl std::fmt::Debug for UpdateTailscaleConfigRequest {
@@ -296,6 +344,8 @@ impl std::fmt::Debug for UpdateTailscaleConfigRequest {
             .field("auth_enabled", &self.auth_enabled)
             .field("auto_provision_role", &self.auto_provision_role)
             .field("discovery_enabled", &self.discovery_enabled)
+            .field("ssh_deploy_enabled", &self.ssh_deploy_enabled)
+            .field("ssh_default_user", &self.ssh_default_user)
             .finish()
     }
 }
@@ -570,6 +620,16 @@ impl TailscaleControlService {
             None => existing.discovery_enabled,
         };
 
+        let ssh_deploy_enabled = match req.ssh_deploy_enabled {
+            Some(flag) => Some(flag),
+            None => existing.ssh_deploy_enabled,
+        };
+
+        let ssh_default_user = match req.ssh_default_user {
+            Some(user) => Some(validate_ssh_user(&user)?),
+            None => existing.ssh_default_user,
+        };
+
         let updated_stored = StoredTailscaleConfig {
             enabled: Some(req.enabled),
             provider: Some(provider),
@@ -580,6 +640,8 @@ impl TailscaleControlService {
             auth_enabled,
             auto_provision_role,
             discovery_enabled,
+            ssh_deploy_enabled,
+            ssh_default_user,
         };
 
         ConfigService::set_typed(db, CONFIG_KEY_TAILSCALE, &updated_stored).await?;
@@ -743,6 +805,7 @@ impl TailscaleControlService {
                     local_socket_detected,
                     local_backend_state,
                     pending_knocks_count,
+                    ssh_deploy_enabled: effective.ssh_deploy_enabled,
                 });
             }
 
@@ -762,6 +825,7 @@ impl TailscaleControlService {
                 local_socket_detected,
                 local_backend_state,
                 pending_knocks_count,
+                ssh_deploy_enabled: effective.ssh_deploy_enabled,
             });
         }
 
@@ -784,6 +848,7 @@ impl TailscaleControlService {
                     local_socket_detected,
                     local_backend_state,
                     pending_knocks_count,
+                    ssh_deploy_enabled: effective.ssh_deploy_enabled,
                 });
             }
         };
@@ -807,6 +872,7 @@ impl TailscaleControlService {
                     local_socket_detected,
                     local_backend_state,
                     pending_knocks_count,
+                    ssh_deploy_enabled: effective.ssh_deploy_enabled,
                 });
             }
         };
@@ -857,6 +923,7 @@ impl TailscaleControlService {
                             local_socket_detected,
                             local_backend_state,
                             pending_knocks_count,
+                            ssh_deploy_enabled: effective.ssh_deploy_enabled,
                         });
                     }
                 }
@@ -902,6 +969,7 @@ impl TailscaleControlService {
             local_socket_detected,
             local_backend_state,
             pending_knocks_count,
+            ssh_deploy_enabled: effective.ssh_deploy_enabled,
         })
     }
 
@@ -1009,6 +1077,27 @@ pub fn validate_auto_provision_role(raw: &str) -> Result<String, AppError> {
             "auto_provision_role must be empty or 'member'".to_string(),
         )),
     }
+}
+
+pub fn validate_ssh_user(raw: &str) -> Result<String, AppError> {
+    let trimmed = raw.trim();
+    let bytes = trimmed.as_bytes();
+    let valid = !bytes.is_empty()
+        && bytes.len() <= 32
+        && matches!(bytes[0], b'a'..=b'z' | b'_')
+        && bytes[1..]
+            .iter()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'));
+    if !valid {
+        return Err(AppError::Validation(
+            "ssh_user must match ^[a-z_][a-z0-9_-]{0,31}$".to_string(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn normalize_ssh_user_or_default(raw: &str) -> String {
+    validate_ssh_user(raw).unwrap_or_else(|_| "root".to_string())
 }
 
 pub fn validate_preferred_server_url(raw: &str) -> Result<String, AppError> {
@@ -1141,6 +1230,7 @@ pub fn parse_tailscale_devices_json(body: &str) -> Result<Vec<TailnetDeviceItem>
                 matched_server_name: None,
                 stable_id,
                 ssh_ready: false,
+                ssh_host_keys_count: 0,
                 pending_knock_id: None,
             }
         })
@@ -1258,6 +1348,7 @@ pub fn parse_headscale_devices_json(body: &str) -> Result<Vec<TailnetDeviceItem>
                 matched_server_name: None,
                 stable_id,
                 ssh_ready: false,
+                ssh_host_keys_count: 0,
                 pending_knock_id: None,
             }
         })
@@ -1348,6 +1439,7 @@ pub fn find_matching_server_by_identity<'a>(
         matched_server_name: None,
         stable_id: None,
         ssh_ready: false,
+        ssh_host_keys_count: 0,
         pending_knock_id: None,
     };
     find_matching_server(&synthetic, servers)
@@ -1950,6 +2042,7 @@ fn build_devices_from_local_status(status: &LocalFullStatus) -> Vec<TailnetDevic
                 matched_server_name: None,
                 stable_id,
                 ssh_ready: !peer.ssh_host_keys.is_empty(),
+                ssh_host_keys_count: peer.ssh_host_keys.len(),
                 pending_knock_id: None,
             }
         })
@@ -1997,6 +2090,7 @@ fn enrich_devices_from_local_status(devices: &mut [TailnetDeviceItem], status: &
         if let Some(peer) = matched {
             if !peer.ssh_host_keys.is_empty() {
                 device.ssh_ready = true;
+                device.ssh_host_keys_count = peer.ssh_host_keys.len();
             }
             if !peer.id.trim().is_empty() {
                 device.stable_id = Some(peer.id.trim().to_string());
@@ -2511,6 +2605,7 @@ mod tests {
             matched_server_name: None,
             stable_id: None,
             ssh_ready: false,
+            ssh_host_keys_count: 0,
             pending_knock_id: None,
         };
         assert!(is_key_expiring_soon(&dev, now));
@@ -2539,6 +2634,11 @@ mod tests {
             knock_listen: String::new(),
             knock_ttl_secs: 600,
             knock_max_pending: 100,
+            ssh_deploy_enabled: false,
+            ssh_default_user: "root".into(),
+            ssh_connect_timeout_secs: 15,
+            ssh_deploy_timeout_secs: 180,
+            ssh_install_script_url: String::new(),
         };
         let formatted = format!("{eff:?}");
         assert!(!formatted.contains("SUPERSECRET"));
@@ -2579,6 +2679,8 @@ mod tests {
                     auth_enabled: Some(true),
                     auto_provision_role: Some("member".into()),
                     discovery_enabled: None,
+                    ssh_deploy_enabled: None,
+                    ssh_default_user: None,
                 },
             )
             .await
@@ -2603,6 +2705,8 @@ mod tests {
                     auth_enabled: None,
                     auto_provision_role: None,
                     discovery_enabled: None,
+                    ssh_deploy_enabled: None,
+                    ssh_default_user: None,
                 },
             )
             .await
@@ -2627,6 +2731,8 @@ mod tests {
                     auth_enabled: None,
                     auto_provision_role: None,
                     discovery_enabled: None,
+                    ssh_deploy_enabled: None,
+                    ssh_default_user: None,
                 },
             )
             .await
@@ -2648,6 +2754,8 @@ mod tests {
                     auth_enabled: Some(true),
                     auto_provision_role: Some("admin".into()),
                     discovery_enabled: None,
+                    ssh_deploy_enabled: None,
+                    ssh_default_user: None,
                 },
             )
             .await;

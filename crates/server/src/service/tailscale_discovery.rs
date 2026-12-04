@@ -129,6 +129,8 @@ pub struct LocalTailscaleStatusResponse {
     pub peer_count: usize,
     pub online_peer_count: usize,
     pub pending_knocks_count: usize,
+    #[serde(default)]
+    pub ssh_deploy_enabled: bool,
     pub error: Option<String>,
 }
 
@@ -474,6 +476,7 @@ impl TailscaleDiscoveryService {
                 peer_count: 0,
                 online_peer_count: 0,
                 pending_knocks_count,
+                ssh_deploy_enabled: effective.ssh_deploy_enabled,
                 error: probe.error,
             });
         };
@@ -503,6 +506,7 @@ impl TailscaleDiscoveryService {
                 peer_count: 0,
                 online_peer_count: 0,
                 pending_knocks_count,
+                ssh_deploy_enabled: effective.ssh_deploy_enabled,
                 error: probe.error,
             });
         };
@@ -582,6 +586,7 @@ impl TailscaleDiscoveryService {
             peer_count,
             online_peer_count,
             pending_knocks_count,
+            ssh_deploy_enabled: effective.ssh_deploy_enabled,
             error,
         })
     }

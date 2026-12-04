@@ -551,6 +551,16 @@ pub struct TailscaleConfig {
     pub knock_ttl_secs: u64,
     #[serde(default = "default_tailscale_knock_max_pending")]
     pub knock_max_pending: usize,
+    #[serde(default)]
+    pub ssh_deploy_enabled: bool,
+    #[serde(default = "default_tailscale_ssh_user")]
+    pub ssh_default_user: String,
+    #[serde(default = "default_tailscale_ssh_connect_timeout_secs")]
+    pub ssh_connect_timeout_secs: u64,
+    #[serde(default = "default_tailscale_ssh_deploy_timeout_secs")]
+    pub ssh_deploy_timeout_secs: u64,
+    #[serde(default)]
+    pub ssh_install_script_url: String,
 }
 
 impl std::fmt::Debug for TailscaleConfig {
@@ -576,6 +586,11 @@ impl std::fmt::Debug for TailscaleConfig {
             .field("knock_listen", &self.knock_listen)
             .field("knock_ttl_secs", &self.knock_ttl_secs)
             .field("knock_max_pending", &self.knock_max_pending)
+            .field("ssh_deploy_enabled", &self.ssh_deploy_enabled)
+            .field("ssh_default_user", &self.ssh_default_user)
+            .field("ssh_connect_timeout_secs", &self.ssh_connect_timeout_secs)
+            .field("ssh_deploy_timeout_secs", &self.ssh_deploy_timeout_secs)
+            .field("ssh_install_script_url", &self.ssh_install_script_url)
             .finish()
     }
 }
@@ -596,8 +611,25 @@ impl Default for TailscaleConfig {
             knock_listen: String::new(),
             knock_ttl_secs: default_tailscale_knock_ttl_secs(),
             knock_max_pending: default_tailscale_knock_max_pending(),
+            ssh_deploy_enabled: false,
+            ssh_default_user: default_tailscale_ssh_user(),
+            ssh_connect_timeout_secs: default_tailscale_ssh_connect_timeout_secs(),
+            ssh_deploy_timeout_secs: default_tailscale_ssh_deploy_timeout_secs(),
+            ssh_install_script_url: String::new(),
         }
     }
+}
+
+fn default_tailscale_ssh_user() -> String {
+    "root".to_string()
+}
+
+fn default_tailscale_ssh_connect_timeout_secs() -> u64 {
+    15
+}
+
+fn default_tailscale_ssh_deploy_timeout_secs() -> u64 {
+    180
 }
 
 fn default_tailscale_knock_ttl_secs() -> u64 {

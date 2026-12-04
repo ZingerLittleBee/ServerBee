@@ -1002,6 +1002,8 @@ async fn global_tailscale_config_ssrf_redaction_audit_overview_and_cache() {
             auth_enabled: None,
             auto_provision_role: None,
             discovery_enabled: None,
+            ssh_deploy_enabled: None,
+            ssh_default_user: None,
         },
     )
     .await

@@ -1,12 +1,19 @@
+use std::collections::VecDeque;
+use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{ConnectInfo, Extension, Path, State};
-use axum::http::HeaderMap;
+use axum::extract::{ConnectInfo, Extension, Path, Query, State};
+use axum::http::header::{CACHE_CONTROL, HeaderName};
+use axum::http::{HeaderMap, HeaderValue};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use futures_util::stream;
 use serde::Serialize;
+use tokio::sync::broadcast;
 
 use crate::error::{ApiResponse, AppError, ok};
 use crate::middleware::auth::CurrentUser;
@@ -24,6 +31,11 @@ use crate::service::tailscale_discovery::{
     LocalTailscaleLoginRequest, LocalTailscaleLoginResponse, LocalTailscaleStatusResponse,
     RejectTailscaleKnockRequest, RejectTailscaleKnockResponse, TailscaleDiscoveryListResponse,
     WellKnownServerBeeResponse,
+};
+use crate::service::tailscale_ssh_deploy::{
+    CancelTailscaleSshDeployResponse, SshDeploySseFrame, SshDeployStreamQuery,
+    StartTailscaleSshDeployRequest, StartTailscaleSshDeployResponse,
+    TailscaleSshDeployJobResponse,
 };
 use crate::state::AppState;
 use serverbee_common::constants::CAP_TAILSCALE;
@@ -72,6 +84,19 @@ pub fn write_router() -> Router<Arc<AppState>> {
         .route(
             "/tailscale/discoveries/{knock_id}/reject",
             post(reject_tailscale_discovery),
+        )
+        .route("/tailscale/ssh-deploy", post(start_tailscale_ssh_deploy))
+        .route(
+            "/tailscale/ssh-deploy/{job_id}",
+            get(get_tailscale_ssh_deploy),
+        )
+        .route(
+            "/tailscale/ssh-deploy/{job_id}/stream",
+            get(stream_tailscale_ssh_deploy),
+        )
+        .route(
+            "/tailscale/ssh-deploy/{job_id}/cancel",
+            post(cancel_tailscale_ssh_deploy),
         )
 }
 
@@ -251,6 +276,8 @@ pub async fn update_tailscale_config(
         "auth_enabled": response.auth_enabled,
         "auto_provision_role": response.auto_provision_role,
         "discovery_enabled": response.discovery_enabled,
+        "ssh_deploy_enabled": response.ssh_deploy_enabled,
+        "ssh_default_user": response.ssh_default_user,
     })
     .to_string();
     let _ = AuditService::log(
@@ -536,6 +563,265 @@ pub async fn reject_tailscale_discovery(
         &state.db,
         &actor.user_id,
         "tailscale.discovery.reject",
+        Some(&detail),
+        &ip,
+    )
+    .await;
+
+    ok(resp)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/tailscale/ssh-deploy",
+    tag = "tailscale",
+    request_body = StartTailscaleSshDeployRequest,
+    responses(
+        (status = 200, description = "Tailscale SSH remote agent deployment started", body = StartTailscaleSshDeployResponse),
+        (status = 403, description = "Admin role required or ssh_deploy_disabled"),
+        (status = 409, description = "Deployment already running for this device or server limit reached"),
+        (status = 422, description = "Device not ready or invalid parameters"),
+    ),
+    security(("session_cookie" = []), ("api_key" = []), ("bearer_token" = []))
+)]
+pub async fn start_tailscale_ssh_deploy(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Extension(actor): Extension<CurrentUser>,
+    headers: HeaderMap,
+    Json(body): Json<StartTailscaleSshDeployRequest>,
+) -> Result<Json<ApiResponse<StartTailscaleSshDeployResponse>>, AppError> {
+    let ip = extract_client_ip(
+        &ConnectInfo(addr),
+        &headers,
+        &state.config.server.trusted_proxies,
+    )
+    .to_string();
+
+    let device_id_audit = body.device_id.clone();
+    let resp = state
+        .tailscale_ssh_deploy
+        .start_deploy(&state, &actor.user_id, body)
+        .await?;
+
+    let detail = serde_json::json!({
+        "job_id": resp.job_id,
+        "device_id": device_id_audit,
+        "target_hostname": resp.target_hostname,
+        "target_ip": resp.target_ip,
+        "ssh_user": resp.ssh_user,
+    })
+    .to_string();
+    let _ = AuditService::log(
+        &state.db,
+        &actor.user_id,
+        "tailscale.ssh_deploy.start",
+        Some(&detail),
+        &ip,
+    )
+    .await;
+
+    ok(resp)
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/tailscale/ssh-deploy/{job_id}",
+    tag = "tailscale",
+    params(("job_id" = String, Path, description = "SSH deploy job ID")),
+    responses(
+        (status = 200, description = "Tailscale SSH deployment job status and redacted log snapshot", body = TailscaleSshDeployJobResponse),
+        (status = 403, description = "Admin role required"),
+        (status = 404, description = "Job not found"),
+    ),
+    security(("session_cookie" = []), ("api_key" = []), ("bearer_token" = []))
+)]
+pub async fn get_tailscale_ssh_deploy(
+    State(state): State<Arc<AppState>>,
+    Path(job_id): Path<String>,
+) -> Result<Json<ApiResponse<TailscaleSshDeployJobResponse>>, AppError> {
+    let job = state.tailscale_ssh_deploy.get_job(&job_id).await?;
+    ok(job)
+}
+
+struct SseStreamState {
+    state: Arc<AppState>,
+    job_id: String,
+    pending: VecDeque<SshDeploySseFrame>,
+    receiver: broadcast::Receiver<SshDeploySseFrame>,
+    last_seq: u64,
+    finished: bool,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/tailscale/ssh-deploy/{job_id}/stream",
+    tag = "tailscale",
+    params(
+        ("job_id" = String, Path, description = "SSH deploy job ID"),
+        SshDeployStreamQuery,
+    ),
+    responses(
+        (status = 200, description = "Server-Sent Events stream of SSH deployment status, redacted logs, and completion", content_type = "text/event-stream"),
+        (status = 403, description = "Admin role required"),
+        (status = 404, description = "Job not found"),
+    ),
+    security(("session_cookie" = []), ("api_key" = []), ("bearer_token" = []))
+)]
+pub async fn stream_tailscale_ssh_deploy(
+    State(state): State<Arc<AppState>>,
+    Path(job_id): Path<String>,
+    Query(query): Query<SshDeployStreamQuery>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let header_since = headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    let query_since = query.since_seq.unwrap_or(0);
+    let since_seq = std::cmp::max(header_since, query_since);
+
+    let snapshot = state
+        .tailscale_ssh_deploy
+        .subscribe_stream(&job_id, since_seq)
+        .await?;
+
+    let mut pending = VecDeque::new();
+    pending.push_back(snapshot.initial_status);
+    for frame in snapshot.replayed_logs {
+        pending.push_back(frame);
+    }
+    if let Some(done_frame) = snapshot.terminal_done {
+        pending.push_back(done_frame);
+    }
+
+    let initial_state = SseStreamState {
+        state: Arc::clone(&state),
+        job_id,
+        pending,
+        receiver: snapshot.receiver,
+        last_seq: snapshot.snapshot_seq,
+        finished: false,
+    };
+
+    let event_stream = stream::unfold(initial_state, |mut st| async move {
+        loop {
+            if let Some(frame) = st.pending.pop_front() {
+                if frame.event == "done" {
+                    st.finished = true;
+                }
+                let ev = Event::default()
+                    .id(frame.seq.to_string())
+                    .event(frame.event)
+                    .data(frame.data);
+                return Some((Ok::<Event, Infallible>(ev), st));
+            }
+
+            if st.finished {
+                return None;
+            }
+
+            match st.receiver.recv().await {
+                Ok(frame) => {
+                    if frame.seq <= st.last_seq {
+                        continue;
+                    }
+                    st.last_seq = frame.seq;
+                    if frame.event == "done" {
+                        st.finished = true;
+                    }
+                    let ev = Event::default()
+                        .id(frame.seq.to_string())
+                        .event(frame.event)
+                        .data(frame.data);
+                    return Some((Ok::<Event, Infallible>(ev), st));
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    match st
+                        .state
+                        .tailscale_ssh_deploy
+                        .subscribe_stream(&st.job_id, st.last_seq)
+                        .await
+                    {
+                        Ok(resync) => {
+                            if resync.initial_status.seq > st.last_seq {
+                                st.pending.push_back(resync.initial_status);
+                            }
+                            for frame in resync.replayed_logs {
+                                st.pending.push_back(frame);
+                            }
+                            if let Some(done_frame) = resync.terminal_done {
+                                st.pending.push_back(done_frame);
+                            }
+                            st.last_seq = resync.snapshot_seq;
+                            st.receiver = resync.receiver;
+                        }
+                        Err(_) => return None,
+                    }
+                }
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    });
+
+    let sse = Sse::new(event_stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("ping"),
+    );
+
+    let mut resp = sse.into_response();
+    resp.headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    resp.headers_mut().insert(
+        HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    Ok(resp)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/tailscale/ssh-deploy/{job_id}/cancel",
+    tag = "tailscale",
+    params(("job_id" = String, Path, description = "SSH deploy job ID")),
+    responses(
+        (status = 200, description = "Tailscale SSH deployment cancelled and unconsumed enrollment offer revoked", body = CancelTailscaleSshDeployResponse),
+        (status = 403, description = "Admin role required"),
+        (status = 404, description = "Job not found"),
+    ),
+    security(("session_cookie" = []), ("api_key" = []), ("bearer_token" = []))
+)]
+pub async fn cancel_tailscale_ssh_deploy(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Extension(actor): Extension<CurrentUser>,
+    headers: HeaderMap,
+    Path(job_id): Path<String>,
+) -> Result<Json<ApiResponse<CancelTailscaleSshDeployResponse>>, AppError> {
+    let ip = extract_client_ip(
+        &ConnectInfo(addr),
+        &headers,
+        &state.config.server.trusted_proxies,
+    )
+    .to_string();
+
+    let resp = state
+        .tailscale_ssh_deploy
+        .cancel_job(&state, &actor.user_id, &job_id)
+        .await?;
+
+    let detail = serde_json::json!({
+        "job_id": resp.job_id,
+        "status": resp.status,
+        "cancelled": resp.cancelled,
+    })
+    .to_string();
+    let _ = AuditService::log(
+        &state.db,
+        &actor.user_id,
+        "tailscale.ssh_deploy.cancel",
         Some(&detail),
         &ip,
     )

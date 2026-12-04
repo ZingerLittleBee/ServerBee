@@ -119,6 +119,11 @@ Configures the global Tailscale / self-hosted Headscale control-plane integratio
 | `SERVERBEE_TAILSCALE__KNOCK_LISTEN` | `tailscale.knock_listen` | string | `""` | Optional dedicated listener address (e.g. `0.0.0.0:9528`) for direct Tailnet agent knocks behind `tailscale serve` loopback proxying so real Tailnet peer addresses are preserved for WhoIs verification. Empty reuses `server.listen` |
 | `SERVERBEE_TAILSCALE__KNOCK_TTL_SECS` | `tailscale.knock_ttl_secs` | u64 | `600` | Pending knock lifetime in seconds in the Discovery Inbox (range `60` to `3600`) |
 | `SERVERBEE_TAILSCALE__KNOCK_MAX_PENDING` | `tailscale.knock_max_pending` | usize | `100` | Maximum concurrent pending knocks in the Discovery Inbox (range `1` to `500`) |
+| `SERVERBEE_TAILSCALE__SSH_DEPLOY_ENABLED` | `tailscale.ssh_deploy_enabled` | bool | `false` | Strict opt-in: enable one-click remote Agent deployment over Tailscale SSH |
+| `SERVERBEE_TAILSCALE__SSH_DEFAULT_USER` | `tailscale.ssh_default_user` | string | `"root"` | Default remote SSH login username for Tailscale SSH remote deployment |
+| `SERVERBEE_TAILSCALE__SSH_CONNECT_TIMEOUT_SECS` | `tailscale.ssh_connect_timeout_secs` | u64 | `15` | Tailscale SSH TCP connect and handshake timeout in seconds (range `5` to `60`) |
+| `SERVERBEE_TAILSCALE__SSH_DEPLOY_TIMEOUT_SECS` | `tailscale.ssh_deploy_timeout_secs` | u64 | `180` | Total timeout in seconds for a single SSH remote deployment including Check Mode wait, install, and agent online wait (range `30` to `600`) |
+| `SERVERBEE_TAILSCALE__SSH_INSTALL_SCRIPT_URL` | `tailscale.ssh_install_script_url` | string | `""` | Optional custom install script URL (server-side config only, never mutable via Web API). Empty falls back to the official `deploy/install.sh` |
 
 ### Firewall (Optional)
 
