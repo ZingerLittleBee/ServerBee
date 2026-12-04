@@ -34,6 +34,7 @@ import { CollapsibleContent } from '@/components/ui/collapsible-content'
 import { Collapsible } from '@/components/ui/collapsible-root'
 import { CollapsibleTrigger } from '@/components/ui/collapsible-trigger'
 import { Input } from '@/components/ui/input'
+import { ScrollArea } from '@/components/ui/scroll-area'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { api } from '@/lib/api-client'
@@ -54,6 +55,7 @@ import { cn } from '@/lib/utils'
 interface TailscaleLocalSectionProps {
   config: TailscaleAdminConfigResponse | undefined
   isAdmin: boolean
+  isConfigLoading?: boolean
   isLoading: boolean
   localStatus: LocalTailscaleStatusResponse | undefined
   onLoginPollingChange?: (active: boolean) => void
@@ -81,6 +83,7 @@ function CopyableSnippet({ label, value, onCopy }: { label: string; onCopy: (tex
 export function TailscaleLocalSection({
   config,
   isAdmin,
+  isConfigLoading = false,
   isLoading,
   localStatus,
   onLoginPollingChange,
@@ -100,7 +103,7 @@ export function TailscaleLocalSection({
   const isLocalRunning = Boolean(localStatus?.socket_detected && localStatus.backend_state === 'Running')
   const isControlOnly = !localStatus?.socket_detected && overview?.source === 'control_api'
   const isNeedsLogin = Boolean(localStatus?.socket_detected && localStatus.backend_state !== 'Running')
-  const activeAuthUrl = isLocalRunning ? null : loginAuthUrl || localStatus?.auth_url || null
+  const activeAuthUrl = isAdmin && !isLocalRunning ? loginAuthUrl || localStatus?.auth_url || null : null
 
   useEffect(() => {
     onLoginPollingChange?.(Boolean(activeAuthUrl) && !isLocalRunning)
@@ -172,21 +175,24 @@ export function TailscaleLocalSection({
 
   const discoveryToggleMutation = useMutation({
     mutationFn: (nextEnabled: boolean) => {
+      if (!config) {
+        return Promise.reject(new Error('Tailscale configuration has not loaded yet'))
+      }
       const payload: UpdateTailscaleConfigRequest = {
-        enabled: config?.enabled ?? false,
-        provider: config?.provider || 'tailscale',
-        api_base_url: config?.api_base_url || 'https://api.tailscale.com',
-        tailnet: config?.tailnet || '-',
-        preferred_server_url: config?.preferred_server_url ?? '',
-        auth_enabled: config?.auth_enabled ?? false,
-        auto_provision_role: config?.auto_provision_role ?? '',
+        enabled: config.enabled,
+        provider: config.provider || 'tailscale',
+        api_base_url: config.api_base_url || 'https://api.tailscale.com',
+        tailnet: config.tailnet || '-',
+        preferred_server_url: config.preferred_server_url ?? '',
+        auth_enabled: config.auth_enabled ?? false,
+        auto_provision_role: config.auto_provision_role ?? '',
         discovery_enabled: nextEnabled,
-        ssh_deploy_enabled: config?.ssh_deploy_enabled,
-        ssh_default_user: config?.ssh_default_user,
-        auth_mode: config?.auth_mode,
-        oauth_client_id: config?.oauth_client_id,
-        bare_metal_default_tags: config?.bare_metal_default_tags,
-        headscale_user: config?.headscale_user
+        ssh_deploy_enabled: config.ssh_deploy_enabled,
+        ssh_default_user: config.ssh_default_user,
+        auth_mode: config.auth_mode,
+        oauth_client_id: config.oauth_client_id,
+        bare_metal_default_tags: config.bare_metal_default_tags,
+        headscale_user: config.headscale_user
       }
       return api.put<TailscaleAdminConfigResponse>('/api/tailscale/config', payload)
     },
@@ -400,9 +406,14 @@ export function TailscaleLocalSection({
                 <Switch
                   aria-label={t('settings.local.discoveryToggleLabel')}
                   checked={discoveryEnabled}
-                  disabled={discoveryToggleMutation.isPending}
+                  disabled={!config || isConfigLoading || discoveryToggleMutation.isPending}
                   id="tailscale-local-discovery-enabled"
-                  onCheckedChange={(checked) => discoveryToggleMutation.mutate(Boolean(checked))}
+                  onCheckedChange={(checked) => {
+                    if (!config) {
+                      return
+                    }
+                    discoveryToggleMutation.mutate(Boolean(checked))
+                  }}
                 />
               </div>
             )}
@@ -487,7 +498,7 @@ export function TailscaleLocalSection({
                   </Collapsible>
                 )}
 
-                {activeAuthUrl && (
+                {isAdmin && activeAuthUrl && (
                   <div className="flex flex-col gap-4 rounded-lg border bg-background p-4 sm:flex-row sm:items-center sm:justify-between">
                     <div className="min-w-0 flex-1 space-y-3">
                       <div className="space-y-1">
@@ -515,7 +526,7 @@ export function TailscaleLocalSection({
                       </div>
                     </div>
 
-                    {qrDataUrl && (
+                    {isAdmin && qrDataUrl && (
                       <div className="shrink-0 self-center rounded-lg border bg-white p-2">
                         <img
                           alt={t('settings.local.authQrAlt')}
@@ -542,9 +553,11 @@ export function TailscaleLocalSection({
                         {t('settings.local.readOnlyTitle')}
                       </p>
                       <p className="text-amber-700/90 text-xs dark:text-amber-300/90">
-                        {t('settings.local.readOnlyDesc', {
-                          path: localStatus.socket_path || '/var/run/tailscale/tailscaled.sock'
-                        })}
+                        {isAdmin
+                          ? t('settings.local.readOnlyDesc', {
+                              path: localStatus.socket_path || '/var/run/tailscale/tailscaled.sock'
+                            })
+                          : t('settings.local.readOnlyMemberDesc')}
                       </p>
                     </div>
                   </div>
@@ -556,18 +569,20 @@ export function TailscaleLocalSection({
                   )}
                 </div>
 
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <CopyableSnippet
-                    label={t('settings.local.readOnlyHostFix')}
-                    onCopy={copyText}
-                    value={OPERATOR_FIX_CMD}
-                  />
-                  <CopyableSnippet
-                    label={t('settings.local.readOnlyDockerFix')}
-                    onCopy={copyText}
-                    value={DOCKER_MOUNT_HINT}
-                  />
-                </div>
+                {isAdmin && (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <CopyableSnippet
+                      label={t('settings.local.readOnlyHostFix')}
+                      onCopy={copyText}
+                      value={OPERATOR_FIX_CMD}
+                    />
+                    <CopyableSnippet
+                      label={t('settings.local.readOnlyDockerFix')}
+                      onCopy={copyText}
+                      value={DOCKER_MOUNT_HINT}
+                    />
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -648,21 +663,24 @@ export function TailscaleSshDeploySettingsCard({
 
   const updateMutation = useMutation({
     mutationFn: (patch: { ssh_default_user?: string; ssh_deploy_enabled?: boolean }) => {
+      if (!config) {
+        return Promise.reject(new Error('Tailscale configuration has not loaded yet'))
+      }
       const payload: UpdateTailscaleConfigRequest = {
-        enabled: config?.enabled ?? false,
-        provider: config?.provider || 'tailscale',
-        api_base_url: config?.api_base_url || 'https://api.tailscale.com',
-        tailnet: config?.tailnet || '-',
-        preferred_server_url: config?.preferred_server_url ?? '',
-        auth_enabled: config?.auth_enabled ?? false,
-        auto_provision_role: config?.auto_provision_role ?? '',
-        discovery_enabled: config?.discovery_enabled ?? true,
+        enabled: config.enabled,
+        provider: config.provider || 'tailscale',
+        api_base_url: config.api_base_url || 'https://api.tailscale.com',
+        tailnet: config.tailnet || '-',
+        preferred_server_url: config.preferred_server_url ?? '',
+        auth_enabled: config.auth_enabled ?? false,
+        auto_provision_role: config.auto_provision_role ?? '',
+        discovery_enabled: config.discovery_enabled ?? true,
         ssh_deploy_enabled: patch.ssh_deploy_enabled ?? sshDeployEnabled,
         ssh_default_user: patch.ssh_default_user ?? savedDefaultUser,
-        auth_mode: config?.auth_mode,
-        oauth_client_id: config?.oauth_client_id,
-        bare_metal_default_tags: config?.bare_metal_default_tags,
-        headscale_user: config?.headscale_user
+        auth_mode: config.auth_mode,
+        oauth_client_id: config.oauth_client_id,
+        bare_metal_default_tags: config.bare_metal_default_tags,
+        headscale_user: config.headscale_user
       }
       return api.put<TailscaleAdminConfigResponse>('/api/tailscale/config', payload)
     },
@@ -689,6 +707,9 @@ export function TailscaleSshDeploySettingsCard({
   }
 
   const handleSaveDefaultUser = () => {
+    if (!config) {
+      return
+    }
     if (!userValid) {
       toast.error(t('settings.sshDeploy.invalidUserError'))
       return
@@ -735,9 +756,14 @@ export function TailscaleSshDeploySettingsCard({
           <Switch
             aria-label={t('settings.sshDeploy.enableSwitchLabel')}
             checked={sshDeployEnabled}
-            disabled={isLoading || updateMutation.isPending}
+            disabled={!config || isLoading || updateMutation.isPending}
             id="tailscale-ssh-deploy-enabled"
-            onCheckedChange={(checked) => updateMutation.mutate({ ssh_deploy_enabled: Boolean(checked) })}
+            onCheckedChange={(checked) => {
+              if (!config) {
+                return
+              }
+              updateMutation.mutate({ ssh_deploy_enabled: Boolean(checked) })
+            }}
           />
         </div>
       </CardHeader>
@@ -776,14 +802,14 @@ export function TailscaleSshDeploySettingsCard({
                 aria-invalid={trimmedUser.length > 0 && !userValid}
                 autoComplete="off"
                 className="font-mono text-xs"
-                disabled={isLoading || updateMutation.isPending}
+                disabled={!config || isLoading || updateMutation.isPending}
                 id="tailscale-ssh-default-user"
                 onChange={(e) => setDefaultUser(e.target.value)}
                 placeholder="root"
                 value={defaultUser}
               />
               <Button
-                disabled={isLoading || updateMutation.isPending || !userDirty || !userValid}
+                disabled={!config || isLoading || updateMutation.isPending || !userDirty || !userValid}
                 onClick={handleSaveDefaultUser}
                 size="sm"
                 type="button"
@@ -826,9 +852,11 @@ export function TailscaleSshDeploySettingsCard({
           </div>
           <CollapsibleContent className="mt-2.5 space-y-2">
             <p className="text-muted-foreground text-xs">{t('settings.sshDeploy.aclExampleHint')}</p>
-            <pre className="overflow-x-auto rounded-lg border bg-zinc-950 p-3 font-mono text-xs text-zinc-100 leading-relaxed">
-              <code>{TAILSCALE_SSH_ACL_EXAMPLE}</code>
-            </pre>
+            <ScrollArea className="w-full rounded-lg border bg-zinc-950">
+              <pre className="p-3 font-mono text-xs text-zinc-100 leading-relaxed">
+                <code>{TAILSCALE_SSH_ACL_EXAMPLE}</code>
+              </pre>
+            </ScrollArea>
           </CollapsibleContent>
         </Collapsible>
       </CardContent>

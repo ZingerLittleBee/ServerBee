@@ -125,6 +125,9 @@ export function TailscaleConfigSection({ config, defaultCollapsed = false, isLoa
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault()
+    if (!config) {
+      return
+    }
     if (parsedBareMetalTags.invalid.length > 0) {
       toast.error(t('settings.bareMetalTagsInvalid', { tags: parsedBareMetalTags.invalid.join(', ') }))
       return
@@ -665,7 +668,7 @@ export function TailscaleConfigSection({ config, defaultCollapsed = false, isLoa
               <PlugZap aria-hidden="true" className="mr-1.5 size-4" />
               {testMutation.isPending ? t('settings.testingConnection') : t('settings.testConnection')}
             </Button>
-            <Button disabled={isLoading || saveMutation.isPending} size="sm" type="submit">
+            <Button disabled={!config || isLoading || saveMutation.isPending} size="sm" type="submit">
               <Save aria-hidden="true" className="mr-1.5 size-4" />
               {saveMutation.isPending ? t('settings.saving') : t('settings.save')}
             </Button>

@@ -118,6 +118,7 @@
       "authQrAlt": "Tailscale 登录授权二维码",
       "readOnlyTitle": "tailscaled Socket 为只读权限",
       "readOnlyDesc": "已检测到 {{path}}，但当前 Server 进程缺少触发交互式登录所需的写入/operator 权限。",
+      "readOnlyMemberDesc": "本机 tailscaled Socket 为只读权限，请联系管理员配置操作权限。",
       "readOnlyHostFix": "在宿主机授予 operator 权限或直接执行登录",
       "readOnlyDockerFix": "Docker Compose：将 Socket 挂载改为可写（移除 :ro）",
       "controlOnlyTitle": "当前为控制平面云端目录模式",
@@ -460,6 +461,18 @@
       "cancelled": {
         "title": "部署已取消",
         "guidance": "管理员已中止本次部署，未消费的一次性注册码已自动吊销。"
+      },
+      "unauthorized": {
+        "title": "登录状态已失效",
+        "guidance": "当前会话已过期或未登录，请重新登录后查看服务器列表或重试。"
+      },
+      "forbidden": {
+        "title": "无权限访问该部署任务",
+        "guidance": "当前账号没有查看此远程部署任务的权限。"
+      },
+      "job_not_found": {
+        "title": "部署任务不存在或已过期",
+        "guidance": "服务端已找不到该部署任务。请检查服务器列表或重新发起部署。"
       },
       "default": {
         "title": "远程部署失败",

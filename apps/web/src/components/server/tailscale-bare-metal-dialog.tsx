@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import {
   AlertTriangle,
@@ -33,16 +33,9 @@ import { Button } from '@/components/ui/button'
 import { CollapsibleContent } from '@/components/ui/collapsible-content'
 import { Collapsible } from '@/components/ui/collapsible-root'
 import { CollapsibleTrigger } from '@/components/ui/collapsible-trigger'
-import {
-  Dialog,
-  DialogBody,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle
-} from '@/components/ui/dialog'
+import { DialogBody, DialogFooter } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { ScrollArea } from '@/components/ui/scroll-area'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { subscribeBrowserMessage } from '@/hooks/use-servers-ws'
 import { api } from '@/lib/api-client'
@@ -60,58 +53,14 @@ import type {
 import { refreshServerCatalog } from '@/lib/server-catalog'
 import {
   extractBareMetalErrorCode,
+  formatCountdown,
   isTailscaleControlConfigured,
+  parseServerTags,
   parseTailscaleAclTags,
   RFC1123_HOSTNAME_RE,
   TAILSCALE_TAG_OWNERS_ACL_EXAMPLE
 } from '@/lib/tailscale-types'
 import { cn } from '@/lib/utils'
-
-const SERVER_TAG_SPLIT_RE = /[\s,]+/
-const SERVER_TAG_VALID_RE = /^[A-Za-z0-9_.-]+$/
-
-function parseServerTags(raw: string): { error: string | null; tags: string[] } {
-  const parts = raw
-    .split(SERVER_TAG_SPLIT_RE)
-    .map((item) => item.trim())
-    .filter(Boolean)
-  const seen = new Set<string>()
-  const tags: string[] = []
-  for (const tag of parts) {
-    if (tag.length > 16) {
-      return { tags: [], error: 'tags_validation_too_long' }
-    }
-    if (!SERVER_TAG_VALID_RE.test(tag)) {
-      return { tags: [], error: 'tags_validation_invalid_char' }
-    }
-    if (seen.has(tag)) {
-      continue
-    }
-    seen.add(tag)
-    tags.push(tag)
-  }
-  if (tags.length > 8) {
-    return { tags: [], error: 'tags_validation_too_many' }
-  }
-  return { tags, error: null }
-}
-
-function formatCountdown(expiresAt: string, nowMs: number): { expired: boolean; text: string } {
-  const target = Date.parse(expiresAt)
-  if (Number.isNaN(target)) {
-    return { expired: false, text: '10:00' }
-  }
-  const diffSecs = Math.floor((target - nowMs) / 1000)
-  if (diffSecs <= 0) {
-    return { expired: true, text: '00:00' }
-  }
-  const mins = Math.floor(diffSecs / 60)
-  const secs = diffSecs % 60
-  return {
-    expired: false,
-    text: `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
-  }
-}
 
 interface BareMetalErrorState {
   code: BareMetalErrorCode | null
@@ -173,7 +122,7 @@ export function TailscaleBareMetalPanel({
   }, [config, tagsInitialized])
 
   const countdown = useMemo(
-    () => (issued ? formatCountdown(issued.expires_at, nowMs) : { expired: false, text: '' }),
+    () => (issued ? formatCountdown(issued.expires_at, nowMs, { invalidText: '10:00' }) : { expired: false, text: '' }),
     [issued, nowMs]
   )
 
@@ -654,9 +603,11 @@ export function TailscaleBareMetalPanel({
                     </Button>
                   </div>
                 </div>
-                <pre className="overflow-x-auto rounded-md border bg-zinc-950 p-2.5 font-mono text-[11px] text-zinc-100 leading-relaxed">
-                  <code>{TAILSCALE_TAG_OWNERS_ACL_EXAMPLE}</code>
-                </pre>
+                <ScrollArea className="w-full rounded-md border bg-zinc-950">
+                  <pre className="p-2.5 font-mono text-[11px] text-zinc-100 leading-relaxed">
+                    <code>{TAILSCALE_TAG_OWNERS_ACL_EXAMPLE}</code>
+                  </pre>
+                </ScrollArea>
               </div>
             )}
 
@@ -913,85 +864,5 @@ export function TailscaleBareMetalPanel({
         </Button>
       </DialogFooter>
     </form>
-  )
-}
-
-export function TailscaleBareMetalDialog({
-  onClose,
-  onOpenDiscoveryTab,
-  open
-}: {
-  onClose: () => void
-  onOpenDiscoveryTab?: () => void
-  open: boolean
-}) {
-  const { t } = useTranslation('tailscale')
-
-  const { data: groups } = useQuery<ServerGroup[]>({
-    queryKey: ['server-groups'],
-    queryFn: () => api.get<ServerGroup[]>('/api/server-groups'),
-    staleTime: 60_000,
-    enabled: open
-  })
-
-  const { data: config } = useQuery<TailscaleAdminConfigResponse>({
-    queryKey: ['tailscale', 'config'],
-    queryFn: () => api.get<TailscaleAdminConfigResponse>('/api/tailscale/config'),
-    staleTime: 30_000,
-    retry: false,
-    enabled: open
-  })
-
-  const { data: overview } = useQuery<TailnetOverviewResponse>({
-    queryKey: ['tailscale', 'overview'],
-    queryFn: () => api.get<TailnetOverviewResponse>('/api/tailscale/overview'),
-    staleTime: 30_000,
-    enabled: open
-  })
-
-  const { data: localStatus } = useQuery<LocalTailscaleStatusResponse>({
-    queryKey: ['tailscale', 'local-status'],
-    queryFn: () => api.get<LocalTailscaleStatusResponse>('/api/tailscale/local/status'),
-    staleTime: 15_000,
-    retry: false,
-    enabled: open
-  })
-
-  const { data: discoveries } = useQuery<TailscaleDiscoveryListResponse>({
-    queryKey: ['tailscale', 'discoveries'],
-    queryFn: () => api.get<TailscaleDiscoveryListResponse>('/api/tailscale/discoveries'),
-    staleTime: 10_000,
-    retry: false,
-    enabled: open
-  })
-
-  return (
-    <Dialog
-      onOpenChange={(isOpen) => {
-        if (!isOpen) {
-          onClose()
-        }
-      }}
-      open={open}
-    >
-      <DialogContent className="sm:max-w-2xl">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <Box aria-hidden="true" className="size-4 text-muted-foreground" />
-            {t('bareMetal.dialogTitle')}
-          </DialogTitle>
-          <DialogDescription>{t('bareMetal.dialogDescription')}</DialogDescription>
-        </DialogHeader>
-        <TailscaleBareMetalPanel
-          config={config}
-          discoveries={discoveries}
-          groups={groups}
-          localStatus={localStatus}
-          onClose={onClose}
-          onOpenDiscoveryTab={onOpenDiscoveryTab}
-          overview={overview}
-        />
-      </DialogContent>
-    </Dialog>
   )
 }

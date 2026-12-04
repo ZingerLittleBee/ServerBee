@@ -470,6 +470,57 @@ export function splitTailscaleIps(ips: string[]): { ipv4: string | null; ipv6: s
 
 const TAILSCALE_TAG_PREFIX_RE = /^tag:/i
 const SERVER_TAG_VALID_RE = /^[A-Za-z0-9_.-]+$/
+const TAG_SPLIT_RE = /[\s,]+/
+
+export function parseServerTags(
+  raw: string,
+  options?: { sort?: boolean }
+): { error: string | null; tags: string[] } {
+  const parts = raw
+    .split(TAG_SPLIT_RE)
+    .map((item) => item.trim())
+    .filter(Boolean)
+  const seen = new Set<string>()
+  const tags: string[] = []
+  for (const tag of parts) {
+    if (tag.length > 16) {
+      return { tags: [], error: 'tags_validation_too_long' }
+    }
+    if (!SERVER_TAG_VALID_RE.test(tag)) {
+      return { tags: [], error: 'tags_validation_invalid_char' }
+    }
+    if (seen.has(tag)) {
+      continue
+    }
+    seen.add(tag)
+    tags.push(tag)
+  }
+  if (tags.length > 8) {
+    return { tags: [], error: 'tags_validation_too_many' }
+  }
+  return { tags: options?.sort ? tags.sort() : tags, error: null }
+}
+
+export function formatCountdown(
+  expiresAt: string,
+  nowMs: number,
+  options?: { expiredText?: string; invalidText?: string }
+): { expired: boolean; text: string } {
+  const target = Date.parse(expiresAt)
+  if (Number.isNaN(target)) {
+    return { expired: false, text: options?.invalidText ?? '' }
+  }
+  const diffSecs = Math.floor((target - nowMs) / 1000)
+  if (diffSecs <= 0) {
+    return { expired: true, text: options?.expiredText ?? '00:00' }
+  }
+  const mins = Math.floor(diffSecs / 60)
+  const secs = diffSecs % 60
+  return {
+    expired: false,
+    text: `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+  }
+}
 
 export function sanitizeTailscaleTags(tags: string[]): string[] {
   const seen = new Set<string>()
@@ -505,7 +556,7 @@ export const TAILSCALE_TAG_OWNERS_ACL_EXAMPLE = `{
 
 export function parseTailscaleAclTags(raw: string): { invalid: string[]; tags: string[] } {
   const parts = raw
-    .split(/[\s,]+/)
+    .split(TAG_SPLIT_RE)
     .map((item) => item.trim())
     .filter(Boolean)
   const seen = new Set<string>()

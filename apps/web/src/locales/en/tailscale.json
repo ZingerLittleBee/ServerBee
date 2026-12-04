@@ -118,6 +118,7 @@
       "authQrAlt": "Tailscale authorization QR code",
       "readOnlyTitle": "tailscaled socket is read-only",
       "readOnlyDesc": "Detected {{path}}, but this Server process lacks write/operator permissions required to trigger interactive login.",
+      "readOnlyMemberDesc": "The local tailscaled socket is read-only. Contact an administrator to configure operator permissions.",
       "readOnlyHostFix": "Grant operator permission or run login on host",
       "readOnlyDockerFix": "Docker Compose: mount socket writable (remove :ro)",
       "controlOnlyTitle": "Control Plane directory mode active",
@@ -460,6 +461,18 @@
       "cancelled": {
         "title": "Deployment cancelled",
         "guidance": "The deployment was cancelled and any unused enrollment offer was revoked."
+      },
+      "unauthorized": {
+        "title": "Authentication required",
+        "guidance": "Your session has expired or you are not signed in. Sign in again and check the server list before retrying."
+      },
+      "forbidden": {
+        "title": "Permission denied",
+        "guidance": "You do not have permission to view this SSH deployment job."
+      },
+      "job_not_found": {
+        "title": "Deployment job not found",
+        "guidance": "This deployment job is no longer available on the server. Check the server list or start a new deployment."
       },
       "default": {
         "title": "Remote deployment failed",

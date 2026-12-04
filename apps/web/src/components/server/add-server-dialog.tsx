@@ -38,7 +38,7 @@ import type {
   TailscaleDiscoveryListResponse
 } from '@/lib/api-schema'
 import { refreshServerCatalog } from '@/lib/server-catalog'
-import { sanitizeTailscaleTags } from '@/lib/tailscale-types'
+import { formatCountdown, parseServerTags, sanitizeTailscaleTags } from '@/lib/tailscale-types'
 import { cn } from '@/lib/utils'
 import { randomUUID } from '@/lib/uuid'
 
@@ -48,8 +48,6 @@ export interface AddServerPrefill {
   useTailnetUrl?: boolean
 }
 
-const TAG_SPLIT_RE = /[\s,]+/
-const TAG_VALID_RE = /^[A-Za-z0-9_.-]+$/
 const TRAILING_SLASHES_RE = /\/+$/
 
 function formatIsoDate(date: Date): string {
@@ -80,32 +78,6 @@ function nullIfBlank(raw: string): string | undefined {
 
 function numberOrUndefined(value: number): number | undefined {
   return Number.isNaN(value) ? undefined : value
-}
-
-function parseTagsInput(raw: string): { tags: string[]; error: string | null } {
-  const parts = raw.split(TAG_SPLIT_RE).flatMap((t) => {
-    const tag = t.trim()
-    return tag ? [tag] : []
-  })
-  const seen = new Set<string>()
-  const deduped: string[] = []
-  for (const tag of parts) {
-    if (tag.length > 16) {
-      return { tags: [], error: 'tags_validation_too_long' }
-    }
-    if (!TAG_VALID_RE.test(tag)) {
-      return { tags: [], error: 'tags_validation_invalid_char' }
-    }
-    if (seen.has(tag)) {
-      continue
-    }
-    seen.add(tag)
-    deduped.push(tag)
-  }
-  if (deduped.length > 8) {
-    return { tags: [], error: 'tags_validation_too_many' }
-  }
-  return { tags: deduped.sort(), error: null }
 }
 
 function Field({ label, children, htmlFor }: { children: React.ReactNode; htmlFor?: string; label: string }) {
@@ -232,23 +204,6 @@ function addServerFormReducer(state: AddServerFormState, action: AddServerFormAc
   }
 }
 
-function formatOfferCountdown(expiresAt: string, nowMs: number): { expired: boolean; text: string } {
-  const target = Date.parse(expiresAt)
-  if (Number.isNaN(target)) {
-    return { expired: false, text: '' }
-  }
-  const diffSecs = Math.floor((target - nowMs) / 1000)
-  if (diffSecs <= 0) {
-    return { expired: true, text: '00:00' }
-  }
-  const mins = Math.floor(diffSecs / 60)
-  const secs = diffSecs % 60
-  return {
-    expired: false,
-    text: `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
-  }
-}
-
 function AddServerIssuedView({
   enrollment,
   installCommand,
@@ -307,7 +262,7 @@ function AddServerIssuedView({
     }
   }, [serverId])
 
-  const countdown = formatOfferCountdown(enrollment.expires_at, nowMs)
+  const countdown = formatCountdown(enrollment.expires_at, nowMs)
 
   return (
     <>
@@ -906,7 +861,7 @@ export function AddServerDialog({
     if (!trimmedName) {
       return
     }
-    const parsed = parseTagsInput(state.tagsInput)
+    const parsed = parseServerTags(state.tagsInput, { sort: true })
     if (parsed.error) {
       toast.error(t(parsed.error))
       return

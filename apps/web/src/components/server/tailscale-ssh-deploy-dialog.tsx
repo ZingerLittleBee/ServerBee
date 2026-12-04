@@ -42,7 +42,7 @@ import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { subscribeBrowserMessage } from '@/hooks/use-servers-ws'
-import { api } from '@/lib/api-client'
+import { ApiError, api } from '@/lib/api-client'
 import type {
   CancelTailscaleSshDeployResponse,
   ServerGroup,
@@ -66,6 +66,34 @@ import { cn } from '@/lib/utils'
 
 const TAG_SPLIT_RE = /[\s,]+/
 const QUICK_SSH_USERS = ['root', 'ubuntu', 'debian'] as const
+const NON_RETRYABLE_HTTP_STATUSES = new Set([401, 403, 404])
+
+function getHttpErrorStatus(err: unknown): number | null {
+  if (err instanceof ApiError) {
+    return err.status
+  }
+  if (err && typeof err === 'object' && 'status' in err && typeof err.status === 'number') {
+    return err.status
+  }
+  return null
+}
+
+function isNonRetryableHttpStatus(status: number | null): status is number {
+  return status !== null && NON_RETRYABLE_HTTP_STATUSES.has(status)
+}
+
+function nonRetryableErrorCodeForStatus(status: number): string {
+  switch (status) {
+    case 401:
+      return 'unauthorized'
+    case 403:
+      return 'forbidden'
+    case 404:
+      return 'job_not_found'
+    default:
+      return 'install_failed'
+  }
+}
 
 const DEPLOY_STEPS = [
   'connecting',
@@ -167,7 +195,17 @@ async function consumeSshDeploySse({
   })
 
   if (!response.ok) {
-    throw new Error(`SSE stream failed with HTTP ${response.status}`)
+    const text = await response.text().catch(() => response.statusText)
+    let code: string | undefined
+    let message = text || `SSE stream failed with HTTP ${response.status}`
+    try {
+      const parsed = JSON.parse(text) as { error?: { code?: string; message?: string } }
+      code = parsed?.error?.code
+      if (typeof parsed?.error?.message === 'string' && parsed.error.message.length > 0) {
+        message = parsed.error.message
+      }
+    } catch {}
+    throw new ApiError(message, response.status, code)
   }
 
   const body = response.body
@@ -427,9 +465,11 @@ function DeployErrorActionCard({
               {t('settings.sshDeploy.copyAcl')}
             </Button>
           </div>
-          <pre className="overflow-x-auto rounded bg-zinc-950 p-2 font-mono text-[11px] text-zinc-100">
-            <code>{TAILSCALE_SSH_ACL_EXAMPLE}</code>
-          </pre>
+          <ScrollArea className="w-full rounded bg-zinc-950">
+            <pre className="p-2 font-mono text-[11px] text-zinc-100">
+              <code>{TAILSCALE_SSH_ACL_EXAMPLE}</code>
+            </pre>
+          </ScrollArea>
         </div>
       )}
 
@@ -539,12 +579,24 @@ export function TailscaleSshDeployPanel({
   const lastSeqRef = useRef(0)
   const terminalRef = useRef(false)
   const completedNotifiedRef = useRef<string | null>(null)
+  const prevDeviceIdRef = useRef(device.id)
+  const sshUserDirtyRef = useRef(false)
+  const latestDeviceRef = useRef(device)
+  latestDeviceRef.current = device
+  const latestDefaultSshUserRef = useRef(defaultSshUser)
+  latestDefaultSshUserRef.current = defaultSshUser
 
   useEffect(() => {
-    setSshUser(defaultSshUser || 'root')
-    setServerName(device.hostname || device.name)
+    if (prevDeviceIdRef.current === device.id) {
+      return
+    }
+    prevDeviceIdRef.current = device.id
+    sshUserDirtyRef.current = false
+    const currentDevice = latestDeviceRef.current
+    setSshUser(latestDefaultSshUserRef.current || 'root')
+    setServerName(currentDevice.hostname || currentDevice.name)
     setGroupId('')
-    setTagsInput(sanitizeTailscaleTags(device.tags).join(', '))
+    setTagsInput(sanitizeTailscaleTags(currentDevice.tags).join(', '))
     setRemark('')
     setSelectedCaps(new Set(DEFAULT_AGENT_CAPABILITY_KEYS))
     setActiveJob(null)
@@ -553,7 +605,13 @@ export function TailscaleSshDeployPanel({
     lastSeqRef.current = 0
     terminalRef.current = false
     completedNotifiedRef.current = null
-  }, [defaultSshUser, device])
+  }, [device.id])
+
+  useEffect(() => {
+    if (!activeJob && !sshUserDirtyRef.current) {
+      setSshUser(defaultSshUser || 'root')
+    }
+  }, [activeJob, defaultSshUser])
 
   const syncCatalogAfterSuccess = useCallback(
     async (serverId: string | null, hostname: string) => {
@@ -641,6 +699,26 @@ export function TailscaleSshDeployPanel({
     let active = true
     let retryDelayMs = 1500
 
+    const failWithNonRetryableHttpError = (status: number, err: unknown) => {
+      terminalRef.current = true
+      setStreamWarning(null)
+      const errorMessage = err instanceof Error && err.message ? err.message : `HTTP ${status}`
+      const errorCode = nonRetryableErrorCodeForStatus(status)
+      setActiveJob((prev) => {
+        if (!prev || prev.jobId !== activeJobId) {
+          return prev
+        }
+        return {
+          ...prev,
+          status: 'failed',
+          checkUrl: null,
+          errorCode,
+          errorMessage,
+          finishedAt: new Date().toISOString()
+        }
+      })
+    }
+
     const runStream = async () => {
       while (active && !controller.signal.aborted && !terminalRef.current) {
         try {
@@ -721,8 +799,13 @@ export function TailscaleSshDeployPanel({
             break
           }
           retryDelayMs = 1500
-        } catch {
+        } catch (err) {
           if (controller.signal.aborted || !active || terminalRef.current) {
+            break
+          }
+          const httpStatus = getHttpErrorStatus(err)
+          if (isNonRetryableHttpStatus(httpStatus)) {
+            failWithNonRetryableHttpError(httpStatus, err)
             break
           }
           setStreamWarning(t('sshDeploy.reconnectingHint'))
@@ -742,8 +825,13 @@ export function TailscaleSshDeployPanel({
             setStreamWarning(null)
             break
           }
-        } catch {
+        } catch (err) {
           if (controller.signal.aborted || !active) {
+            break
+          }
+          const httpStatus = getHttpErrorStatus(err)
+          if (isNonRetryableHttpStatus(httpStatus)) {
+            failWithNonRetryableHttpError(httpStatus, err)
             break
           }
         }
@@ -893,6 +981,7 @@ export function TailscaleSshDeployPanel({
   }
 
   const handleRetryAsRoot = () => {
+    sshUserDirtyRef.current = true
     setSshUser('root')
     launchDeploy('root')
   }
@@ -959,7 +1048,10 @@ export function TailscaleSshDeployPanel({
                   autoComplete="off"
                   className="font-mono text-xs"
                   id="ssh-deploy-user"
-                  onChange={(e) => setSshUser(e.target.value)}
+                  onChange={(e) => {
+                    sshUserDirtyRef.current = true
+                    setSshUser(e.target.value)
+                  }}
                   placeholder="root"
                   required
                   value={sshUser}
@@ -974,7 +1066,10 @@ export function TailscaleSshDeployPanel({
                           : 'border-border bg-muted/40 text-muted-foreground hover:text-foreground'
                       )}
                       key={preset}
-                      onClick={() => setSshUser(preset)}
+                      onClick={() => {
+                        sshUserDirtyRef.current = true
+                        setSshUser(preset)
+                      }}
                       type="button"
                     >
                       {preset}
@@ -1353,7 +1448,7 @@ export function TailscaleSshDeployDialog({
             {t('sshDeploy.dialogTitle')}
           </DialogTitle>
         </DialogHeader>
-        {device && (
+        {open && device && (
           <TailscaleSshDeployPanel
             defaultSshUser={defaultSshUser}
             device={device}

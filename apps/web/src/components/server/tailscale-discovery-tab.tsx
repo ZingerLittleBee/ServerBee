@@ -62,6 +62,7 @@ import type {
 import { refreshServerCatalog } from '@/lib/server-catalog'
 import {
   evaluateKeyExpiry,
+  formatCountdown,
   isSshDeployEligibleDevice,
   isZeroTimestamp,
   sanitizeTailscaleTags,
@@ -100,23 +101,6 @@ function useTickingNow(enabled: boolean): number {
     return () => clearInterval(id)
   }, [enabled])
   return now
-}
-
-function formatCountdown(expiresAt: string, nowMs: number, expiredLabel: string): { expired: boolean; text: string } {
-  const target = Date.parse(expiresAt)
-  if (Number.isNaN(target)) {
-    return { expired: false, text: '—' }
-  }
-  const diffSecs = Math.floor((target - nowMs) / 1000)
-  if (diffSecs <= 0) {
-    return { expired: true, text: expiredLabel }
-  }
-  const mins = Math.floor(diffSecs / 60)
-  const secs = diffSecs % 60
-  return {
-    expired: false,
-    text: `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
-  }
 }
 
 function normalizeOsBucket(os?: string | null): 'linux' | 'macos' | 'windows' | 'other' {
@@ -404,7 +388,10 @@ function KnockInboxCard({
   const [customRemark, setCustomRemark] = useState('')
 
   const hasConflict = Boolean(item.conflict_server_id)
-  const countdown = formatCountdown(item.expires_at, nowMs, t('discovery.expired'))
+  const countdown = formatCountdown(item.expires_at, nowMs, {
+    expiredText: t('discovery.expired'),
+    invalidText: '—'
+  })
   const identityText =
     item.user_login || item.user_display_name || (item.tags.length > 0 ? item.tags.join(', ') : t('discovery.whoisFallback'))
   const primaryIp = item.tailscale_ipv4 || item.tailscale_ipv6 || item.remote_addr

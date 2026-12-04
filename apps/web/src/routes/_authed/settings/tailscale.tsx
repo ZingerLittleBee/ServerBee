@@ -125,6 +125,7 @@ export function TailscaleSettingsPage() {
         <TailscaleLocalSection
           config={config}
           isAdmin={isAdmin}
+          isConfigLoading={configLoading}
           isLoading={localStatusLoading}
           localStatus={localStatus}
           onLoginPollingChange={setLoginPolling}
