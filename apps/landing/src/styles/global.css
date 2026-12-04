@@ -2277,18 +2277,18 @@ section[id] {
 }
 
 .ts-panel {
-  grid-area: 1 / 1;
   display: flex;
-  flex-direction: column;
-  pointer-events: none;
   visibility: hidden;
+  flex-direction: column;
+  grid-area: 1 / 1;
+  pointer-events: none;
   opacity: 0;
 }
 
 .ts-panel[data-active] {
   z-index: 1;
-  pointer-events: auto;
   visibility: visible;
+  pointer-events: auto;
   opacity: 1;
 }
 
@@ -2335,17 +2335,11 @@ section[id] {
   align-items: center;
   min-width: 0;
   overflow: hidden;
+  text-overflow: ellipsis;
   font-family: var(--font-mono);
   font-size: 0.75rem;
   font-weight: 600;
   color: inherit;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ts-pane-head .ts-badge,
-.ts-pane-head .ts-pill-mono {
-  flex: none;
   white-space: nowrap;
 }
 
@@ -2363,10 +2357,12 @@ section[id] {
 }
 
 .ts-pill-mono {
+  flex: none;
   padding: 2px 8px;
   font-family: var(--font-mono);
   font-size: 0.71875rem;
   color: var(--ink-2);
+  white-space: nowrap;
   background: var(--sunken);
   border: 1px solid var(--line);
   border-radius: 999px;
@@ -2382,11 +2378,11 @@ section[id] {
   min-height: 44px;
   padding: 10px 12px;
   margin: 0;
-  overflow-wrap: anywhere;
   font-family: var(--font-mono);
   font-size: 0.78125rem;
   line-height: 1.5;
   color: var(--cmd-ink);
+  overflow-wrap: anywhere;
   white-space: pre-wrap;
   background: rgb(255 255 255 / 0.04);
   border: 1px solid var(--cmd-line);
@@ -2546,11 +2542,13 @@ section[id] {
 
 .ts-badge {
   display: inline-flex;
+  flex: none;
   align-items: center;
   padding: 2px 9px;
   font-family: var(--font-mono);
   font-size: 0.71875rem;
   font-weight: 600;
+  white-space: nowrap;
   border-radius: 999px;
 }
 
@@ -2590,13 +2588,13 @@ section[id] {
   gap: 2px;
 }
 
-.ts-node-meta b {
+.ts-node-name {
   font-family: var(--font-mono);
   font-size: 0.9375rem;
   color: var(--ink);
 }
 
-.ts-node-meta span {
+.ts-node-sub {
   font-family: var(--font-mono);
   font-size: 0.75rem;
   color: var(--ink-3);
@@ -2641,7 +2639,7 @@ section[id] {
   opacity: 1;
 }
 
-.ts-metrics > div {
+.ts-metric-cell {
   display: grid;
   gap: 2px;
   padding: 8px 10px;
@@ -2650,13 +2648,13 @@ section[id] {
   border-radius: 8px;
 }
 
-.ts-metrics span {
+.ts-metric-label {
   font-family: var(--font-mono);
   font-size: 0.6875rem;
   color: var(--ink-3);
 }
 
-.ts-metrics b {
+.ts-metric-val {
   font-family: var(--font-mono);
   font-size: 0.875rem;
   font-variant-numeric: tabular-nums;
@@ -2765,10 +2763,10 @@ section[id] {
 }
 
 .ts-qr-url {
-  overflow-wrap: anywhere;
   font-family: var(--font-mono);
   font-size: 0.8125rem;
   color: var(--ink);
+  overflow-wrap: anywhere;
 }
 
 .ts-qr-state {

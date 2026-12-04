@@ -21,20 +21,22 @@ const copy = landingCopy[lang].tailscale
 const { stage } = copy
 const modes: TailscaleMode[] = ['knock', 'ssh', 'baremetal']
 const qrCells = [
-  1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1,
-  1, 0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 0, 1,
-  1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1,
-  1, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 0, 1,
-  1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1,
-  0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0,
-  1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 0, 1, 1,
-  0, 1, 0, 0, 1, 0, 0, 1, 1, 0, 1, 0, 0,
-  1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 0, 1, 1,
-  1, 0, 0, 0, 1, 0, 1, 1, 0, 0, 1, 0, 1,
-  1, 0, 1, 0, 1, 0, 0, 1, 1, 1, 0, 1, 0,
-  1, 0, 0, 0, 1, 0, 1, 0, 0, 1, 1, 0, 1,
-  1, 1, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1
+  '1111101011111',
+  '1000100110001',
+  '1010101010101',
+  '1000101110001',
+  '1111100111111',
+  '0000001000000',
+  '1011011101011',
+  '0100100110100',
+  '1111101011011',
+  '1000101100101',
+  '1010100111010',
+  '1000101001101',
+  '1111101110111'
 ]
+  .join('')
+  .split('')
 ---
 
 <section id="tailscale" class="feature">
@@ -135,8 +137,8 @@ const qrCells = [
             <div class="ts-node-box">
               <div class="ts-node-row">
                 <div class="ts-node-meta">
-                  <b>prod-web-01</b>
-                  <span>100.64.0.2 · ubuntu · alice@tailnet</span>
+                  <b class="ts-node-name">prod-web-01</b>
+                  <span class="ts-node-sub">100.64.0.2 · ubuntu · alice@tailnet</span>
                 </div>
                 <span class="ts-badge ts-badge-ok">{stage.knock.whoisBadge}</span>
               </div>
@@ -145,17 +147,17 @@ const qrCells = [
                 <b class="ts-sas-chip">Z1T-T1D</b>
               </div>
               <div class="ts-metrics" data-ts-metrics>
-                <div>
-                  <span>CPU</span>
-                  <b data-ts-cpu data-live="14%">—</b>
+                <div class="ts-metric-cell">
+                  <span class="ts-metric-label">CPU</span>
+                  <b class="ts-metric-val" data-ts-cpu data-live="14%">—</b>
                 </div>
-                <div>
-                  <span>MEM</span>
-                  <b data-ts-mem data-live="42%">—</b>
+                <div class="ts-metric-cell">
+                  <span class="ts-metric-label">MEM</span>
+                  <b class="ts-metric-val" data-ts-mem data-live="42%">—</b>
                 </div>
-                <div>
-                  <span>RTT</span>
-                  <b data-ts-rtt data-live="1.8 ms">—</b>
+                <div class="ts-metric-cell">
+                  <span class="ts-metric-label">RTT</span>
+                  <b class="ts-metric-val" data-ts-rtt data-live="1.8 ms">—</b>
                 </div>
               </div>
               <div class="ts-card-foot">
@@ -201,8 +203,8 @@ const qrCells = [
             <div class="ts-node-box">
               <div class="ts-node-row">
                 <div class="ts-node-meta">
-                  <b>ssh-node-01</b>
-                  <span>100.64.0.3 · linux · root@100.64.0.3:22</span>
+                  <b class="ts-node-name">ssh-node-01</b>
+                  <span class="ts-node-sub">100.64.0.3 · linux · root@100.64.0.3:22</span>
                 </div>
                 <span class="ts-badge ts-badge-ok">{stage.ssh.ready}</span>
               </div>
@@ -329,7 +331,7 @@ const qrCells = [
             </div>
             <div class="ts-qr-wrap">
               <div class="ts-qr" aria-hidden="true">
-                {qrCells.map((cell) => <i class:list={{ on: cell === 1 }} />)}
+                {qrCells.map((cell) => <i class:list={{ on: cell === '1' }} />)}
               </div>
               <div class="ts-qr-info">
                 <b class="ts-qr-url">https://{stage.baremetal.urlLabel}</b>

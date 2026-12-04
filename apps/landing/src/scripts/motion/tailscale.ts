@@ -3,6 +3,65 @@ import { onArrival, reduced, sleep } from './stage'
 type Mode = 'baremetal' | 'knock' | 'ssh'
 
 const KNOCK_CMD = 'install.sh agent --tailscale'
+const CPU_SAMPLES = ['14%', '17%', '12%', '19%', '15%']
+const MEM_SAMPLES = ['42%', '42%', '43%', '42%', '41%']
+const RTT_SAMPLES = ['1.8 ms', '1.6 ms', '2.1 ms', '1.7 ms', '1.9 ms']
+
+function setText(el: HTMLElement | null, value: string | undefined): void {
+  if (el) {
+    el.textContent = value ?? ''
+  }
+}
+
+function setActionButton(
+  button: HTMLButtonElement | null,
+  label: HTMLElement | null,
+  text: string | undefined,
+  disabled: boolean,
+  complete: boolean
+): void {
+  if (button) {
+    button.disabled = disabled
+    button.toggleAttribute('data-complete', complete)
+  }
+  setText(label, text)
+}
+
+function toggleItems(items: HTMLElement[], on: boolean, done: boolean): void {
+  for (const item of items) {
+    item.toggleAttribute('data-on', on)
+    item.toggleAttribute('data-done', done)
+  }
+}
+
+async function typeCommand(el: HTMLElement | null, command: string, alive: () => boolean): Promise<boolean> {
+  if (!el) {
+    return true
+  }
+  for (let i = 1; i <= command.length; i += 1) {
+    if (!alive()) {
+      return false
+    }
+    el.textContent = command.slice(0, i)
+    await sleep(22)
+  }
+  return alive()
+}
+
+async function advanceSteps(items: HTMLElement[], delayMs: number, alive: () => boolean): Promise<boolean> {
+  for (const item of items) {
+    if (!alive()) {
+      return false
+    }
+    item.setAttribute('data-on', '')
+    await sleep(delayMs)
+    if (!alive()) {
+      return false
+    }
+    item.setAttribute('data-done', '')
+  }
+  return alive()
+}
 
 export function mountTailscale(): void {
   const stage = document.querySelector<HTMLElement>('tailscale-stage')
@@ -59,21 +118,12 @@ export function mountTailscale(): void {
     if (reduced) {
       return
     }
-    const cpuSamples = ['14%', '17%', '12%', '19%', '15%']
-    const memSamples = ['42%', '42%', '43%', '42%', '41%']
-    const rttSamples = ['1.8 ms', '1.6 ms', '2.1 ms', '1.7 ms', '1.9 ms']
     let tick = 0
     metricsTimer = window.setInterval(() => {
-      tick = (tick + 1) % cpuSamples.length
-      if (cpuEl) {
-        cpuEl.textContent = cpuSamples[tick]
-      }
-      if (memEl) {
-        memEl.textContent = memSamples[tick]
-      }
-      if (rttEl) {
-        rttEl.textContent = rttSamples[tick]
-      }
+      tick = (tick + 1) % CPU_SAMPLES.length
+      setText(cpuEl, CPU_SAMPLES[tick])
+      setText(memEl, MEM_SAMPLES[tick])
+      setText(rttEl, RTT_SAMPLES[tick])
     }, 1800)
   }
 
@@ -92,131 +142,78 @@ export function mountTailscale(): void {
     pill.style.setProperty('--right', `${pill.offsetWidth - left - selected.offsetWidth}px`)
   }
 
+  const setInboxBadge = (online: boolean): void => {
+    if (!inboxBadge) {
+      return
+    }
+    inboxBadge.textContent = online ? (inboxBadge.dataset.online ?? '') : (inboxBadge.dataset.pending ?? '')
+    inboxBadge.classList.toggle('ts-badge-ok', online)
+    inboxBadge.classList.toggle('ts-badge-warn', !online)
+  }
+
   const resetKnock = (): void => {
     stopMetrics()
     knockApproved = false
     stage.dataset.phase = 'idle'
-    if (cmdEl) {
-      cmdEl.textContent = reduced ? KNOCK_CMD : '\u00A0'
-    }
-    if (cpuEl) {
-      cpuEl.textContent = '—'
-    }
-    if (memEl) {
-      memEl.textContent = '—'
-    }
-    if (rttEl) {
-      rttEl.textContent = '—'
-    }
-    for (const step of knockSteps) {
-      step.toggleAttribute('data-on', reduced)
-      step.removeAttribute('data-done')
-    }
+    setText(cmdEl, reduced ? KNOCK_CMD : '\u00A0')
+    setText(cpuEl, '—')
+    setText(memEl, '—')
+    setText(rttEl, '—')
+    toggleItems(knockSteps, reduced, false)
     sasBox?.toggleAttribute('data-on', reduced)
     inboxCard?.toggleAttribute('data-arrived', reduced)
     inboxCard?.removeAttribute('data-online')
-    if (inboxBadge) {
-      inboxBadge.textContent = inboxBadge.dataset.pending ?? ''
-      inboxBadge.classList.remove('ts-badge-ok')
-      inboxBadge.classList.add('ts-badge-warn')
-    }
-    if (knockPipeText && knockPipe) {
-      knockPipeText.textContent = knockPipe.dataset.whois ?? ''
-    }
-    if (knockStatus) {
-      knockStatus.textContent = knockStatus.dataset.pending ?? ''
-    }
-    if (approveBtn && approveLabel) {
-      approveBtn.disabled = false
-      approveBtn.removeAttribute('data-complete')
-      approveLabel.textContent = approveBtn.dataset.idle ?? ''
-    }
+    setInboxBadge(false)
+    setText(knockPipeText, knockPipe?.dataset.whois)
+    setText(knockStatus, knockStatus?.dataset.pending)
+    setActionButton(approveBtn, approveLabel, approveBtn?.dataset.idle, false, false)
   }
 
   const applyKnockApproved = (): void => {
     knockApproved = true
     stage.dataset.phase = 'online'
-    for (const step of knockSteps) {
-      step.setAttribute('data-on', '')
-      step.setAttribute('data-done', '')
-    }
+    toggleItems(knockSteps, true, true)
     sasBox?.setAttribute('data-on', '')
     inboxCard?.setAttribute('data-arrived', '')
     inboxCard?.setAttribute('data-online', '')
-    if (inboxBadge) {
-      inboxBadge.textContent = inboxBadge.dataset.online ?? ''
-      inboxBadge.classList.remove('ts-badge-warn')
-      inboxBadge.classList.add('ts-badge-ok')
-    }
-    if (knockPipeText && knockPipe) {
-      knockPipeText.textContent = knockPipe.dataset.approved ?? ''
-    }
-    if (knockStatus) {
-      knockStatus.textContent = knockStatus.dataset.approved ?? ''
-    }
-    if (approveBtn && approveLabel) {
-      approveBtn.disabled = true
-      approveBtn.setAttribute('data-complete', '')
-      approveLabel.textContent = approveBtn.dataset.done ?? ''
-    }
-    if (cpuEl) {
-      cpuEl.textContent = cpuEl.dataset.live ?? '14%'
-    }
-    if (memEl) {
-      memEl.textContent = memEl.dataset.live ?? '42%'
-    }
-    if (rttEl) {
-      rttEl.textContent = rttEl.dataset.live ?? '1.8 ms'
-    }
+    setInboxBadge(true)
+    setText(knockPipeText, knockPipe?.dataset.approved)
+    setText(knockStatus, knockStatus?.dataset.approved)
+    setActionButton(approveBtn, approveLabel, approveBtn?.dataset.done, true, true)
+    setText(cpuEl, cpuEl?.dataset.live ?? '14%')
+    setText(memEl, memEl?.dataset.live ?? '42%')
+    setText(rttEl, rttEl?.dataset.live ?? '1.8 ms')
     startMetrics()
   }
 
   const playKnock = async (token: number, autoApprove: boolean): Promise<void> => {
+    const alive = (): boolean => token === runToken
     resetKnock()
     if (reduced) {
       return
     }
     stage.dataset.phase = 'active'
-    if (knockPipeText && knockPipe) {
-      knockPipeText.textContent = knockPipe.dataset.knocking ?? ''
-    }
-    if (cmdEl) {
-      for (let i = 1; i <= KNOCK_CMD.length; i += 1) {
-        if (token !== runToken) {
-          return
-        }
-        cmdEl.textContent = KNOCK_CMD.slice(0, i)
-        await sleep(22)
-      }
+    setText(knockPipeText, knockPipe?.dataset.knocking)
+    if (!(await typeCommand(cmdEl, KNOCK_CMD, alive))) {
+      return
     }
     await sleep(220)
-    for (const step of knockSteps) {
-      if (token !== runToken) {
-        return
-      }
-      step.setAttribute('data-on', '')
-      await sleep(340)
-      step.setAttribute('data-done', '')
-    }
-    if (token !== runToken) {
+    if (!(await advanceSteps(knockSteps, 340, alive))) {
       return
     }
     sasBox?.setAttribute('data-on', '')
-    if (knockPipeText && knockPipe) {
-      knockPipeText.textContent = knockPipe.dataset.whois ?? ''
-    }
+    setText(knockPipeText, knockPipe?.dataset.whois)
     await sleep(260)
-    if (token !== runToken) {
+    if (!alive()) {
       return
     }
     inboxCard?.setAttribute('data-arrived', '')
     stage.dataset.phase = 'ready'
     if (autoApprove) {
       await sleep(2200)
-      if (token !== runToken || knockApproved) {
-        return
+      if (alive() && !knockApproved) {
+        applyKnockApproved()
       }
-      applyKnockApproved()
     }
   }
 
@@ -226,138 +223,96 @@ export function mountTailscale(): void {
     for (const line of sshLines) {
       line.toggleAttribute('data-on', reduced)
     }
-    if (sshPipeText && sshPipe) {
-      sshPipeText.textContent = sshPipe.dataset.hostkey ?? ''
-    }
-    if (sshStatus) {
-      sshStatus.textContent = sshStatus.dataset.idle ?? ''
-    }
-    if (deployBtn && deployLabel) {
-      deployBtn.disabled = false
-      deployBtn.removeAttribute('data-complete')
-      deployLabel.textContent = deployBtn.dataset.idle ?? ''
-    }
+    setText(sshPipeText, sshPipe?.dataset.hostkey)
+    setText(sshStatus, sshStatus?.dataset.idle)
+    setActionButton(deployBtn, deployLabel, deployBtn?.dataset.idle, false, false)
+  }
+
+  const completeSsh = (): void => {
+    stage.dataset.phase = 'online'
+    setText(sshPipeText, sshPipe?.dataset.online)
+    setText(sshStatus, sshStatus?.dataset.done)
+    setActionButton(deployBtn, deployLabel, deployBtn?.dataset.done, false, true)
   }
 
   const playSsh = async (token: number): Promise<void> => {
+    const alive = (): boolean => token === runToken
     resetSsh()
     if (reduced) {
-      stage.dataset.phase = 'online'
-      if (sshStatus) {
-        sshStatus.textContent = sshStatus.dataset.done ?? ''
-      }
-      if (sshPipeText && sshPipe) {
-        sshPipeText.textContent = sshPipe.dataset.online ?? ''
-      }
-      if (deployBtn && deployLabel) {
-        deployBtn.setAttribute('data-complete', '')
-        deployLabel.textContent = deployBtn.dataset.done ?? ''
-      }
+      completeSsh()
       return
     }
     stage.dataset.phase = 'active'
-    if (deployBtn && deployLabel) {
-      deployBtn.disabled = true
-      deployLabel.textContent = deployBtn.dataset.busy ?? ''
-    }
-    if (sshStatus) {
-      sshStatus.textContent = sshStatus.dataset.deploying ?? ''
-    }
+    setActionButton(deployBtn, deployLabel, deployBtn?.dataset.busy, true, false)
+    setText(sshStatus, sshStatus?.dataset.deploying)
     for (const [index, line] of sshLines.entries()) {
-      if (token !== runToken) {
+      if (!alive()) {
         return
       }
-      if (index === 1 && sshPipeText && sshPipe) {
-        sshPipeText.textContent = sshPipe.dataset.install ?? ''
+      if (index === 1) {
+        setText(sshPipeText, sshPipe?.dataset.install)
       }
       await sleep(index === 0 ? 280 : 520)
-      if (token !== runToken) {
+      if (!alive()) {
         return
       }
       line.setAttribute('data-on', '')
     }
-    if (token !== runToken) {
-      return
-    }
-    stage.dataset.phase = 'online'
-    if (sshPipeText && sshPipe) {
-      sshPipeText.textContent = sshPipe.dataset.online ?? ''
-    }
-    if (sshStatus) {
-      sshStatus.textContent = sshStatus.dataset.done ?? ''
-    }
-    if (deployBtn && deployLabel) {
-      deployBtn.disabled = false
-      deployBtn.setAttribute('data-complete', '')
-      deployLabel.textContent = deployBtn.dataset.done ?? ''
+    if (alive()) {
+      completeSsh()
     }
   }
 
   const resetBaremetal = (): void => {
     stopMetrics()
     stage.dataset.phase = 'idle'
-    for (const step of bmSteps) {
-      step.toggleAttribute('data-on', reduced)
-      step.toggleAttribute('data-done', reduced)
-    }
+    toggleItems(bmSteps, reduced, reduced)
     iosCard?.toggleAttribute('data-paired', reduced)
-    if (iosStatus) {
-      iosStatus.textContent = reduced ? (iosStatus.dataset.paired ?? '') : (iosStatus.dataset.waiting ?? '')
-    }
-    if (bmBtn && bmLabel) {
-      bmBtn.disabled = false
-      bmBtn.toggleAttribute('data-complete', reduced)
-      bmLabel.textContent = reduced ? (bmBtn.dataset.done ?? '') : (bmBtn.dataset.idle ?? '')
-    }
+    setText(iosStatus, reduced ? iosStatus?.dataset.paired : iosStatus?.dataset.waiting)
+    setActionButton(bmBtn, bmLabel, reduced ? bmBtn?.dataset.done : bmBtn?.dataset.idle, false, reduced)
   }
 
   const playBaremetal = async (token: number): Promise<void> => {
+    const alive = (): boolean => token === runToken
     resetBaremetal()
     if (reduced) {
       stage.dataset.phase = 'online'
       return
     }
     stage.dataset.phase = 'active'
-    if (bmBtn && bmLabel) {
-      bmBtn.disabled = true
-      bmLabel.textContent = bmBtn.dataset.busy ?? ''
-    }
-    for (const step of bmSteps) {
-      if (token !== runToken) {
-        return
-      }
-      step.setAttribute('data-on', '')
-      await sleep(560)
-      if (token !== runToken) {
-        return
-      }
-      step.setAttribute('data-done', '')
-    }
-    if (token !== runToken) {
+    setActionButton(bmBtn, bmLabel, bmBtn?.dataset.busy, true, false)
+    if (!(await advanceSteps(bmSteps, 560, alive))) {
       return
     }
     stage.dataset.phase = 'online'
     iosCard?.setAttribute('data-paired', '')
-    if (iosStatus) {
-      iosStatus.textContent = iosStatus.dataset.paired ?? ''
+    setText(iosStatus, iosStatus?.dataset.paired)
+    setActionButton(bmBtn, bmLabel, bmBtn?.dataset.done, false, true)
+  }
+
+  const startMode = (mode: Mode, token: number, autoApprove: boolean): void => {
+    if (mode === 'knock') {
+      playKnock(token, autoApprove)
+    } else if (mode === 'ssh') {
+      playSsh(token)
+    } else {
+      playBaremetal(token)
     }
-    if (bmBtn && bmLabel) {
-      bmBtn.disabled = false
-      bmBtn.setAttribute('data-complete', '')
-      bmLabel.textContent = bmBtn.dataset.done ?? ''
+  }
+
+  const resetMode = (mode: Mode): void => {
+    if (mode === 'knock') {
+      resetKnock()
+    } else if (mode === 'ssh') {
+      resetSsh()
+    } else {
+      resetBaremetal()
     }
   }
 
   const runCurrentMode = (autoApprove: boolean): void => {
     runToken += 1
-    const token = runToken
-    if (activeMode === 'knock') {
-      void playKnock(token, autoApprove)
-    } else if (activeMode === 'ssh') {
-      void playSsh(token)
-    } else {
-      void playBaremetal(token)
-    }
+    startMode(activeMode, runToken, autoApprove)
   }
 
   const selectMode = (mode: Mode, focus: boolean): void => {
@@ -372,13 +327,7 @@ export function mountTailscale(): void {
     activeMode = mode
     stage.dataset.mode = mode
     stage.dataset.switched = ''
-    if (mode === 'knock') {
-      resetKnock()
-    } else if (mode === 'ssh') {
-      resetSsh()
-    } else {
-      resetBaremetal()
-    }
+    resetMode(mode)
     for (const tab of tabs) {
       const selected = tab.dataset.tsTab === mode
       tab.setAttribute('aria-selected', String(selected))
@@ -394,13 +343,7 @@ export function mountTailscale(): void {
       panel.inert = !isActive
     }
     placePill()
-    if (mode === 'knock') {
-      void playKnock(token, false)
-    } else if (mode === 'ssh') {
-      void playSsh(token)
-    } else {
-      void playBaremetal(token)
-    }
+    startMode(mode, token, false)
   }
 
   const keys: Record<string, (index: number) => number> = {
@@ -438,12 +381,12 @@ export function mountTailscale(): void {
 
   deployBtn?.addEventListener('click', () => {
     runToken += 1
-    void playSsh(runToken)
+    playSsh(runToken)
   })
 
   bmBtn?.addEventListener('click', () => {
     runToken += 1
-    void playBaremetal(runToken)
+    playBaremetal(runToken)
   })
 
   replayBtn?.addEventListener('click', () => {

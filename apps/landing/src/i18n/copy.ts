@@ -104,8 +104,8 @@ interface TailscaleCopy extends FeatureCopy {
     modes: Record<TailscaleMode, string>
     ssh: {
       deploy: string
-      deploying: string
       deployed: string
+      deploying: string
       hostKeys: string
       optIn: string
       pipeHostKey: string
@@ -244,9 +244,9 @@ export interface LandingCopy {
   network: FeatureCopy
   scenes: ScenesCopy
   security: SecurityCopy
-  tailscale: TailscaleCopy
   /** Alternative text of the product captures. */
   shots: Record<ShotName, string>
+  tailscale: TailscaleCopy
 }
 
 const zh: LandingCopy = {
