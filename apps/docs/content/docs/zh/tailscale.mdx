@@ -1,10 +1,48 @@
 ---
 title: Tailscale 集成
-description: 通过私有 Tailnet 接入 Agent、宿主机 tailscaled 状态观测、Tailscale 与 Headscale 控制面全局视图、回环身份认证以及 HTTPS Sidecar 部署。
+description: LocalAPI 零密钥设备发现、Web 交互式登录、WhoIs 验身自动敲门收件箱、宿主机 tailscaled 状态观测、控制面视图、回环身份认证与 HTTPS Sidecar 部署。
 icon: Network
 ---
 
-ServerBee 在 Agent、Server、Web 控制台与 iOS 客户端中原生支持 [Tailscale](https://tailscale.com) 与自建 [Headscale](https://headscale.net) 网络。你可以让监控通信完全不暴露在公网之上，观测每台主机的 WireGuard 对端路径（`Direct` 直连与 `DERP` 中继），将 Tailnet 设备清单与已接入服务器自动关联，并通过 `*.ts.net` HTTPS 私密发布监控面板。
+ServerBee 在 Agent、Server、Web 控制台与 iOS 客户端中原生支持 [Tailscale](https://tailscale.com) 与自建 [Headscale](https://headscale.net) 网络。你可以让监控通信完全不暴露在公网之上，免 API Key 自动发现同网设备，通过可复用的无码 `--tailscale` 命令配合 WhoIs 与 6 位 SAS 核对码一键审批接入，观测每台主机的 WireGuard 对端路径（`Direct` 直连与 `DERP` 中继），并通过 `*.ts.net` HTTPS 私密发布监控面板。
+
+## 零密钥 LocalAPI 发现与自动敲门接入
+
+只要 Server 宿主机运行了 `tailscaled`（或在 Docker 中挂载共享 Unix Socket），ServerBee 即可在 **设置 → Tailscale** 与 **服务器 → 添加服务器 → Tailscale 自动发现** 中开启两套零密钥接入流，原生同时支持官方 Tailscale 与自建 Headscale。
+
+### 本机节点状态与 Web 交互式登录
+
+在 **设置 → Tailscale** 顶部的 **本机 Tailscale 节点连接** 卡片会查询 `GET /api/tailscale/local/status` 并实时展示守护进程状态：
+
+- **已连接（LocalAPI）**：展示 Tailnet 名称、本机 MagicDNS、HTTPS 就绪标记、在线对端数量、推导出的 `server_tailnet_url` 与直连敲门地址 `knock_url`，并提供 **允许同 Tailnet 自动发现与 Agent 自动敲门** 快捷开关。
+- **零密钥设备目录**：即使未配置任何控制平面 API 密钥，`GET /api/tailscale/overview` 也会自动降级读取本机 `tailscaled` 对端列表（`source: "localapi"`），所有同网设备均可直接在 **设置 → Tailscale** 和 **添加服务器** 中浏览。
+- **Web 一键交互式登录**：当本地 `tailscaled` 处于 `NeedsLogin` / `Stopped` 且 Socket 可写时，管理员可直接点击 **登录 Tailscale**（`POST /api/tailscale/local/login`，可选展开填写 Headscale 自定义 `control_url` 与主机名 `hostname`），页面内联展示授权链接与可扫描二维码，并在浏览器完成授权后自动切换为已连接状态。
+- **只读 Socket 排查指引**：若 `tailscaled.sock` 以只读（`:ro`）挂载或当前系统用户缺少 operator 权限，界面会禁用登录按钮并直接提供可复制的修复命令（Linux 宿主机执行 `sudo tailscale set --operator=$USER`，或移除 Docker Compose 中的 `:ro`）。
+
+### 自动敲门与待批准收件箱（`agent --tailscale`）
+
+无需为每台机器反复生成 10 分钟过期注册码，你可以用同一条永久固定、不含任何敏感码的通用命令批量部署 Agent（可直接写入 cloud-init 或装机脚本）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ZingerLittleBee/ServerBee/main/deploy/install.sh | sudo bash -s -- agent --tailscale
+```
+
+WhoIs 验身自动敲门的完整流程：
+
+1. **自动发现 Server**：启用 `--tailscale`（`tailscale.discover = true`）后，Agent 会读取本机 `tailscaled` 在线对端并探测 `GET /.well-known/serverbee`（优先探测带 `tag:serverbee-server` 标签或主机名匹配 `serverbee*` 的节点）。Server 仅对 Tailnet CGNAT/ULA 或回环地址响应该端点，不会向公网暴露任何指纹。
+2. **ADR-0004 凭证暂存与直连 WhoIs 验身**：敲门前，Agent 先生成并将 `proposed_run_token` 原子写入本地 `agent.toml`，再通过直连 Tailnet IP 向 `POST /api/agent/tailscale-knock` 发起敲门。Server 直接读取底层 TCP 源 IP（严格忽略 `X-Forwarded-For` / `Forwarded`）调用本机 `/localapi/v0/whois` 校验真实节点身份，立即计算 Argon2 哈希并丢弃明文。
+3. **6 位 SAS 核对码与实时推送**：Agent 终端与 **添加服务器 → Tailscale 自动发现** 收件箱会基于 `(tailscale_ip, proposed_run_token)` 独立计算出一致的 6 位 Crockford Base32 核对码（`XXX-XXX`）。新敲门会经 WebSocket（`tailscale_discovery_changed`）实时推送，并在侧边栏与服务器列表工具栏展示待批准角标。
+4. **单条批准、批量批准与重装冲突保护**：
+   - 管理员可单条 **批准接入**（支持批准前自定义名称、分组、标签与备注）、**拒绝**，或勾选多台无冲突节点执行 **批量批准**。
+   - **重装 / 重复节点冲突保护**：当敲门节点与已有服务器匹配同一 Tailnet IP、MagicDNS 或主机名时，收件箱会以琥珀色高亮警示、禁止将其纳入批量批准，并要求管理员显式二选一：**平滑重新注册原服务器**（完整保留历史指标、告警规则与计费信息，并安全下线旧连接）或 **作为全新服务器创建**。
+
+<Callout type="info">
+**Docker `tailscale serve` 部署提示：**由于 `tailscale serve` 通过 `127.0.0.1` 反向代理 Web 流量，同时使用 `tailscale serve` 与自动敲门时，请配置 `SERVERBEE_TAILSCALE__KNOCK_LISTEN=0.0.0.0:9528`（`tailscale.knock_listen`），使 Agent 可直连 Tailnet IP 完成 WhoIs 身份校验。
+</Callout>
+
+### 设备点选预填（Tailnet 专属一次性注册码）
+
+你也可以在 **添加服务器 → Tailscale 自动发现** 中点击任意在线未关联设备的 **预填生成命令**（或在 **设置 → Tailscale** 的设备表中点击 **添加为服务器**）。系统会自动预填主机名与清洗后的 ACL 标签、自动开启 Tailnet 服务地址并生成标准一次性注册命令，同时在命令下方展示实时上线状态条，Agent 接入后即刻切换为绿色上线提示。
 
 ## 通过 Tailnet 连接 Agent
 
@@ -197,12 +235,14 @@ services:
       - tailscale
     volumes:
       - serverbee-data:/data
-      - tailscale-sock:/var/run/tailscale:ro
+      - tailscale-sock:/var/run/tailscale
     environment:
       - SERVERBEE_SERVER__LISTEN=127.0.0.1:9527
       - SERVERBEE_SERVER__DATA_DIR=/data
       - SERVERBEE_AUTH__SECURE_COOKIE=true
       - SERVERBEE_TAILSCALE__SOCKET_PATH=/var/run/tailscale/tailscaled.sock
+      - SERVERBEE_TAILSCALE__DISCOVERY_ENABLED=true
+      - SERVERBEE_TAILSCALE__KNOCK_LISTEN=0.0.0.0:9528
       - SERVERBEE_TAILSCALE__AUTH_ENABLED=${SERVERBEE_TAILSCALE__AUTH_ENABLED:-false}
       - SERVERBEE_TAILSCALE__AUTO_PROVISION_ROLE=${SERVERBEE_TAILSCALE__AUTO_PROVISION_ROLE:-}
     healthcheck:

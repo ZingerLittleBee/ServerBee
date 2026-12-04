@@ -1,10 +1,48 @@
 ---
 title: Tailscale Integration
-description: Private Tailnet enrollment, host tailscaled observability, Tailscale and Headscale control-plane views, loopback authentication, and HTTPS sidecar deployment.
+description: Zero-key LocalAPI peer discovery, interactive web login, WhoIs-verified auto-knock enrollment, host tailscaled observability, control-plane views, loopback authentication, and HTTPS sidecar deployment.
 icon: Network
 ---
 
-ServerBee integrates natively with [Tailscale](https://tailscale.com) and self-hosted [Headscale](https://headscale.net) networks across the Agent, Server, Web Dashboard, and iOS companion app. You can keep monitoring traffic completely off the public internet, inspect per-host WireGuard peer paths (`Direct` vs `DERP`), correlate your Tailnet device inventory with enrolled servers, and publish the dashboard privately over `*.ts.net` HTTPS.
+ServerBee integrates natively with [Tailscale](https://tailscale.com) and self-hosted [Headscale](https://headscale.net) networks across the Agent, Server, Web Dashboard, and iOS companion app. You can keep monitoring traffic completely off the public internet, discover Tailnet peers without an API key, enroll Agents using a reusable code-free `--tailscale` command with WhoIs + 6-character SAS verification, inspect per-host WireGuard peer paths (`Direct` vs `DERP`), and publish the dashboard privately over `*.ts.net` HTTPS.
+
+## Zero-Key LocalAPI Discovery & Auto-Knock Enrollment
+
+When `tailscaled` runs on the Server host (or alongside `serverbee-server` via a shared Unix socket in Docker), ServerBee unlocks two zero-key onboarding workflows in **Settings → Tailscale** and **Servers → Add Server → Tailscale Discovery** — compatible with both official Tailscale and self-hosted Headscale.
+
+### Local Node Status & Interactive Web Login
+
+In **Settings → Tailscale**, the **Local Tailscale Node** card queries `GET /api/tailscale/local/status` and surfaces the host daemon's real-time state:
+
+- **Connected (LocalAPI)**: Displays the Tailnet name, self MagicDNS hostname, HTTPS readiness, online peer count, derived `server_tailnet_url`, direct `knock_url`, and an inline **Allow Tailnet auto-discovery and agent auto-knock** toggle.
+- **Zero-key device inventory**: Even when no Control Plane API key is configured, `GET /api/tailscale/overview` automatically falls back to local `tailscaled` peers (`source: "localapi"`) so all Tailnet devices appear in **Settings → Tailscale** and **Add Server → Tailscale Discovery**.
+- **Interactive web login**: When `tailscaled` is in `NeedsLogin` / `Stopped` and the socket is writable, administrators can click **Log in to Tailscale** (`POST /api/tailscale/local/login`) — optionally specifying a custom Headscale `control_url` or node `hostname` — to display the Tailscale authorization link and a scannable QR code inline. Once approved in the browser, ServerBee transitions to Connected automatically.
+- **Read-only socket handling**: If `tailscaled.sock` is mounted read-only (`:ro`) or the Server OS user lacks operator permission, interactive login is disabled and the UI shows exact remediation steps (`sudo tailscale set --operator=$USER` on Linux hosts, or removing `:ro` from `tailscale-sock:/var/run/tailscale` in Docker Compose).
+
+### Auto-Knock & Discovery Inbox (`agent --tailscale`)
+
+Instead of generating a fresh 10-minute enrollment code for every machine, you can deploy Agents across your Tailnet with one permanent, code-free command (safe to reuse in cloud-init or provisioning scripts):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ZingerLittleBee/ServerBee/main/deploy/install.sh | sudo bash -s -- agent --tailscale
+```
+
+How the WhoIs-verified auto-knock flow works:
+
+1. **Automatic Server discovery**: On startup with `--tailscale` (`tailscale.discover = true`), the Agent reads its local `tailscaled` peers and probes `GET /.well-known/serverbee` (prioritizing peers tagged `tag:serverbee-server` or named `serverbee*`). The Server only answers `/.well-known/serverbee` to Tailnet CGNAT/ULA or loopback callers so nothing is exposed to the public internet.
+2. **ADR-0004 token staging & direct WhoIs knock**: Before knocking, the Agent generates and persists a local `proposed_run_token` in `agent.toml`, then sends `POST /api/agent/tailscale-knock` directly to the Server's Tailnet IP (`knock_url`). The Server verifies the TCP peer IP (ignoring `X-Forwarded-For` / `Forwarded`) against local `/localapi/v0/whois`, hashes the token immediately, and discards plaintext.
+3. **6-character SAS verification & approval**: Both the Agent terminal and the **Add Server → Tailscale Discovery** inbox compute the same deterministic 6-character Crockford Base32 SAS code (`XXX-XXX`) from `(tailscale_ip, proposed_run_token)`. New knocks appear live via WebSocket (`tailscale_discovery_changed`) with a pending badge in the sidebar and Servers toolbar.
+4. **1-click, batch, and conflict-safe approval**:
+   - Administrators can **Approve** (with optional custom name, group, tags, or remark), **Reject**, or **Batch Approve** multiple non-conflicting nodes at once.
+   - **Reinstall / duplicate conflict protection**: If a knocking node matches an existing ServerBee server by Tailnet IP, MagicDNS, or hostname, ServerBee highlights it in amber, excludes it from batch approval, and requires an explicit two-way choice: **Re-enroll existing server** (preserves metrics history, alert rules, and billing while fencing the previous connection) or **Create as a new server**.
+
+<Callout type="info">
+**Docker `tailscale serve` deployments:** Because `tailscale serve` proxies web traffic over `127.0.0.1`, set `SERVERBEE_TAILSCALE__KNOCK_LISTEN=0.0.0.0:9528` (`tailscale.knock_listen`) when combining `tailscale serve` with auto-knock so Agents can knock directly over the Tailnet IP and pass WhoIs verification.
+</Callout>
+
+### Peer Prefill (Manual Offer over Tailnet)
+
+You can also click **Prefill & generate** on any online unlinked Tailnet device in **Add Server → Tailscale Discovery** (or **Add as Server** in **Settings → Tailscale**). ServerBee prefills the hostname and sanitized ACL tags, enables the Tailnet Server URL toggle automatically, issues a standard one-time enrollment command, and displays a live connection bar that transitions to online as soon as the Agent connects.
 
 ## Connecting Agents Over a Tailnet
 
@@ -197,12 +235,14 @@ services:
       - tailscale
     volumes:
       - serverbee-data:/data
-      - tailscale-sock:/var/run/tailscale:ro
+      - tailscale-sock:/var/run/tailscale
     environment:
       - SERVERBEE_SERVER__LISTEN=127.0.0.1:9527
       - SERVERBEE_SERVER__DATA_DIR=/data
       - SERVERBEE_AUTH__SECURE_COOKIE=true
       - SERVERBEE_TAILSCALE__SOCKET_PATH=/var/run/tailscale/tailscaled.sock
+      - SERVERBEE_TAILSCALE__DISCOVERY_ENABLED=true
+      - SERVERBEE_TAILSCALE__KNOCK_LISTEN=0.0.0.0:9528
       - SERVERBEE_TAILSCALE__AUTH_ENABLED=${SERVERBEE_TAILSCALE__AUTH_ENABLED:-false}
       - SERVERBEE_TAILSCALE__AUTO_PROVISION_ROLE=${SERVERBEE_TAILSCALE__AUTO_PROVISION_ROLE:-}
     healthcheck:

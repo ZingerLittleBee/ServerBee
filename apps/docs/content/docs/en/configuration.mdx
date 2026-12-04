@@ -129,6 +129,10 @@ Configures the Server's [Tailscale & Headscale integration](/en/docs/tailscale) 
 | `SERVERBEE_TAILSCALE__API_KEY` | `""` | Read-only Tailscale API access token (`tskey-api-...`) or Headscale API key. Never returned in plaintext by `GET /api/tailscale/config` |
 | `SERVERBEE_TAILSCALE__PREFERRED_SERVER_URL` | `""` | Explicit Tailnet URL for this Server (e.g. `https://serverbee.tailnet-name.ts.net`), powering the **Add Server** Tailnet URL switch |
 | `SERVERBEE_TAILSCALE__SOCKET_PATH` | `""` | Custom Unix socket path for a local `tailscaled` daemon on the Server host. Empty probes standard `/var/run/tailscale/tailscaled.sock`, `/run/tailscale/tailscaled.sock`, and `/var/run/tailscaled.socket` paths |
+| `SERVERBEE_TAILSCALE__DISCOVERY_ENABLED` | `true` | Enable LocalAPI zero-key peer discovery and WhoIs-verified Agent auto-knock (`/.well-known/serverbee` and `/api/agent/tailscale-knock`) |
+| `SERVERBEE_TAILSCALE__KNOCK_LISTEN` | `""` | Optional direct Tailnet listener address (e.g. `0.0.0.0:9528`) so Agent knocks preserve the real Tailnet source IP for WhoIs verification when main web traffic passes through `tailscale serve` loopback proxy |
+| `SERVERBEE_TAILSCALE__KNOCK_TTL_SECS` | `600` | Pending Discovery Inbox knock TTL in seconds (clamped to `60`–`3600`) |
+| `SERVERBEE_TAILSCALE__KNOCK_MAX_PENDING` | `100` | Maximum concurrent pending entries in the Discovery Inbox (clamped to `1`–`500`) |
 | `SERVERBEE_TAILSCALE__AUTH_ENABLED` | `false` | Accept `Tailscale-User-Login` over loopback from `tailscale serve`. Rejected unless the TCP peer is loopback (`127.0.0.1` / `::1`) and no `X-Forwarded-For` / `Forwarded` headers are present |
 | `SERVERBEE_TAILSCALE__AUTO_PROVISION_ROLE` | `""` | Auto-provision role on first Tailscale Serve login: `""` (disabled) or `"member"`. Never auto-provisions `"admin"` |
 
@@ -189,7 +193,7 @@ Agent top-level keys use single underscore. Nested keys use `__` (double undersc
 
 | Environment Variable | Default | Description |
 |---------------------|---------|-------------|
-| `SERVERBEE_SERVER_URL` | -- (required) | Server HTTP base URL (e.g. `http://your-server:9527`). Agent appends API paths automatically |
+| `SERVERBEE_SERVER_URL` | `""` | Server HTTP base URL (e.g. `http://your-server:9527`). Required for standard enrollment; optional when `SERVERBEE_TAILSCALE__DISCOVER=true` (`--tailscale`) auto-discovers the Server over Tailnet |
 | `SERVERBEE_ENROLLMENT_CODE` | `""` | One-time enrollment offer shown when a Server is added or re-enrollment begins. Single-use and short-lived (default 10 min). Only used when `token` is empty |
 
 #### Common
@@ -201,6 +205,7 @@ Agent top-level keys use single underscore. Nested keys use `__` (double undersc
 | `SERVERBEE_COLLECTOR__ENABLE_TEMPERATURE` | `true` | Enable CPU temperature monitoring |
 | `SERVERBEE_COLLECTOR__EXCLUDE_TAILSCALE_TRAFFIC` | `true` | Exclude virtual `tailscale*` TUN interfaces (e.g. `tailscale0`) from aggregate host network speed and transfer counters so WireGuard overlay traffic is not double-counted with physical NICs |
 | `SERVERBEE_TAILSCALE__SOCKET_PATH` | `""` | Custom Unix socket path for the host `tailscaled` LocalAPI (`GET /localapi/v0/status`). Empty probes standard socket paths and falls back to `tailscale status --json` |
+| `SERVERBEE_TAILSCALE__DISCOVER` | `false` | Enable Tailnet Server auto-discovery and WhoIs-verified auto-knock enrollment (same as passing `--tailscale` on the CLI) |
 | `SERVERBEE_FILE__ENABLED` | `false` | Enable file management on this agent |
 | `SERVERBEE_FILE__ROOT_PATHS` | `[]` | Allowed root paths (Figment array syntax `["/home","/var/log"]` or comma-separated `/home,/var/log`). Empty rejects all file operations |
 | `SERVERBEE_CAPABILITIES__ALLOW` | `[]` | Capability keys to enable on top of the default set (`CAP_DEFAULT = 3900`), e.g. `["terminal","file"]`. Valid keys: `terminal`, `exec`, `upgrade`, `ping_icmp`, `ping_tcp`, `ping_http`, `file`, `docker`, `security_events`, `firewall_block`, `ip_quality`, `tailscale`. See [Capabilities](/en/docs/capabilities) |
@@ -406,6 +411,10 @@ Configures the global Tailnet / Headscale control-plane client and optional Tail
 | `api_key` | string | `""` | Read-only Tailscale API access token or Headscale API key (never returned in GET responses) |
 | `preferred_server_url` | string | `""` | Preferred Tailnet URL for this Server, offered as a switch in **Add Server** |
 | `socket_path` | string | `""` | Custom Unix socket path for a local `tailscaled` daemon on the Server host |
+| `discovery_enabled` | bool | `true` | Enable LocalAPI zero-key peer discovery and WhoIs-verified Agent auto-knock |
+| `knock_listen` | string | `""` | Optional dedicated listener address (e.g. `"0.0.0.0:9528"`) for direct Tailnet knocks when main HTTP listens on loopback behind `tailscale serve` |
+| `knock_ttl_secs` | u64 | `600` | Discovery Inbox pending knock TTL in seconds (`60`–`3600`) |
+| `knock_max_pending` | usize | `100` | Maximum concurrent pending knock entries in the Discovery Inbox (`1`–`500`) |
 | `auth_enabled` | bool | `false` | Accept `Tailscale-User-Login` only from loopback (`127.0.0.1` / `::1`) connections without `X-Forwarded-For` / `Forwarded` headers |
 | `auto_provision_role` | string | `""` | Auto-create role for unmatched Tailscale Serve users: `""` (disabled) or `"member"` (`"admin"` is never auto-provisioned) |
 
@@ -446,7 +455,7 @@ By default, the Server calls [ipapi.is](https://ipapi.is/developers.html) anonym
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `server_url` | string | **required** | URL of the ServerBee server (e.g., `http://10.0.0.1:9527`) |
+| `server_url` | string | `""` | URL of the ServerBee server (e.g., `http://10.0.0.1:9527`). Required for standard enrollment; optional when `tailscale.discover = true` (`--tailscale`) |
 | `token` | string | `""` | Agent authentication token. When enrollment is needed, the Agent generates and persists this token before claiming the offer; the Server stores only its hash |
 | `enrollment_code` | string | `""` | One-time enrollment offer from Add Server or the Server's Agent Authority actions (used only when `token` is empty; consumed on first successful claim) |
 
@@ -464,6 +473,7 @@ By default, the Server calls [ipapi.is](https://ipapi.is/developers.html) anonym
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `socket_path` | string | `""` | Custom Unix domain socket path for querying the host `tailscaled` LocalAPI (`GET /localapi/v0/status`). When empty, the Agent probes `/var/run/tailscale/tailscaled.sock`, `/run/tailscale/tailscaled.sock`, and `/var/run/tailscaled.socket`, falling back to `tailscale status --json` |
+| `discover` | bool | `false` | Enable Tailnet Server auto-discovery and WhoIs-verified auto-knock enrollment when unenrolled (equivalent to `--tailscale`) |
 
 ### `[file]` -- File Management
 

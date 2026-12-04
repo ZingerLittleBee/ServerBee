@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { TFunction } from 'i18next'
-import { CalendarIcon, Copy, Plus } from 'lucide-react'
-import { type FormEvent, useReducer } from 'react'
+import { ArrowLeft, CalendarIcon, CheckCircle2, Copy, ExternalLink, Loader2, Network, Plus } from 'lucide-react'
+import { type FormEvent, useEffect, useReducer, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import {
@@ -10,6 +10,8 @@ import {
   DEFAULT_AGENT_CAPABILITY_KEYS,
   resolveAgentCapabilitySelection
 } from '@/components/server/agent-capability-picker'
+import { TailscaleDiscoveryTab } from '@/components/server/tailscale-discovery-tab'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Calendar } from '@/components/ui/calendar'
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -17,18 +19,30 @@ import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { subscribeBrowserMessage } from '@/hooks/use-servers-ws'
 import { api } from '@/lib/api-client'
 import type {
   CreateServerRequest,
   CreateServerResponse,
   EnrollmentIssueResponse,
   EnrollmentOfferResponse,
+  LocalTailscaleStatusResponse,
   ServerGroup,
-  TailnetOverviewResponse
+  TailnetDeviceItem,
+  TailnetOverviewResponse,
+  TailscaleDiscoveryListResponse
 } from '@/lib/api-schema'
 import { refreshServerCatalog } from '@/lib/server-catalog'
+import { sanitizeTailscaleTags } from '@/lib/tailscale-types'
 import { cn } from '@/lib/utils'
 import { randomUUID } from '@/lib/uuid'
+
+export interface AddServerPrefill {
+  name?: string
+  tags?: string[]
+  useTailnetUrl?: boolean
+}
 
 const TAG_SPLIT_RE = /[\s,]+/
 const TAG_VALID_RE = /^[A-Za-z0-9_.-]+$/
@@ -150,6 +164,7 @@ interface AddServerFormState {
   issued: CreateServerResponse | null
   name: string
   onboardingRequestId: string
+  prefilledFromTailscale: boolean
   price: string
   publicRemark: string
   remark: string
@@ -177,6 +192,7 @@ function initialAddServerFormState(): AddServerFormState {
     issued: null,
     name: '',
     onboardingRequestId: randomUUID(),
+    prefilledFromTailscale: false,
     price: '',
     publicRemark: '',
     remark: '',
@@ -212,6 +228,23 @@ function addServerFormReducer(state: AddServerFormState, action: AddServerFormAc
   }
 }
 
+function formatOfferCountdown(expiresAt: string, nowMs: number): { expired: boolean; text: string } {
+  const target = Date.parse(expiresAt)
+  if (Number.isNaN(target)) {
+    return { expired: false, text: '' }
+  }
+  const diffSecs = Math.floor((target - nowMs) / 1000)
+  if (diffSecs <= 0) {
+    return { expired: true, text: '00:00' }
+  }
+  const mins = Math.floor(diffSecs / 60)
+  const secs = diffSecs % 60
+  return {
+    expired: false,
+    text: `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+  }
+}
+
 function AddServerIssuedView({
   enrollment,
   installCommand,
@@ -219,6 +252,8 @@ function AddServerIssuedView({
   onClose,
   onCopy,
   onToggleTailnetUrl,
+  serverId,
+  serverName,
   t,
   tailnetServerUrl,
   useTailnetUrl
@@ -229,10 +264,47 @@ function AddServerIssuedView({
   onClose: () => void
   onCopy: (value: string) => void
   onToggleTailnetUrl: (checked: boolean) => void
+  serverId: string
+  serverName: string
   t: TFunction
   tailnetServerUrl: string
   useTailnetUrl: boolean
 }) {
+  const [connected, setConnected] = useState(false)
+  const [nowMs, setNowMs] = useState(() => Date.now())
+
+  useEffect(() => {
+    setConnected(false)
+  }, [serverId])
+
+  useEffect(() => {
+    if (connected) {
+      return
+    }
+    const timer = setInterval(() => setNowMs(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [connected])
+
+  useEffect(() => {
+    const unsubOnline = subscribeBrowserMessage('server_online', (msg) => {
+      if (msg.server_id === serverId) {
+        setConnected(true)
+      }
+    })
+    const unsubAuth = subscribeBrowserMessage('agent_authority_changed', (msg) => {
+      const authority = msg.agent_authority as { status?: string } | undefined
+      if (msg.server_id === serverId && authority?.status === 'claimed') {
+        setConnected(true)
+      }
+    })
+    return () => {
+      unsubOnline()
+      unsubAuth()
+    }
+  }, [serverId])
+
+  const countdown = formatOfferCountdown(enrollment.expires_at, nowMs)
+
   return (
     <>
       <DialogBody className="space-y-5">
@@ -308,6 +380,49 @@ function AddServerIssuedView({
             </ol>
           </div>
         </div>
+
+        {connected ? (
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2.5 text-emerald-700 text-xs dark:text-emerald-300">
+            <div className="flex items-center gap-2 font-medium">
+              <CheckCircle2 aria-hidden="true" className="size-4 shrink-0" />
+              <span>
+                {t('add_server.live_connected', {
+                  defaultValue: '{{name}} connected and online',
+                  name: serverName || serverId
+                })}
+              </span>
+            </div>
+            <Button
+              nativeButton={false}
+              onClick={onClose}
+              render={<a href={`/servers/${serverId}?range=realtime`} />}
+              size="xs"
+              variant="outline"
+            >
+              {t('add_server.view_server', { defaultValue: 'View server' })}
+              <ExternalLink aria-hidden="true" className="size-3" />
+            </Button>
+          </div>
+        ) : (
+          <div className="flex items-center justify-between gap-3 rounded-lg border bg-muted/40 px-3.5 py-2.5 text-muted-foreground text-xs">
+            <div className="flex items-center gap-2">
+              <Loader2 aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
+              <span>
+                {t('add_server.live_waiting', {
+                  defaultValue: 'Waiting for {{name}} to connect…',
+                  name: serverName || serverId
+                })}
+              </span>
+            </div>
+            {countdown.text && (
+              <span className="shrink-0 font-mono tabular-nums">
+                {countdown.expired
+                  ? t('add_server.live_expired', { defaultValue: 'Expired' })
+                  : countdown.text}
+              </span>
+            )}
+          </div>
+        )}
       </DialogBody>
 
       <DialogFooter>
@@ -547,10 +662,22 @@ function AddServerBillingFields({
   )
 }
 
-export function AddServerDialog({ open, onClose }: { onClose: () => void; open: boolean }) {
+export function AddServerDialog({
+  initialPrefill = null,
+  initialTab,
+  onClose,
+  open
+}: {
+  initialPrefill?: AddServerPrefill | null
+  initialTab?: 'manual' | 'tailscale'
+  onClose: () => void
+  open: boolean
+}) {
   const { t } = useTranslation(['servers', 'common'])
   const queryClient = useQueryClient()
   const [state, dispatch] = useReducer(addServerFormReducer, undefined, initialAddServerFormState)
+  const [activeTab, setActiveTab] = useState<'manual' | 'tailscale'>(initialTab ?? 'manual')
+  const [userPickedTab, setUserPickedTab] = useState(Boolean(initialTab || initialPrefill))
 
   const { data: groups } = useQuery<ServerGroup[]>({
     queryKey: ['server-groups'],
@@ -559,12 +686,77 @@ export function AddServerDialog({ open, onClose }: { onClose: () => void; open: 
     enabled: open
   })
 
-  const { data: tailscaleOverview } = useQuery<TailnetOverviewResponse>({
+  const {
+    data: tailscaleOverview,
+    isFetching: overviewFetching,
+    isLoading: overviewLoading,
+    refetch: refetchOverview
+  } = useQuery<TailnetOverviewResponse>({
     queryKey: ['tailscale', 'overview'],
     queryFn: () => api.get<TailnetOverviewResponse>('/api/tailscale/overview'),
-    staleTime: 60_000,
+    staleTime: 30_000,
     enabled: open
   })
+
+  const { data: localStatus, refetch: refetchLocalStatus } = useQuery<LocalTailscaleStatusResponse>({
+    queryKey: ['tailscale', 'local-status'],
+    queryFn: () => api.get<LocalTailscaleStatusResponse>('/api/tailscale/local/status'),
+    staleTime: 15_000,
+    retry: false,
+    enabled: open
+  })
+
+  const {
+    data: discoveries,
+    isLoading: discoveriesLoading,
+    refetch: refetchDiscoveries
+  } = useQuery<TailscaleDiscoveryListResponse>({
+    queryKey: ['tailscale', 'discoveries'],
+    queryFn: () => api.get<TailscaleDiscoveryListResponse>('/api/tailscale/discoveries'),
+    staleTime: 10_000,
+    retry: false,
+    enabled: open
+  })
+
+  const pendingKnocksCount = Array.isArray(discoveries?.items) ? discoveries.items.length : 0
+  const hasLocalRunning = Boolean(localStatus?.socket_detected && localStatus.backend_state === 'Running')
+  const hasOverviewDevices = Array.isArray(tailscaleOverview?.devices) && tailscaleOverview.devices.length > 0
+  const tailscaleDiscoveryReady = pendingKnocksCount > 0 || hasLocalRunning || hasOverviewDevices
+
+  useEffect(() => {
+    if (!open) {
+      return
+    }
+    if (initialPrefill) {
+      dispatch({
+        type: 'patch',
+        value: {
+          name: initialPrefill.name ?? '',
+          tagsInput: (initialPrefill.tags ?? []).join(', '),
+          useTailnetUrl: Boolean(initialPrefill.useTailnetUrl),
+          prefilledFromTailscale: true
+        }
+      })
+      setActiveTab('manual')
+      setUserPickedTab(true)
+      return
+    }
+    if (initialTab) {
+      setActiveTab(initialTab)
+      setUserPickedTab(true)
+      return
+    }
+    setUserPickedTab(false)
+  }, [initialPrefill, initialTab, open])
+
+  useEffect(() => {
+    if (!open || userPickedTab || initialPrefill || initialTab) {
+      return
+    }
+    if (tailscaleDiscoveryReady) {
+      setActiveTab('tailscale')
+    }
+  }, [initialPrefill, initialTab, open, tailscaleDiscoveryReady, userPickedTab])
 
   const mutation = useMutation({
     mutationFn: (body: CreateServerRequest) => api.post<CreateServerResponse>('/api/servers', body),
@@ -572,13 +764,9 @@ export function AddServerDialog({ open, onClose }: { onClose: () => void; open: 
       dispatch({ type: 'setIssued', value: data })
       try {
         await refreshServerCatalog(queryClient)
-      } catch {
-        // Best-effort: the new row will surface on the next WS full_sync.
-      }
+      } catch {}
     },
     onError: (err: unknown) => {
-      // Backend `AppError` messages are English-only, so keep a localized
-      // headline and demote the raw server text to the description.
       toast.error(t('add_server.generate_failed'), {
         description: err instanceof Error ? err.message : undefined
       })
@@ -615,14 +803,14 @@ export function AddServerDialog({ open, onClose }: { onClose: () => void; open: 
   })
 
   const origin = typeof window !== 'undefined' ? window.location.origin : ''
-  const tailnetServerUrl =
-    typeof tailscaleOverview?.server_tailnet_url === 'string'
-      ? tailscaleOverview.server_tailnet_url.trim().replace(TRAILING_SLASHES_RE, '')
-      : ''
+  const rawTailnetUrl =
+    typeof tailscaleOverview?.server_tailnet_url === 'string' && tailscaleOverview.server_tailnet_url.trim()
+      ? tailscaleOverview.server_tailnet_url
+      : typeof localStatus?.server_tailnet_url === 'string'
+        ? localStatus.server_tailnet_url
+        : ''
+  const tailnetServerUrl = rawTailnetUrl.trim().replace(TRAILING_SLASHES_RE, '')
   const effectiveServerUrl = state.useTailnetUrl && tailnetServerUrl ? tailnetServerUrl : origin
-  // Emit --caps only when the selection differs from the default set; an
-  // omitted flag means "use install.sh's built-in defaults", which keeps the
-  // copy/paste command short for the common case.
   const capabilitySelection = resolveAgentCapabilitySelection(state.selectedCaps)
   const issued = state.issued
   const installCommand = issued?.enrollment
@@ -640,9 +828,7 @@ export function AddServerDialog({ open, onClose }: { onClose: () => void; open: 
     try {
       await navigator.clipboard.writeText(value)
       toast.success(t('add_server.copied'))
-    } catch {
-      // Clipboard access denied
-    }
+    } catch {}
   }
 
   const reset = () => {
@@ -651,7 +837,31 @@ export function AddServerDialog({ open, onClose }: { onClose: () => void; open: 
 
   const handleClose = () => {
     reset()
+    setUserPickedTab(false)
+    setActiveTab('manual')
     onClose()
+  }
+
+  const handlePrefillDevice = (device: TailnetDeviceItem) => {
+    const cleanTags = sanitizeTailscaleTags(device.tags)
+    dispatch({
+      type: 'patch',
+      value: {
+        name: device.hostname || device.name,
+        tagsInput: cleanTags.join(', '),
+        useTailnetUrl: Boolean(tailnetServerUrl),
+        prefilledFromTailscale: true,
+        onboardingRequestId: randomUUID()
+      }
+    })
+    setUserPickedTab(true)
+    setActiveTab('manual')
+  }
+
+  const handleRefreshDiscovery = () => {
+    refetchOverview().catch(() => undefined)
+    refetchLocalStatus().catch(() => undefined)
+    refetchDiscoveries().catch(() => undefined)
   }
 
   const buildBody = (trimmedName: string, tags: string[]): CreateServerRequest => {
@@ -690,6 +900,8 @@ export function AddServerDialog({ open, onClose }: { onClose: () => void; open: 
 
   const submitDisabled = mutation.isPending || !state.name.trim()
   const replayOffer = issued?.outstanding_offer ?? null
+  const inIssuedOrReplay = Boolean(issued?.enrollment || issued?.replayed)
+  const showTailscaleView = !inIssuedOrReplay && activeTab === 'tailscale'
 
   return (
     <Dialog
@@ -700,10 +912,39 @@ export function AddServerDialog({ open, onClose }: { onClose: () => void; open: 
       }}
       open={open}
     >
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className={cn(showTailscaleView ? 'sm:max-w-2xl' : 'sm:max-w-lg')}>
         <DialogHeader>
           <DialogTitle>{t('add_server.title')}</DialogTitle>
         </DialogHeader>
+
+        {!inIssuedOrReplay && (
+          <Tabs
+            onValueChange={(value) => {
+              setUserPickedTab(true)
+              setActiveTab(value as 'manual' | 'tailscale')
+            }}
+            value={activeTab}
+          >
+            <TabsList className="w-full">
+              <TabsTrigger value="tailscale">
+                <Network aria-hidden="true" className="size-3.5" />
+                <span>{t('add_server.tab_tailscale', { defaultValue: 'Tailscale Discovery' })}</span>
+                {pendingKnocksCount > 0 && (
+                  <Badge
+                    className="ml-1 h-4 border-amber-500/40 bg-amber-500/15 px-1.5 text-[10px] text-amber-800 tabular-nums dark:text-amber-300"
+                    variant="outline"
+                  >
+                    {pendingKnocksCount}
+                  </Badge>
+                )}
+              </TabsTrigger>
+              <TabsTrigger value="manual">
+                <Plus aria-hidden="true" className="size-3.5" />
+                <span>{t('add_server.tab_manual', { defaultValue: 'Manual' })}</span>
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
+        )}
 
         {issued?.enrollment && (
           <AddServerIssuedView
@@ -713,6 +954,8 @@ export function AddServerDialog({ open, onClose }: { onClose: () => void; open: 
             onClose={handleClose}
             onCopy={copy}
             onToggleTailnetUrl={(checked) => dispatch({ type: 'patch', value: { useTailnetUrl: checked } })}
+            serverId={issued.server_id}
+            serverName={state.name.trim()}
             t={t}
             tailnetServerUrl={tailnetServerUrl}
             useTailnetUrl={state.useTailnetUrl}
@@ -751,10 +994,69 @@ export function AddServerDialog({ open, onClose }: { onClose: () => void; open: 
             </DialogFooter>
           </>
         )}
-        {!(issued?.enrollment || issued?.replayed) && (
+        {showTailscaleView && (
+          <>
+            <DialogBody>
+              <TailscaleDiscoveryTab
+                discoveries={discoveries}
+                discoveriesLoading={discoveriesLoading}
+                groups={groups}
+                localStatus={localStatus}
+                onCloseDialog={handleClose}
+                onPrefillDevice={handlePrefillDevice}
+                onRefresh={handleRefreshDiscovery}
+                onSwitchManual={() => {
+                  setUserPickedTab(true)
+                  setActiveTab('manual')
+                }}
+                overview={tailscaleOverview}
+                overviewFetching={overviewFetching}
+                overviewLoading={overviewLoading}
+              />
+            </DialogBody>
+            <DialogFooter>
+              <Button onClick={handleClose} type="button" variant="outline">
+                {t('add_server.done')}
+              </Button>
+            </DialogFooter>
+          </>
+        )}
+        {!inIssuedOrReplay && activeTab === 'manual' && (
           <form className="flex min-h-0 flex-1 flex-col gap-4" onSubmit={handleSubmit}>
             <DialogBody className="space-y-4">
-              <p className="text-muted-foreground text-sm">{t('add_server.description')}</p>
+              {state.prefilledFromTailscale ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-xs">
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="font-medium text-emerald-700 dark:text-emerald-400">
+                      {t('add_server.prefilled_banner_title', {
+                        defaultValue: 'Prefilled from Tailnet device'
+                      })}
+                    </p>
+                    {tailnetServerUrl && state.useTailnetUrl && (
+                      <p className="truncate font-mono text-[11px] text-muted-foreground">
+                        {t('add_server.prefilled_tailnet_url', {
+                          defaultValue: 'Tailnet Server URL enabled: {{url}}',
+                          url: tailnetServerUrl
+                        })}
+                      </p>
+                    )}
+                  </div>
+                  <Button
+                    onClick={() => {
+                      setUserPickedTab(true)
+                      setActiveTab('tailscale')
+                    }}
+                    size="xs"
+                    type="button"
+                    variant="ghost"
+                  >
+                    <ArrowLeft aria-hidden="true" className="size-3" />
+                    {t('add_server.back_to_tailscale', { defaultValue: 'Back to Tailscale' })}
+                  </Button>
+                </div>
+              ) : (
+                <p className="text-muted-foreground text-sm">{t('add_server.description')}</p>
+              )}
 
               <AddServerBasicFields dispatch={dispatch} groups={groups} state={state} t={t} />
               <AddServerBillingFields dispatch={dispatch} state={state} t={t} />

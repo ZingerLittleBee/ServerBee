@@ -1,11 +1,14 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, PlugZap, Save, XCircle } from 'lucide-react'
+import { CheckCircle2, ChevronDown, PlugZap, Save, XCircle } from 'lucide-react'
 import { type FormEvent, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { CollapsibleContent } from '@/components/ui/collapsible-content'
+import { Collapsible } from '@/components/ui/collapsible-root'
+import { CollapsibleTrigger } from '@/components/ui/collapsible-trigger'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
@@ -17,19 +20,24 @@ import type {
   TestTailscaleConfigRequest,
   UpdateTailscaleConfigRequest
 } from '@/lib/api-schema'
+import { cn } from '@/lib/utils'
 
 const AUTO_PROVISION_DISABLED_VALUE = '__disabled__'
 
 interface TailscaleConfigSectionProps {
   config: TailscaleAdminConfigResponse | undefined
+  defaultCollapsed?: boolean
   isLoading: boolean
 }
 
-export function TailscaleConfigSection({ config, isLoading }: TailscaleConfigSectionProps) {
+export function TailscaleConfigSection({ config, defaultCollapsed = false, isLoading }: TailscaleConfigSectionProps) {
   const { t } = useTranslation('tailscale')
   const queryClient = useQueryClient()
 
+  const [open, setOpen] = useState(!defaultCollapsed)
+  const [hasToggled, setHasToggled] = useState(false)
   const [enabled, setEnabled] = useState(false)
+  const [discoveryEnabled, setDiscoveryEnabled] = useState(true)
   const [provider, setProvider] = useState('tailscale')
   const [apiBaseUrl, setApiBaseUrl] = useState('https://api.tailscale.com')
   const [tailnet, setTailnet] = useState('-')
@@ -40,10 +48,17 @@ export function TailscaleConfigSection({ config, isLoading }: TailscaleConfigSec
   const [testResult, setTestResult] = useState<TailscaleConnectionTestResponse | null>(null)
 
   useEffect(() => {
+    if (!hasToggled) {
+      setOpen(!defaultCollapsed)
+    }
+  }, [defaultCollapsed, hasToggled])
+
+  useEffect(() => {
     if (!config) {
       return
     }
     setEnabled(config.enabled)
+    setDiscoveryEnabled(config.discovery_enabled ?? true)
     setProvider(config.provider || 'tailscale')
     setApiBaseUrl(config.api_base_url || 'https://api.tailscale.com')
     setTailnet(config.tailnet || '-')
@@ -60,6 +75,8 @@ export function TailscaleConfigSection({ config, isLoading }: TailscaleConfigSec
       setApiKey('')
       queryClient.setQueryData(['tailscale', 'config'], updated)
       queryClient.invalidateQueries({ queryKey: ['tailscale', 'overview'] }).catch(() => undefined)
+      queryClient.invalidateQueries({ queryKey: ['tailscale', 'local-status'] }).catch(() => undefined)
+      queryClient.invalidateQueries({ queryKey: ['tailscale', 'discoveries'] }).catch(() => undefined)
       toast.success(t('settings.savedToast'))
     },
     onError: (err: unknown) => {
@@ -92,6 +109,7 @@ export function TailscaleConfigSection({ config, isLoading }: TailscaleConfigSec
     const trimmedKey = apiKey.trim()
     saveMutation.mutate({
       enabled,
+      discovery_enabled: discoveryEnabled,
       provider,
       api_base_url: apiBaseUrl.trim() || 'https://api.tailscale.com',
       tailnet: tailnet.trim() || '-',
@@ -114,27 +132,66 @@ export function TailscaleConfigSection({ config, isLoading }: TailscaleConfigSec
 
   return (
     <Card>
-      <CardHeader>
-        <CardTitle>{t('settings.adminCardTitle')}</CardTitle>
-        <CardDescription>{t('settings.adminCardDescription')}</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <form className="space-y-6" onSubmit={handleSubmit}>
-          <div className="flex items-center justify-between gap-4">
-            <div className="space-y-0.5">
-              <label className="font-medium text-sm" htmlFor="tailscale-enabled">
-                {t('settings.enabledLabel')}
-              </label>
-              <p className="text-muted-foreground text-xs">{t('settings.enabledHint')}</p>
+      <Collapsible
+        onOpenChange={(next) => {
+          setHasToggled(true)
+          setOpen(next)
+        }}
+        open={open}
+      >
+        <CardHeader className="flex flex-row items-start justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <CardTitle>{t('settings.adminCardTitle')}</CardTitle>
+              <Badge variant="outline">{t('settings.optionalBadge')}</Badge>
             </div>
-            <Switch
-              aria-label={t('settings.enabledLabel')}
-              checked={enabled}
-              disabled={isLoading}
-              id="tailscale-enabled"
-              onCheckedChange={(checked) => setEnabled(Boolean(checked))}
-            />
+            <CardDescription>{t('settings.adminCardDescription')}</CardDescription>
           </div>
+          <CollapsibleTrigger
+            render={
+              <Button size="sm" type="button" variant="ghost">
+                <ChevronDown aria-hidden="true" className={cn('size-4 transition-transform', open && 'rotate-180')} />
+                {open ? t('settings.collapse') : t('settings.expand')}
+              </Button>
+            }
+          />
+        </CardHeader>
+        <CollapsibleContent>
+          <CardContent>
+            <form className="space-y-6" onSubmit={handleSubmit}>
+              <div className="flex items-center justify-between gap-4">
+                <div className="space-y-0.5">
+                  <label className="font-medium text-sm" htmlFor="tailscale-discovery-enabled">
+                    {t('settings.discoveryEnabledLabel')}
+                  </label>
+                  <p className="text-muted-foreground text-xs">{t('settings.discoveryEnabledHint')}</p>
+                </div>
+                <Switch
+                  aria-label={t('settings.discoveryEnabledLabel')}
+                  checked={discoveryEnabled}
+                  disabled={isLoading}
+                  id="tailscale-discovery-enabled"
+                  onCheckedChange={(checked) => setDiscoveryEnabled(Boolean(checked))}
+                />
+              </div>
+
+              <Separator />
+
+              <div className="flex items-center justify-between gap-4">
+                <div className="space-y-0.5">
+                  <label className="font-medium text-sm" htmlFor="tailscale-enabled">
+                    {t('settings.enabledLabel')}
+                  </label>
+                  <p className="text-muted-foreground text-xs">{t('settings.enabledHint')}</p>
+                </div>
+                <Switch
+                  aria-label={t('settings.enabledLabel')}
+                  checked={enabled}
+                  disabled={isLoading}
+                  id="tailscale-enabled"
+                  onCheckedChange={(checked) => setEnabled(Boolean(checked))}
+                />
+              </div>
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
@@ -337,6 +394,8 @@ export function TailscaleConfigSection({ config, isLoading }: TailscaleConfigSec
           </div>
         </form>
       </CardContent>
+        </CollapsibleContent>
+      </Collapsible>
     </Card>
   )
 }

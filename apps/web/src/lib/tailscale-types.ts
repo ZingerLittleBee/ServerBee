@@ -54,6 +54,114 @@ export interface ServerTailscaleStatusResponse {
   tailscale_tailnet?: string | null
 }
 
+export interface LocalTailscaleSelfNode {
+  dns_name?: string | null
+  hostname: string
+  https_ready: boolean
+  online: boolean
+  stable_id?: string | null
+  tags: string[]
+  tailnet_name?: string | null
+  tailscale_ips: string[]
+}
+
+export interface LocalTailscaleStatusResponse {
+  auth_url?: string | null
+  backend_state: string
+  discovery_enabled: boolean
+  error?: string | null
+  knock_url?: string | null
+  online_peer_count: number
+  peer_count: number
+  pending_knocks_count: number
+  self_node?: LocalTailscaleSelfNode | null
+  server_tailnet_url?: string | null
+  socket_detected: boolean
+  socket_path?: string | null
+  socket_writable: boolean
+}
+
+export interface LocalTailscaleLoginRequest {
+  control_url?: string
+  hostname?: string
+}
+
+export interface LocalTailscaleLoginResponse {
+  already_running: boolean
+  auth_url?: string | null
+  backend_state: string
+  message?: string | null
+}
+
+export interface TailscaleDiscoveryItem {
+  agent_version?: string | null
+  arch?: string | null
+  capabilities?: number | null
+  conflict_server_id?: string | null
+  conflict_server_name?: string | null
+  conflict_server_online: boolean
+  created_at: string
+  dns_name?: string | null
+  expires_at: string
+  hostname: string
+  knock_id: string
+  os?: string | null
+  remote_addr: string
+  sas_code: string
+  stable_id: string
+  tags: string[]
+  tailscale_ipv4?: string | null
+  tailscale_ipv6?: string | null
+  user_display_name?: string | null
+  user_login?: string | null
+}
+
+export interface TailscaleDiscoveryListResponse {
+  discovery_enabled: boolean
+  items: TailscaleDiscoveryItem[]
+}
+
+export interface ApproveTailscaleKnockRequest {
+  group_id?: string
+  mode?: 'create_new' | 're_enroll'
+  name?: string
+  remark?: string
+  tags?: string[]
+  target_server_id?: string
+}
+
+export interface ApproveTailscaleKnockResponse {
+  knock_id: string
+  mode: string
+  server_id: string
+  server_name: string
+}
+
+export interface BatchApproveTailscaleKnocksRequest {
+  group_id?: string
+  knock_ids: string[]
+  tags?: string[]
+}
+
+export interface BatchApproveFailure {
+  knock_id: string
+  reason: string
+}
+
+export interface BatchApproveTailscaleKnocksResponse {
+  approved: ApproveTailscaleKnockResponse[]
+  failed: BatchApproveFailure[]
+}
+
+export interface RejectTailscaleKnockRequest {
+  reason?: string
+}
+
+export interface RejectTailscaleKnockResponse {
+  knock_id: string
+  rejected: boolean
+}
+
 export interface TailnetDeviceItem {
   addresses: string[]
   authorized: boolean
@@ -68,6 +176,9 @@ export interface TailnetDeviceItem {
   name: string
   online?: boolean | null
   os?: string | null
+  pending_knock_id?: string | null
+  ssh_ready?: boolean
+  stable_id?: string | null
   tags: string[]
 }
 
@@ -78,9 +189,13 @@ export interface TailnetOverviewResponse {
   expiring_keys_count: number
   fetched_at?: string | null
   linked_servers: number
+  local_backend_state?: string | null
+  local_socket_detected?: boolean
   online_devices: number
+  pending_knocks_count?: number
   provider: string
   server_tailnet_url?: string | null
+  source?: string
   tailnet: string
   total_devices: number
 }
@@ -89,6 +204,7 @@ export interface TailscaleAdminConfigResponse {
   api_base_url: string
   auth_enabled: boolean
   auto_provision_role: string
+  discovery_enabled?: boolean
   enabled: boolean
   has_api_key: boolean
   preferred_server_url: string
@@ -101,6 +217,7 @@ export interface UpdateTailscaleConfigRequest {
   api_key?: string | null
   auth_enabled?: boolean
   auto_provision_role?: string
+  discovery_enabled?: boolean
   enabled: boolean
   preferred_server_url?: string | null
   provider: string
@@ -172,4 +289,24 @@ export function splitTailscaleIps(ips: string[]): { ipv4: string | null; ipv6: s
     }
   }
   return { ipv4, ipv6 }
+}
+
+const TAILSCALE_TAG_PREFIX_RE = /^tag:/i
+const SERVER_TAG_VALID_RE = /^[A-Za-z0-9_.-]+$/
+
+export function sanitizeTailscaleTags(tags: string[]): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const raw of tags) {
+    const cleaned = raw.trim().replace(TAILSCALE_TAG_PREFIX_RE, '').slice(0, 16)
+    if (!(cleaned && SERVER_TAG_VALID_RE.test(cleaned)) || seen.has(cleaned)) {
+      continue
+    }
+    seen.add(cleaned)
+    result.push(cleaned)
+    if (result.length >= 8) {
+      break
+    }
+  }
+  return result
 }
