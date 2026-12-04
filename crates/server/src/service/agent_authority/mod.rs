@@ -11,6 +11,7 @@ use sea_orm::{
 use serverbee_common::types::{
     AgentAuthorityStateSummary, AgentAuthorityStatus, OutstandingEnrollmentSummary,
 };
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::entity::{agent_authority_event, enrollment_offer, server};
@@ -593,56 +594,39 @@ impl AgentAuthority {
         Ok(issued)
     }
 
+    pub async fn prepare_tailscale_knock_token(
+        &self,
+        raw_token: &str,
+    ) -> Result<PreparedTailscaleKnockToken, AppError> {
+        let proposed = ProposedRunToken::parse(raw_token).map_err(AppError::BadRequest)?;
+        if let Some(matched) =
+            AuthService::validate_agent_token(&self.db, proposed.expose()).await?
+        {
+            let server_id = ServerId::parse(matched.id).map_err(|error| {
+                AppError::Internal(format!("invalid stored server id: {error}"))
+            })?;
+            return Ok(PreparedTailscaleKnockToken::already_approved(server_id));
+        }
+
+        let token_prefix = proposed.expose()[..8].to_string();
+        let token_sha256: [u8; 32] = Sha256::digest(proposed.expose().as_bytes()).into();
+        let token_hash = AuthService::hash_password_async(proposed.expose()).await?;
+        drop(proposed);
+        Ok(PreparedTailscaleKnockToken::staged(
+            token_hash,
+            token_prefix,
+            token_sha256,
+        ))
+    }
+
     pub(crate) async fn admit_verified_tailscale_knock_tx(
         &self,
         tx: &DatabaseTransaction,
         server: &server::Model,
         input: &AdmitTailscaleKnock,
     ) -> Result<(), AppError> {
-        let now = Utc::now();
-        let mut active_server: server::ActiveModel = server.clone().into();
-        active_server.token_hash = Set(Some(input.pre_hashed_token.token_hash.clone()));
-        active_server.token_prefix = Set(Some(input.pre_hashed_token.token_prefix.clone()));
-        active_server.tailscale_ipv4 = Set(input.metadata.tailscale_ipv4.clone());
-        active_server.tailscale_ipv6 = Set(input.metadata.tailscale_ipv6.clone());
-        active_server.tailscale_dns_name = Set(input.metadata.tailscale_dns_name.clone());
-        active_server.tailscale_tailnet = Set(input.metadata.tailscale_tailnet.clone());
-        active_server.last_remote_addr = Set(input.metadata.remote_addr.clone());
-        active_server.updated_at = Set(now);
-        active_server.update(tx).await.map_err(AppError::from)?;
-
-        let offer_id = Uuid::new_v4().to_string();
-        enrollment_offer::ActiveModel {
-            id: Set(offer_id.clone()),
-            code_hash: Set(format!("ts-knock:{}", input.knock_id)),
-            code_prefix: Set("ts-knock".to_string()),
-            target_server_id: Set(server.id.clone()),
-            created_by: Set(input.actor.offer_creator()),
-            expires_at: Set(input.expires_at),
-            outcome: Set(Some(OfferOutcome::Consumed.as_str().to_string())),
-            terminal_at: Set(Some(now)),
-            successor_offer_id: Set(None),
-            created_at: Set(now),
-        }
-        .insert(tx)
-        .await
-        .map_err(AppError::from)?;
-
-        insert_event(
-            tx,
-            EventInput {
-                server,
-                actor: &input.actor,
-                source: &input.source,
-                offer_id: Some(&offer_id),
-                transition: AuthorityTransition::OfferConsumed,
-                mode: None,
-                offer_outcome: Some(OfferOutcome::Consumed),
-                authority_before: AuthorityStatus::Unclaimed,
-                authority_after: AuthorityStatus::Claimed,
-            },
-        )
-        .await
+        persist_verified_tailscale_knock_tx(tx, server, input, AuthorityStatus::Unclaimed, None)
+            .await
     }
 
     pub async fn admit_verified_tailscale_knock_reenroll(
@@ -683,55 +667,8 @@ impl AgentAuthority {
 
         let server_id = server.id.clone();
         self.agent_manager.remove_connection(&server_id);
-        let now = Utc::now();
-
-        let mut active_server: server::ActiveModel = server.clone().into();
-        active_server.token_hash = Set(Some(input.pre_hashed_token.token_hash.clone()));
-        active_server.token_prefix = Set(Some(input.pre_hashed_token.token_prefix.clone()));
-        active_server.tailscale_ipv4 = Set(input.metadata.tailscale_ipv4.clone());
-        active_server.tailscale_ipv6 = Set(input.metadata.tailscale_ipv6.clone());
-        active_server.tailscale_dns_name = Set(input.metadata.tailscale_dns_name.clone());
-        active_server.tailscale_tailnet = Set(input
-            .metadata
-            .tailscale_tailnet
-            .clone()
-            .or_else(|| server.tailscale_tailnet.clone()));
-        active_server.last_remote_addr = Set(input.metadata.remote_addr.clone());
-        active_server.updated_at = Set(now);
-        active_server.update(&tx).await.map_err(AppError::from)?;
-
-        let offer_id = Uuid::new_v4().to_string();
-        enrollment_offer::ActiveModel {
-            id: Set(offer_id.clone()),
-            code_hash: Set(format!("ts-knock:{}", input.knock_id)),
-            code_prefix: Set("ts-knock".to_string()),
-            target_server_id: Set(server_id.clone()),
-            created_by: Set(input.actor.offer_creator()),
-            expires_at: Set(input.expires_at),
-            outcome: Set(Some(OfferOutcome::Consumed.as_str().to_string())),
-            terminal_at: Set(Some(now)),
-            successor_offer_id: Set(None),
-            created_at: Set(now),
-        }
-        .insert(&tx)
-        .await
-        .map_err(AppError::from)?;
-
-        insert_event(
-            &tx,
-            EventInput {
-                server: &server,
-                actor: &input.actor,
-                source: &input.source,
-                offer_id: Some(&offer_id),
-                transition: AuthorityTransition::OfferConsumed,
-                mode: (before == AuthorityStatus::Claimed).then_some(ReenrollmentMode::Graceful),
-                offer_outcome: Some(OfferOutcome::Consumed),
-                authority_before: before,
-                authority_after: AuthorityStatus::Claimed,
-            },
-        )
-        .await?;
+        let mode = (before == AuthorityStatus::Claimed).then_some(ReenrollmentMode::Graceful);
+        persist_verified_tailscale_knock_tx(&tx, &server, &input, before, mode).await?;
 
         tx.commit().await.map_err(AppError::from)?;
         self.broadcast_authority_state(&server_id, AuthorityStatus::Claimed, None);
@@ -917,6 +854,64 @@ impl PendingAdmission {
             connection_id,
         })
     }
+}
+
+async fn persist_verified_tailscale_knock_tx(
+    tx: &DatabaseTransaction,
+    server: &server::Model,
+    input: &AdmitTailscaleKnock,
+    authority_before: AuthorityStatus,
+    mode: Option<ReenrollmentMode>,
+) -> Result<(), AppError> {
+    let (token_hash, token_prefix) = input.prepared_token.staged_credentials()?;
+    let now = Utc::now();
+    let mut active_server: server::ActiveModel = server.clone().into();
+    active_server.token_hash = Set(Some(token_hash.to_string()));
+    active_server.token_prefix = Set(Some(token_prefix.to_string()));
+    active_server.tailscale_ipv4 = Set(input.metadata.tailscale_ipv4.clone());
+    active_server.tailscale_ipv6 = Set(input.metadata.tailscale_ipv6.clone());
+    active_server.tailscale_dns_name = Set(input.metadata.tailscale_dns_name.clone());
+    active_server.tailscale_tailnet = Set(input
+        .metadata
+        .tailscale_tailnet
+        .clone()
+        .or_else(|| server.tailscale_tailnet.clone()));
+    active_server.last_remote_addr = Set(input.metadata.remote_addr.clone());
+    active_server.updated_at = Set(now);
+    active_server.update(tx).await.map_err(AppError::from)?;
+
+    let offer_id = Uuid::new_v4().to_string();
+    enrollment_offer::ActiveModel {
+        id: Set(offer_id.clone()),
+        code_hash: Set(format!("ts-knock:{}", input.knock_id)),
+        code_prefix: Set("ts-knock".to_string()),
+        target_server_id: Set(server.id.clone()),
+        created_by: Set(input.actor.offer_creator()),
+        expires_at: Set(input.expires_at),
+        outcome: Set(Some(OfferOutcome::Consumed.as_str().to_string())),
+        terminal_at: Set(Some(now)),
+        successor_offer_id: Set(None),
+        created_at: Set(now),
+    }
+    .insert(tx)
+    .await
+    .map_err(AppError::from)?;
+
+    insert_event(
+        tx,
+        EventInput {
+            server,
+            actor: &input.actor,
+            source: &input.source,
+            offer_id: Some(&offer_id),
+            transition: AuthorityTransition::OfferConsumed,
+            mode,
+            offer_outcome: Some(OfferOutcome::Consumed),
+            authority_before,
+            authority_after: AuthorityStatus::Claimed,
+        },
+    )
+    .await
 }
 
 struct PreparedOffer {

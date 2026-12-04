@@ -997,7 +997,7 @@ async fn global_tailscale_config_ssrf_redaction_audit_overview_and_cache() {
             provider: "headscale".into(),
             api_base_url: "http://10.20.30.40:8080".into(),
             tailnet: "default".into(),
-            api_key: None,
+            api_key: Some("hskey-test-lan-key".into()),
             preferred_server_url: None,
             auth_enabled: None,
             auto_provision_role: None,

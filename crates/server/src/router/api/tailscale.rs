@@ -335,10 +335,11 @@ pub async fn test_tailscale_config(
 pub async fn well_known_serverbee(
     State(state): State<Arc<AppState>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
 ) -> Result<Json<WellKnownServerBeeResponse>, AppError> {
     let resp = state
         .tailscale_discovery
-        .well_known(&state.db, &state.tailscale_control, addr)
+        .well_known(&state.db, &state.tailscale_control, addr, &headers)
         .await?;
     Ok(Json(resp))
 }
@@ -354,10 +355,15 @@ pub async fn well_known_serverbee(
 )]
 pub async fn get_local_tailscale_status(
     State(state): State<Arc<AppState>>,
+    Extension(current_user): Extension<CurrentUser>,
 ) -> Result<Json<ApiResponse<LocalTailscaleStatusResponse>>, AppError> {
     let status = state
         .tailscale_discovery
-        .local_status(&state.db, &state.tailscale_control)
+        .local_status(
+            &state.db,
+            &state.tailscale_control,
+            current_user.role == "admin",
+        )
         .await?;
     ok(status)
 }

@@ -1177,15 +1177,16 @@ impl TailscaleControlService {
         Ok(self.effective_config(db).await?.to_admin_response())
     }
 
-    /// Update persisted runtime Tailscale settings. Returns `(response, api_key_modified)`.
     pub async fn update_config(
         &self,
         db: &DatabaseConnection,
         req: UpdateTailscaleConfigRequest,
     ) -> Result<(TailscaleAdminConfigResponse, bool), AppError> {
-        let existing: StoredTailscaleConfig = ConfigService::get_typed(db, CONFIG_KEY_TAILSCALE)
-            .await?
-            .unwrap_or_default();
+        let existing_opt: Option<StoredTailscaleConfig> =
+            ConfigService::get_typed(db, CONFIG_KEY_TAILSCALE).await?;
+        let prev_effective =
+            EffectiveTailscaleConfig::from_layers(&self.base_config, existing_opt.as_ref());
+        let existing = existing_opt.unwrap_or_default();
 
         let provider = validate_provider(&req.provider)?;
         let tailnet = validate_tailnet(&req.tailnet)?;
@@ -1204,12 +1205,6 @@ impl TailscaleControlService {
         } else {
             let parsed = validate_api_base_url(raw_base)?;
             parsed.as_str().trim_end_matches('/').to_string()
-        };
-
-        let (api_key_slot, api_key_modified) = match req.api_key {
-            None => (existing.api_key, false),
-            Some(ref k) if k.is_empty() => (Some(String::new()), true),
-            Some(k) => (Some(k.trim().to_string()), true),
         };
 
         let preferred_server_url = match req.preferred_server_url {
@@ -1261,15 +1256,82 @@ impl TailscaleControlService {
             }
         };
 
+        let effective_auth_mode = normalize_auth_mode_for_provider(
+            auth_mode.as_deref().unwrap_or(&self.base_config.auth_mode),
+            &provider,
+        );
+        let origin_changed = !api_base_url.is_empty()
+            && url_origins_differ(&api_base_url, &prev_effective.api_base_url);
+
+        let (api_key_slot, api_key_modified, oauth_client_secret_slot, oauth_secret_modified) =
+            if origin_changed {
+                let uses_oauth = provider == "tailscale" && effective_auth_mode == "oauth";
+                if uses_oauth {
+                    let secret = req
+                        .oauth_client_secret
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            AppError::BadRequest(
+                                "oauth_client_secret must be provided explicitly when changing api_base_url origin"
+                                    .to_string(),
+                            )
+                        })?
+                        .to_string();
+                    let next_api_key = req
+                        .api_key
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|k| !k.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_default();
+                    (Some(next_api_key), true, Some(secret), true)
+                } else {
+                    let key = req
+                        .api_key
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|k| !k.is_empty())
+                        .ok_or_else(|| {
+                            AppError::BadRequest(
+                                "api_key must be provided explicitly when changing api_base_url origin"
+                                    .to_string(),
+                            )
+                        })?
+                        .to_string();
+                    let next_oauth_secret = req
+                        .oauth_client_secret
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_default();
+                    (Some(key), true, Some(next_oauth_secret), true)
+                }
+            } else {
+                let (api_key_slot, api_key_modified) = match req.api_key {
+                    None => (existing.api_key, false),
+                    Some(ref k) if k.is_empty() => (Some(String::new()), true),
+                    Some(k) => (Some(k.trim().to_string()), true),
+                };
+                let (oauth_client_secret_slot, oauth_secret_modified) =
+                    match req.oauth_client_secret {
+                        None => (existing.oauth_client_secret, false),
+                        Some(ref s) if s.trim().is_empty() => (existing.oauth_client_secret, false),
+                        Some(s) => (Some(s.trim().to_string()), true),
+                    };
+                (
+                    api_key_slot,
+                    api_key_modified,
+                    oauth_client_secret_slot,
+                    oauth_secret_modified,
+                )
+            };
+
         let oauth_client_id = match req.oauth_client_id {
             Some(id) => Some(id.trim().to_string()),
             None => existing.oauth_client_id,
-        };
-
-        let (oauth_client_secret_slot, oauth_secret_modified) = match req.oauth_client_secret {
-            None => (existing.oauth_client_secret, false),
-            Some(ref s) if s.trim().is_empty() => (existing.oauth_client_secret, false),
-            Some(s) => (Some(s.trim().to_string()), true),
         };
 
         let bare_metal_default_tags = match req.bare_metal_default_tags {
@@ -1407,18 +1469,20 @@ impl TailscaleControlService {
             }
         };
 
-        let base_raw = req
+        let req_base = req
             .api_base_url
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&effective.api_base_url);
+            .filter(|s| !s.is_empty());
+        let base_raw = req_base.unwrap_or(&effective.api_base_url);
         if base_raw.is_empty() {
             return Err(AppError::Validation(
                 "api_base_url is required to test connection".to_string(),
             ));
         }
         let base_url = validate_api_base_url(base_raw)?;
+        let origin_changed = req_base.is_some()
+            && url_origins_differ(base_url.as_str(), &effective.api_base_url);
 
         let tailnet_raw = req
             .tailnet
@@ -1441,13 +1505,25 @@ impl TailscaleControlService {
                 .filter(|s| !s.is_empty())
                 .unwrap_or(effective.oauth_client_id.trim())
                 .to_string();
-            let client_secret = req
+            let req_secret = req
                 .oauth_client_secret
                 .as_deref()
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(effective.oauth_client_secret.trim())
-                .to_string();
+                .filter(|s| !s.is_empty());
+            let client_secret = if origin_changed {
+                req_secret
+                    .ok_or_else(|| {
+                        AppError::BadRequest(
+                            "oauth_client_secret must be provided explicitly when testing a different api_base_url origin"
+                                .to_string(),
+                        )
+                    })?
+                    .to_string()
+            } else {
+                req_secret
+                    .unwrap_or(effective.oauth_client_secret.trim())
+                    .to_string()
+            };
             if client_id.is_empty() || client_secret.is_empty() {
                 return Err(AppError::Validation(
                     "oauth_client_id and oauth_client_secret are required when auth_mode is 'oauth'"
@@ -1482,13 +1558,25 @@ impl TailscaleControlService {
                 }
             }
         } else {
-            let api_key = req
+            let req_api_key = req
                 .api_key
                 .as_deref()
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(effective.api_key.trim())
-                .to_string();
+                .filter(|s| !s.is_empty());
+            let api_key = if origin_changed {
+                req_api_key
+                    .ok_or_else(|| {
+                        AppError::BadRequest(
+                            "api_key must be provided explicitly when testing a different api_base_url origin"
+                                .to_string(),
+                        )
+                    })?
+                    .to_string()
+            } else {
+                req_api_key
+                    .unwrap_or(effective.api_key.trim())
+                    .to_string()
+            };
             if api_key.is_empty() {
                 return Err(AppError::Validation(
                     "api_key is required to test connection".to_string(),
@@ -2306,6 +2394,33 @@ pub fn validate_api_base_url(raw: &str) -> Result<Url, AppError> {
     }
     ssrf::reject_literal_unsafe_target(trimmed).map_err(|e| AppError::Validation(e.to_string()))?;
     Ok(url)
+}
+
+fn canonical_url_origin(raw: &str) -> Option<(String, String, u16)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = Url::parse(trimmed).ok()?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    let host = parsed
+        .host_str()?
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    let port = parsed.port_or_known_default()?;
+    Some((scheme, host, port))
+}
+
+fn url_origins_differ(requested: &str, existing: &str) -> bool {
+    match (
+        canonical_url_origin(requested),
+        canonical_url_origin(existing),
+    ) {
+        (Some(a), Some(b)) => a != b,
+        (Some(_), None) => true,
+        _ => false,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3428,6 +3543,12 @@ fn enrich_devices_from_local_status(devices: &mut [TailnetDeviceItem], status: &
             }
             if !peer.id.trim().is_empty() {
                 device.stable_id = Some(peer.id.trim().to_string());
+            }
+            if device.os.as_deref().is_none_or(|o| o.trim().is_empty()) {
+                let peer_os = peer.os.trim();
+                if !peer_os.is_empty() {
+                    device.os = Some(peer_os.to_string());
+                }
             }
         }
     }

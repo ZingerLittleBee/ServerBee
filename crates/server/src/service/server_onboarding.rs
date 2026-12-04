@@ -16,7 +16,7 @@ use crate::entity::{server, server_onboarding_request, server_tag};
 use crate::error::AppError;
 use crate::service::agent_authority::{
     Actor, AdmitTailscaleKnock, AgentAuthority, AuthorityStatus, IssuedOffer, OfferTtl,
-    OutstandingOffer, PreHashedRunToken, RequestSource, ServerId, StateError,
+    OutstandingOffer, PreparedTailscaleKnockToken, RequestSource, ServerId, StateError,
     TailscaleServerMetadata,
 };
 use crate::service::network_probe::NetworkProbeService;
@@ -72,7 +72,7 @@ pub struct OnboardFromTailscaleKnock {
     pub actor_id: String,
     pub source: RequestSource,
     pub profile: ServerProfile,
-    pub pre_hashed_token: PreHashedRunToken,
+    pub prepared_token: PreparedTailscaleKnockToken,
     pub metadata: TailscaleServerMetadata,
     pub knock_id: String,
     pub expires_at: DateTime<Utc>,
@@ -400,7 +400,7 @@ impl ServerOnboarding {
 
         let admit = AdmitTailscaleKnock {
             server_id: server_id.clone(),
-            pre_hashed_token: input.pre_hashed_token,
+            prepared_token: input.prepared_token,
             metadata: input.metadata,
             actor: Actor::User { id: input.actor_id },
             source: input.source,

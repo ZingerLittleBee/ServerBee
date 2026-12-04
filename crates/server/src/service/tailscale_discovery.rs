@@ -1,26 +1,26 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Utc};
 use dashmap::DashMap;
+use rand::RngCore;
 use sea_orm::EntityTrait;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, RwLock};
-use url::Url;
 use uuid::Uuid;
 
 use crate::entity::server;
 use crate::error::AppError;
 use crate::service::agent_authority::{
-    Actor, AdmitTailscaleKnock, ClaimError, OfferTtl, PreHashedRunToken, ProposedRunToken,
-    RequestSource, ServerId, TailscaleServerMetadata,
+    Actor, AdmitTailscaleKnock, ClaimError, OfferTtl, PreparedTailscaleKnockToken, RequestSource,
+    ServerId, TailscaleServerMetadata,
 };
-use crate::service::auth::AuthService;
 use crate::service::server::ServerService;
 use crate::service::server_onboarding::{
     OnboardFromTailscaleKnock, OnboardServer, OnboardingError, OnboardingRequestId,
@@ -37,14 +37,13 @@ use crate::service::tailscale_control::{
     validate_tailscale_acl_tags,
 };
 use crate::service::tailscale_ssh_deploy::{
-    DEFAULT_INSTALL_SCRIPT_URL, escape_posix_single_quoted,
+    escape_posix_single_quoted, resolve_install_script_url, validate_capabilities,
 };
 use crate::state::{AppState, RateLimitEntry};
-use serverbee_common::constants::CapabilityKey;
 use serverbee_common::protocol::BrowserMessage;
+pub use serverbee_common::tailscale_types::derive_tailscale_sas;
 use serverbee_common::tailscale_types::{is_cgnat_ipv4, is_tailscale_ipv6};
 
-const SAS_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const KNOCK_RATE_WINDOW_SECS: i64 = 60;
 const KNOCK_RATE_MAX_REQUESTS: u32 = 10;
 const KNOCK_POLL_INTERVAL_SECS: u64 = 3;
@@ -53,38 +52,6 @@ const TERMINAL_KNOCK_RETENTION_SECS: i64 = 300;
 const EXPIRED_KNOCK_RETENTION_SECS: i64 = 300;
 
 static KNOCK_RATE_SWEEP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-pub fn derive_tailscale_sas(tailscale_ip: &str, proposed_run_token: &str) -> String {
-    let ip = tailscale_ip
-        .trim()
-        .split('/')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let mut hasher = Sha256::new();
-    hasher.update(b"serverbee-tailscale-sas-v1:");
-    hasher.update(ip.as_bytes());
-    hasher.update(b":");
-    hasher.update(proposed_run_token.as_bytes());
-    let digest = hasher.finalize();
-
-    let bits = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]);
-    let mut chars = [0u8; 6];
-    for (i, slot) in chars.iter_mut().enumerate() {
-        let shift = 27 - (i * 5);
-        let idx = ((bits >> shift) & 0x1f) as usize;
-        *slot = SAS_ALPHABET[idx];
-    }
-    format!(
-        "{}{}{}-{}{}{}",
-        chars[0] as char,
-        chars[1] as char,
-        chars[2] as char,
-        chars[3] as char,
-        chars[4] as char,
-        chars[5] as char,
-    )
-}
 
 pub fn canonical_ip(ip: IpAddr) -> IpAddr {
     match ip {
@@ -329,6 +296,8 @@ pub struct ApproveTailscaleKnockRequest {
     pub tags: Vec<String>,
     #[serde(default)]
     pub remark: Option<String>,
+    #[serde(default)]
+    pub expected_sas_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
@@ -414,8 +383,7 @@ struct StoredKnock {
     tags: Vec<String>,
     user_login: Option<String>,
     user_display_name: Option<String>,
-    token_hash: String,
-    token_prefix: String,
+    prepared_token: PreparedTailscaleKnockToken,
     sas_code: String,
     knock_secret_sha256: [u8; 32],
     created_at: DateTime<Utc>,
@@ -524,6 +492,16 @@ impl TailscaleDiscoveryService {
     }
 
     pub async fn local_status(
+        &self,
+        db: &sea_orm::DatabaseConnection,
+        control: &TailscaleControlService,
+        is_admin: bool,
+    ) -> Result<LocalTailscaleStatusResponse, AppError> {
+        let resp = self.local_status_inner(db, control).await?;
+        Ok(redact_local_status_for_role(resp, is_admin))
+    }
+
+    async fn local_status_inner(
         &self,
         db: &sea_orm::DatabaseConnection,
         control: &TailscaleControlService,
@@ -976,12 +954,19 @@ impl TailscaleDiscoveryService {
         db: &sea_orm::DatabaseConnection,
         control: &TailscaleControlService,
         peer_addr: SocketAddr,
+        headers: &HeaderMap,
     ) -> Result<WellKnownServerBeeResponse, AppError> {
         let effective = control.effective_config(db).await?;
         if !effective.discovery_enabled {
             return Err(AppError::NotFound("Not found".to_string()));
         }
-        if !is_tailscale_or_loopback(peer_addr.ip()) {
+        let peer_ip = canonical_ip(peer_addr.ip());
+        if !is_tailscale_or_loopback(peer_ip) {
+            return Err(AppError::NotFound("Not found".to_string()));
+        }
+        if peer_ip.is_loopback()
+            && (headers.contains_key("x-forwarded-for") || headers.contains_key("forwarded"))
+        {
             return Err(AppError::NotFound("Not found".to_string()));
         }
 
@@ -1044,19 +1029,26 @@ impl TailscaleDiscoveryService {
             .map_err(map_whois_error)?;
         let identity = extract_verified_identity(&whois, peer)?;
 
-        let proposed_run_token =
-            ProposedRunToken::parse(req.proposed_run_token).map_err(AppError::BadRequest)?;
-        let sas_code = derive_tailscale_sas(&identity.verified_ip, proposed_run_token.expose());
-        let token_prefix = proposed_run_token.expose()[..8].to_string();
+        let prepared_token = state
+            .agent_authority
+            .prepare_tailscale_knock_token(&req.proposed_run_token)
+            .await?;
+        let sas_code = derive_tailscale_sas(&identity.verified_ip, &req.proposed_run_token);
+        let TailscaleKnockRequest {
+            proposed_run_token,
+            os,
+            arch,
+            agent_version,
+            capabilities,
+        } = req;
+        drop(proposed_run_token);
         let probe = probe_local_tailscaled_full(&effective.socket_path).await;
         let server_url = state
             .tailscale_control
             .resolve_server_tailnet_url_with_local(&effective, probe.status.as_ref())
             .await;
 
-        if let Some(matched) =
-            AuthService::validate_agent_token(&state.db, proposed_run_token.expose()).await?
-        {
+        if let Some(matched_server_id) = prepared_token.already_approved_server_id() {
             return Ok(TailscaleKnockResponse {
                 knock_id: String::new(),
                 knock_secret: String::new(),
@@ -1065,13 +1057,10 @@ impl TailscaleDiscoveryService {
                 expires_at: Utc::now().to_rfc3339(),
                 poll_interval_secs: KNOCK_POLL_INTERVAL_SECS,
                 already_approved: true,
-                server_id: Some(matched.id),
+                server_id: Some(matched_server_id.as_str().to_string()),
                 server_url,
             });
         }
-
-        let token_hash = AuthService::hash_password_async(proposed_run_token.expose()).await?;
-        drop(proposed_run_token);
 
         let servers = ServerService::list_servers(&state.db).await?;
         let conflict = find_matching_server_by_identity(
@@ -1095,12 +1084,12 @@ impl TailscaleDiscoveryService {
                     .and_then(|d| d.split_once('.').map(|(_, rest)| rest.to_string()))
             });
 
-        let knock_secret = AuthService::generate_session_token();
+        let knock_secret = generate_knock_secret();
         let knock_secret_sha256: [u8; 32] = Sha256::digest(knock_secret.as_bytes()).into();
         let now = Utc::now();
         let expires_at = now + chrono::Duration::seconds(effective.knock_ttl_secs as i64);
 
-        let (knock_id, pending_count) = {
+        let (knock_id, pending_count, replaced_notify) = {
             let mut guard = self.knocks.write().await;
             prune_knocks(&mut guard, now);
 
@@ -1113,7 +1102,16 @@ impl TailscaleDiscoveryService {
                 })
                 .map(|entry| entry.knock_id.clone());
 
-            let knock_id = if let Some(existing_id) = existing_id {
+            let same_existing = existing_id.as_ref().is_some_and(|id| {
+                guard.get(id).is_some_and(|entry| {
+                    entry.prepared_token.same_token(&prepared_token)
+                        && entry.sas_code == sas_code
+                })
+            });
+
+            let mut replaced_notify: Option<Arc<Notify>> = None;
+            let knock_id = if same_existing {
+                let existing_id = existing_id.expect("checked above");
                 if let Some(entry) = guard.get_mut(&existing_id) {
                     entry.hostname = identity.hostname;
                     entry.dns_name = identity.dns_name;
@@ -1121,16 +1119,13 @@ impl TailscaleDiscoveryService {
                     entry.tailscale_ipv6 = identity.tailscale_ipv6;
                     entry.tailscale_tailnet = tailscale_tailnet;
                     entry.remote_addr = source_ip;
-                    entry.os = clean_opt(req.os);
-                    entry.arch = clean_opt(req.arch);
-                    entry.agent_version = clean_opt(req.agent_version);
-                    entry.capabilities = req.capabilities;
+                    entry.os = clean_opt(os);
+                    entry.arch = clean_opt(arch);
+                    entry.agent_version = clean_opt(agent_version);
+                    entry.capabilities = capabilities;
                     entry.tags = identity.tags;
                     entry.user_login = identity.user_login;
                     entry.user_display_name = identity.user_display_name;
-                    entry.token_hash = token_hash;
-                    entry.token_prefix = token_prefix;
-                    entry.sas_code = sas_code.clone();
                     entry.knock_secret_sha256 = knock_secret_sha256;
                     entry.expires_at = expires_at;
                     entry.conflict_server_id = conflict_server_id;
@@ -1138,6 +1133,11 @@ impl TailscaleDiscoveryService {
                 }
                 existing_id
             } else {
+                if let Some(old_id) = existing_id
+                    && let Some(old_entry) = guard.remove(&old_id)
+                {
+                    replaced_notify = Some(old_entry.notify);
+                }
                 let active_pending = guard
                     .values()
                     .filter(|e| matches!(e.state, KnockState::Pending) && now < e.expires_at)
@@ -1160,15 +1160,14 @@ impl TailscaleDiscoveryService {
                         tailscale_ipv6: identity.tailscale_ipv6,
                         tailscale_tailnet,
                         remote_addr: source_ip,
-                        os: clean_opt(req.os),
-                        arch: clean_opt(req.arch),
-                        agent_version: clean_opt(req.agent_version),
-                        capabilities: req.capabilities,
+                        os: clean_opt(os),
+                        arch: clean_opt(arch),
+                        agent_version: clean_opt(agent_version),
+                        capabilities,
                         tags: identity.tags,
                         user_login: identity.user_login,
                         user_display_name: identity.user_display_name,
-                        token_hash,
-                        token_prefix,
+                        prepared_token,
                         sas_code: sas_code.clone(),
                         knock_secret_sha256,
                         created_at: now,
@@ -1186,8 +1185,12 @@ impl TailscaleDiscoveryService {
                 .values()
                 .filter(|e| matches!(e.state, KnockState::Pending) && now < e.expires_at)
                 .count();
-            (knock_id, pending_count)
+            (knock_id, pending_count, replaced_notify)
         };
+
+        if let Some(old_notify) = replaced_notify {
+            old_notify.notify_waiters();
+        }
 
         let _ = state
             .browser_tx
@@ -1416,6 +1419,18 @@ impl TailscaleDiscoveryService {
                             "conflict_requires_explicit_choice".to_string(),
                         ));
                     }
+                    if let Some(expected_sas) = req
+                        .expected_sas_code
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        && !entry.sas_code.eq_ignore_ascii_case(expected_sas)
+                    {
+                        return Err(AppError::Conflict(
+                            "Tailscale discovery knock SAS verification code does not match"
+                                .to_string(),
+                        ));
+                    }
                     entry.state = KnockState::Approving;
                 }
             }
@@ -1428,8 +1443,7 @@ impl TailscaleDiscoveryService {
                 entry.tailscale_ipv6.clone(),
                 entry.tailscale_tailnet.clone(),
                 entry.remote_addr.clone(),
-                entry.token_hash.clone(),
-                entry.token_prefix.clone(),
+                entry.prepared_token.clone(),
                 entry.expires_at,
                 entry.notify.clone(),
             )
@@ -1443,8 +1457,7 @@ impl TailscaleDiscoveryService {
             tailscale_ipv6,
             tailscale_tailnet,
             remote_addr,
-            token_hash,
-            token_prefix,
+            prepared_token,
             expires_at,
             notify,
         ) = snapshot;
@@ -1456,84 +1469,85 @@ impl TailscaleDiscoveryService {
             tailscale_tailnet,
             remote_addr: Some(remote_addr),
         };
-        let pre_hashed_token = PreHashedRunToken {
-            token_hash,
-            token_prefix,
-        };
 
-        let outcome: Result<(String, String), AppError> = if mode == "create_new" {
-            let server_name = req
-                .name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&hostname)
-                .to_string();
-            let source_str = truncate_source(&format!("tailscale:knock:{stable_id}"));
-            let source = RequestSource::parse(source_str)
-                .map_err(|e| AppError::Internal(format!("invalid request source: {e}")))?;
+        let outcome: Result<(String, String), AppError> = async {
+            if mode == "create_new" {
+                let server_name = req
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&hostname)
+                    .to_string();
+                let source_str = truncate_source(&format!("tailscale:knock:{stable_id}"));
+                let source = RequestSource::parse(source_str)
+                    .map_err(|e| AppError::Internal(format!("invalid request source: {e}")))?;
 
-            state
-                .server_onboarding
-                .onboard_from_tailscale_knock(OnboardFromTailscaleKnock {
-                    actor_id: actor_id.to_string(),
-                    source,
-                    profile: ServerProfile {
-                        renewal: None,
-                        name: server_name,
-                        group_id: req.group_id,
-                        tags: req.tags,
-                        remark: req.remark,
-                        public_remark: None,
-                        price: None,
-                        currency: None,
-                        billing_cycle: None,
-                        billing_start_day: None,
-                        expired_at: None,
-                        traffic_limit: None,
-                        traffic_limit_type: None,
-                    },
-                    pre_hashed_token,
-                    metadata,
-                    knock_id: knock_id.to_string(),
-                    expires_at,
-                })
-                .await
-                .map(|(id, name)| (id.into_inner(), name))
-                .map_err(map_onboarding_error)
-        } else {
-            let server_id = target_server_id.expect("validated above");
-            let source_str = truncate_source(&format!("tailscale:knock-reenroll:{stable_id}"));
-            let source = RequestSource::parse(source_str)
-                .map_err(|e| AppError::Internal(format!("invalid request source: {e}")))?;
-            let receipt = state
-                .agent_authority
-                .admit_verified_tailscale_knock_reenroll(AdmitTailscaleKnock {
-                    server_id: server_id.clone(),
-                    pre_hashed_token,
-                    metadata,
-                    actor: Actor::User {
-                        id: actor_id.to_string(),
-                    },
-                    source,
-                    knock_id: knock_id.to_string(),
-                    expires_at,
-                })
-                .await
-                .map_err(|err| match err {
-                    ClaimError::Rejected => {
-                        AppError::Conflict("Tailscale knock re-enrollment rejected".to_string())
-                    }
-                    ClaimError::Store(e) => e,
-                })?;
+                state
+                    .server_onboarding
+                    .onboard_from_tailscale_knock(OnboardFromTailscaleKnock {
+                        actor_id: actor_id.to_string(),
+                        source,
+                        profile: ServerProfile {
+                            renewal: None,
+                            name: server_name,
+                            group_id: req.group_id,
+                            tags: req.tags,
+                            remark: req.remark,
+                            public_remark: None,
+                            price: None,
+                            currency: None,
+                            billing_cycle: None,
+                            billing_start_day: None,
+                            expired_at: None,
+                            traffic_limit: None,
+                            traffic_limit_type: None,
+                        },
+                        prepared_token,
+                        metadata,
+                        knock_id: knock_id.to_string(),
+                        expires_at,
+                    })
+                    .await
+                    .map(|(id, name)| (id.into_inner(), name))
+                    .map_err(map_onboarding_error)
+            } else {
+                let server_id = target_server_id.expect("validated above");
+                let source_str = truncate_source(&format!("tailscale:knock-reenroll:{stable_id}"));
+                let source = RequestSource::parse(source_str)
+                    .map_err(|e| AppError::Internal(format!("invalid request source: {e}")))?;
+                let receipt = state
+                    .agent_authority
+                    .admit_verified_tailscale_knock_reenroll(AdmitTailscaleKnock {
+                        server_id: server_id.clone(),
+                        prepared_token,
+                        metadata,
+                        actor: Actor::User {
+                            id: actor_id.to_string(),
+                        },
+                        source,
+                        knock_id: knock_id.to_string(),
+                        expires_at,
+                    })
+                    .await
+                    .map_err(|err| match err {
+                        ClaimError::Rejected => {
+                            AppError::Conflict("Tailscale knock re-enrollment rejected".to_string())
+                        }
+                        ClaimError::Store(e) => e,
+                    })?;
 
-            let server_name = server::Entity::find_by_id(receipt.server_id.as_str())
-                .one(&state.db)
-                .await?
-                .map(|s| s.name)
-                .unwrap_or_else(|| hostname.clone());
-            Ok((receipt.server_id.into_inner(), server_name))
-        };
+                let server_name = server::Entity::find_by_id(receipt.server_id.as_str())
+                    .one(&state.db)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|s| s.name)
+                    .unwrap_or_else(|| hostname.clone());
+                Ok((receipt.server_id.into_inner(), server_name))
+            }
+        }
+        .await;
 
         let (server_id, server_name) = match outcome {
             Ok(pair) => pair,
@@ -1548,11 +1562,23 @@ impl TailscaleDiscoveryService {
             }
         };
 
-        let effective = state.tailscale_control.effective_config(&state.db).await?;
-        let server_url = state
-            .tailscale_control
-            .resolve_server_tailnet_url(&effective)
-            .await;
+        let server_url = match state.tailscale_control.effective_config(&state.db).await {
+            Ok(effective) => {
+                state
+                    .tailscale_control
+                    .resolve_server_tailnet_url(&effective)
+                    .await
+            }
+            Err(err) => {
+                tracing::warn!(
+                    knock_id = %knock_id,
+                    server_id = %server_id,
+                    error = %err,
+                    "Failed to resolve Tailscale server URL after knock approval commit"
+                );
+                None
+            }
+        };
 
         let pending_count = {
             let now = Utc::now();
@@ -1603,6 +1629,7 @@ impl TailscaleDiscoveryService {
                 group_id: req.group_id.clone(),
                 tags: req.tags.clone(),
                 remark: None,
+                expected_sas_code: None,
             };
             match self
                 .approve_knock(state, actor_id, &knock_id, single, true)
@@ -1784,7 +1811,13 @@ impl TailscaleDiscoveryService {
 
             let etag = get_headers.get("etag").cloned();
             let mut serve_cfg = parse_serve_config_object(&get_body)?;
-            apply_serve_https_rmw(&mut serve_cfg, &host_key, &proxy_target, req.enable);
+            apply_serve_https_rmw(
+                &mut serve_cfg,
+                &host_key,
+                &proxy_target,
+                listen_port,
+                req.enable,
+            )?;
             let serialized = serde_json::to_string(&serve_cfg).map_err(|e| {
                 AppError::Internal(format!("Failed to serialize Tailscale serve config: {e}"))
             })?;
@@ -1898,8 +1931,7 @@ impl TailscaleDiscoveryService {
             ));
         }
 
-        let install_script_url =
-            resolve_bare_metal_install_script_url(&effective.ssh_install_script_url)?;
+        let install_script_url = resolve_install_script_url(&effective.ssh_install_script_url)?;
 
         let onboarding_mode = req.onboarding_mode.trim().to_ascii_lowercase();
         if onboarding_mode != "knock" && onboarding_mode != "offer" {
@@ -1927,7 +1959,7 @@ impl TailscaleDiscoveryService {
             ));
         }
 
-        let capabilities = validate_bare_metal_capabilities(req.capabilities.as_deref())?;
+        let capabilities = validate_capabilities(req.capabilities.as_deref())?;
 
         let offer_plan = if onboarding_mode == "offer" {
             let server_name = req
@@ -2141,13 +2173,73 @@ fn parse_serve_config_object(
     }
 }
 
+fn redact_local_status_for_role(
+    mut resp: LocalTailscaleStatusResponse,
+    is_admin: bool,
+) -> LocalTailscaleStatusResponse {
+    if !is_admin {
+        resp.auth_url = None;
+        resp.socket_path = None;
+        resp.serve_can_configure = false;
+        resp.serve_fallback_command = None;
+    }
+    resp
+}
+
+fn generate_knock_secret() -> String {
+    let mut bytes = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    let mut out = String::with_capacity(64);
+    for b in bytes {
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn normalize_serve_host_key(key: &str) -> String {
+    let trimmed = key.trim();
+    if let Some((host, port)) = trimmed.rsplit_once(':') {
+        format!("{}:{}", host.trim_end_matches('.').to_ascii_lowercase(), port)
+    } else {
+        trimmed.trim_end_matches('.').to_ascii_lowercase()
+    }
+}
+
+fn is_serverbee_local_proxy(proxy: &str, listen_port: u16) -> bool {
+    let normalized = proxy.trim().trim_end_matches('/');
+    let expected = [
+        format!("http://127.0.0.1:{listen_port}"),
+        format!("http://localhost:{listen_port}"),
+        format!("http://[::1]:{listen_port}"),
+        format!("127.0.0.1:{listen_port}"),
+        format!("localhost:{listen_port}"),
+        format!("[::1]:{listen_port}"),
+    ];
+    expected
+        .iter()
+        .any(|target| normalized.eq_ignore_ascii_case(target))
+}
+
 fn apply_serve_https_rmw(
     root: &mut serde_json::Map<String, serde_json::Value>,
     host_key: &str,
     proxy_target: &str,
+    listen_port: u16,
     enable: bool,
-) {
+) -> Result<(), AppError> {
+    let target_norm = normalize_serve_host_key(host_key);
     if enable {
+        if let Some(serde_json::Value::Object(allow_funnel)) = root.get("AllowFunnel") {
+            let funnel_active = allow_funnel.iter().any(|(k, v)| {
+                normalize_serve_host_key(k) == target_norm && v.as_bool() == Some(true)
+            });
+            if funnel_active {
+                return Err(AppError::Conflict(format!(
+                    "Tailscale Funnel is active on {host_key}; ServerBee refuses to enable HTTPS Serve while Funnel would expose this server publicly. Disable Funnel first."
+                )));
+            }
+        }
+
         if !matches!(root.get("TCP"), Some(serde_json::Value::Object(_))) {
             root.insert(
                 "TCP".to_string(),
@@ -2167,7 +2259,7 @@ fn apply_serve_https_rmw(
         if let Some(serde_json::Value::Object(web)) = root.get_mut("Web") {
             let target_key = web
                 .keys()
-                .find(|k| k.eq_ignore_ascii_case(host_key))
+                .find(|k| normalize_serve_host_key(k) == target_norm)
                 .cloned()
                 .unwrap_or_else(|| host_key.to_string());
             if !matches!(web.get(&target_key), Some(serde_json::Value::Object(_))) {
@@ -2196,18 +2288,26 @@ fn apply_serve_https_rmw(
         if let Some(serde_json::Value::Object(web)) = root.get_mut("Web") {
             let existing_key = web
                 .keys()
-                .find(|k| k.eq_ignore_ascii_case(host_key))
+                .find(|k| normalize_serve_host_key(k) == target_norm)
                 .cloned();
             if let Some(key) = existing_key {
                 let mut remove_host = false;
-                if let Some(serde_json::Value::Object(host_obj)) = web.get_mut(&key) {
-                    if let Some(serde_json::Value::Object(handlers)) = host_obj.get_mut("Handlers")
-                    {
-                        handlers.remove("/");
-                        if handlers.is_empty() {
-                            remove_host = true;
-                        }
-                    } else {
+                if let Some(serde_json::Value::Object(host_obj)) = web.get_mut(&key)
+                    && let Some(serde_json::Value::Object(handlers)) = host_obj.get_mut("Handlers")
+                    && let Some(root_handler) = handlers.get("/")
+                {
+                    let owned_by_serverbee = root_handler
+                        .as_object()
+                        .and_then(|obj| obj.get("Proxy"))
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|proxy| is_serverbee_local_proxy(proxy, listen_port));
+                    if !owned_by_serverbee {
+                        return Err(AppError::Conflict(format!(
+                            "Tailscale Serve root handler '/' on {host_key} does not target ServerBee's local port ({listen_port}) and will not be removed"
+                        )));
+                    }
+                    handlers.remove("/");
+                    if handlers.is_empty() {
                         remove_host = true;
                     }
                 }
@@ -2224,52 +2324,7 @@ fn apply_serve_https_rmw(
             tcp.remove("443");
         }
     }
-}
-
-fn validate_bare_metal_capabilities(raw: Option<&[String]>) -> Result<Vec<String>, AppError> {
-    let Some(items) = raw else {
-        return Ok(Vec::new());
-    };
-    let mut set = BTreeSet::new();
-    for item in items {
-        let trimmed = item.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let parsed: CapabilityKey = trimmed.parse().map_err(AppError::Validation)?;
-        set.insert(parsed.as_str());
-    }
-    Ok(set.into_iter().map(str::to_string).collect())
-}
-
-fn resolve_bare_metal_install_script_url(configured: &str) -> Result<String, AppError> {
-    let trimmed = configured.trim();
-    if trimmed.is_empty() {
-        return Ok(DEFAULT_INSTALL_SCRIPT_URL.to_string());
-    }
-    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err(AppError::Validation(
-            "ssh_install_script_url must not contain whitespace or control characters".to_string(),
-        ));
-    }
-    let parsed = Url::parse(trimmed)
-        .map_err(|e| AppError::Validation(format!("Invalid ssh_install_script_url: {e}")))?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(AppError::Validation(
-            "ssh_install_script_url must use http or https".to_string(),
-        ));
-    }
-    if parsed.host_str().is_none() {
-        return Err(AppError::Validation(
-            "ssh_install_script_url must contain a host".to_string(),
-        ));
-    }
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(AppError::Validation(
-            "ssh_install_script_url must not contain embedded credentials".to_string(),
-        ));
-    }
-    Ok(trimmed.to_string())
+    Ok(())
 }
 
 fn build_bare_metal_command(
@@ -2526,6 +2581,7 @@ mod tests {
 
     #[test]
     fn sas_code_is_deterministic_and_strips_cidr_prefix() {
+        let alphabet = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
         let token = "test-run-token-0123456789abcdefghijklmno";
         let sas_plain = derive_tailscale_sas("100.64.0.5", token);
         let sas_cidr = derive_tailscale_sas("100.64.0.5/32", token);
@@ -2536,7 +2592,7 @@ mod tests {
             if idx == 3 {
                 assert_eq!(b, b'-');
             } else {
-                assert!(SAS_ALPHABET.contains(&b));
+                assert!(alphabet.contains(&b));
             }
         }
     }

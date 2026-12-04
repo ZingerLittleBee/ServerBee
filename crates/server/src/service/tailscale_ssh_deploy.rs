@@ -25,8 +25,8 @@ use crate::service::server_onboarding::{
 };
 use crate::service::server_tag::validate_tags;
 use crate::service::tailscale_control::{
-    LocalPeerStatus, find_matching_server_by_identity, probe_local_tailscaled_full,
-    validate_preferred_server_url, validate_ssh_user,
+    EffectiveTailscaleConfig, LocalPeerStatus, find_matching_server_by_identity, localapi_request,
+    probe_local_tailscaled_full, validate_preferred_server_url, validate_ssh_user,
 };
 use crate::state::AppState;
 use serverbee_common::constants::CapabilityKey;
@@ -450,6 +450,25 @@ impl JobEntry {
                 return (guard.status, false);
             }
             let now = Utc::now();
+            let scrubbed_log = guard.scrub("Deployment cancelled by administrator.");
+            let truncated_log = truncate_utf8_bytes(&scrubbed_log, MAX_LOG_LINE_BYTES);
+            let log_seq = guard.next_seq();
+            let log_line = SshDeployLogLine {
+                seq: log_seq,
+                timestamp: now.to_rfc3339(),
+                stream: "system".to_string(),
+                text: truncated_log,
+            };
+            if guard.logs.len() >= MAX_LOG_LINES {
+                guard.logs.pop_front();
+            }
+            guard.logs.push_back(log_line.clone());
+            let log_frame = SshDeploySseFrame {
+                seq: log_seq,
+                event: "log",
+                data: serde_json::to_string(&log_line).unwrap_or_else(|_| "{}".to_string()),
+            };
+
             guard.status = SshDeployStatus::Cancelled;
             guard.check_url = None;
             guard.error_code = Some(SshDeployErrorCode::Cancelled);
@@ -461,10 +480,11 @@ impl JobEntry {
             let status_frame = guard.build_status_frame(status_seq);
             let done_seq = guard.next_seq();
             let done_frame = guard.build_done_frame(done_seq);
-            (status_frame, done_frame)
+            (log_frame, status_frame, done_frame)
         };
         let _ = self.events_tx.send(frames.0);
         let _ = self.events_tx.send(frames.1);
+        let _ = self.events_tx.send(frames.2);
         (SshDeployStatus::Cancelled, true)
     }
 
@@ -705,6 +725,15 @@ impl TailscaleSshDeployService {
             jobs.insert(job_id.clone(), entry.clone());
         }
 
+        let local_control_url = match probe.socket_path.as_deref() {
+            Some(sock) => fetch_local_control_url(sock).await,
+            None => None,
+        };
+        let allowed_check_origins = Arc::new(build_allowed_check_origins(
+            &effective,
+            local_control_url.as_deref(),
+        ));
+
         let worker_ctx = DeployWorkerContext {
             state: Arc::clone(state),
             job: entry,
@@ -729,6 +758,7 @@ impl TailscaleSshDeployService {
             server_url,
             script_url,
             allowed_host_keys: Arc::new(allowed_host_keys),
+            allowed_check_origins,
             connect_timeout: Duration::from_secs(effective.ssh_connect_timeout_secs),
             deploy_timeout: Duration::from_secs(effective.ssh_deploy_timeout_secs),
         };
@@ -800,9 +830,6 @@ impl TailscaleSshDeployService {
             .await;
 
         if cancelled {
-            entry
-                .push_log("system", "Deployment cancelled by administrator.")
-                .await;
             if let Some((server_id, offer_id)) = entry.get_revocable_offer().await {
                 revoke_offer_best_effort(state, actor_id, job_id, &server_id, &offer_id).await;
             }
@@ -870,12 +897,14 @@ struct DeployWorkerContext {
     server_url: String,
     script_url: String,
     allowed_host_keys: Arc<Vec<PublicKey>>,
+    allowed_check_origins: Arc<Vec<AllowedCheckOrigin>>,
     connect_timeout: Duration,
     deploy_timeout: Duration,
 }
 
 struct TailscaleSshHandler {
     allowed_host_keys: Arc<Vec<PublicKey>>,
+    allowed_check_origins: Arc<Vec<AllowedCheckOrigin>>,
     host_key_verified: Arc<AtomicBool>,
     host_key_mismatch: Arc<AtomicBool>,
     check_url_seen: Arc<StdMutex<Option<String>>>,
@@ -937,7 +966,7 @@ impl client::Handler for TailscaleSshHandler {
                 self.job.push_log("system", trimmed).await;
             }
         }
-        if let Some(url) = extract_auth_check_url(banner) {
+        if let Some(url) = extract_auth_check_url(banner, &self.allowed_check_origins) {
             if let Ok(mut slot) = self.check_url_seen.lock() {
                 *slot = Some(url.clone());
             }
@@ -1011,6 +1040,7 @@ async fn run_deploy_worker(mut ctx: DeployWorkerContext) {
 
     let handler = TailscaleSshHandler {
         allowed_host_keys: Arc::clone(&ctx.allowed_host_keys),
+        allowed_check_origins: Arc::clone(&ctx.allowed_check_origins),
         host_key_verified: Arc::clone(&host_key_verified),
         host_key_mismatch: Arc::clone(&host_key_mismatch),
         check_url_seen: Arc::clone(&check_url_seen),
@@ -1090,6 +1120,7 @@ async fn run_deploy_worker(mut ctx: DeployWorkerContext) {
         &mut session,
         &ctx.ssh_user,
         &ctx.job,
+        &ctx.allowed_check_origins,
         &mut ctx.cancel_rx,
         deploy_deadline,
     )
@@ -1154,6 +1185,7 @@ async fn run_deploy_worker(mut ctx: DeployWorkerContext) {
             &session,
             &sudo_cmd,
             &ctx.job,
+            &ctx.allowed_check_origins,
             &mut ctx.cancel_rx,
             deploy_deadline,
             false,
@@ -1280,6 +1312,7 @@ async fn run_deploy_worker(mut ctx: DeployWorkerContext) {
         &session,
         &real_cmd,
         &ctx.job,
+        &ctx.allowed_check_origins,
         &mut ctx.cancel_rx,
         deploy_deadline,
         true,
@@ -1473,6 +1506,7 @@ async fn authenticate_tailscale_ssh(
     session: &mut client::Handle<TailscaleSshHandler>,
     ssh_user: &str,
     job: &Arc<JobEntry>,
+    allowed_check_origins: &[AllowedCheckOrigin],
     cancel_rx: &mut watch::Receiver<bool>,
     deadline: tokio::time::Instant,
 ) -> AuthOutcome {
@@ -1540,7 +1574,7 @@ async fn authenticate_tailscale_ssh(
                         combined.push('\n');
                     }
                 }
-                if let Some(url) = extract_auth_check_url(&combined) {
+                if let Some(url) = extract_auth_check_url(&combined, allowed_check_origins) {
                     job.transition(SshDeployStatus::AwaitingCheck, Some(url))
                         .await;
                 }
@@ -1586,6 +1620,7 @@ async fn exec_ssh_command(
     session: &client::Handle<TailscaleSshHandler>,
     command: &str,
     job: &Arc<JobEntry>,
+    allowed_check_origins: &[AllowedCheckOrigin],
     cancel_rx: &mut watch::Receiver<bool>,
     deadline: tokio::time::Instant,
     emit_output_logs: bool,
@@ -1668,7 +1703,7 @@ async fn exec_ssh_command(
                     if line.contains("curl: (") {
                         saw_curl_error = true;
                     }
-                    if let Some(url) = extract_stderr_check_url(&line) {
+                    if let Some(url) = extract_stderr_check_url(&line, allowed_check_origins) {
                         in_stderr_check_mode = true;
                         job.transition(SshDeployStatus::AwaitingCheck, Some(url))
                             .await;
@@ -1850,7 +1885,7 @@ pub fn build_install_command(
         "sudo -n sh"
     };
     format!(
-        "curl -fsSL {} | {} -s -- agent -y --server-url {} --enrollment-code {}{}",
+        "tmp=$(mktemp) && trap 'rm -f \"$tmp\"' EXIT && curl -fsSL {} -o \"$tmp\" && {} \"$tmp\" agent -y --server-url {} --enrollment-code {}{}",
         escape_posix_single_quoted(script_url),
         sh_prefix,
         escape_posix_single_quoted(server_url),
@@ -1859,7 +1894,7 @@ pub fn build_install_command(
     )
 }
 
-fn validate_capabilities(raw: Option<&[String]>) -> Result<Vec<String>, AppError> {
+pub(crate) fn validate_capabilities(raw: Option<&[String]>) -> Result<Vec<String>, AppError> {
     let Some(items) = raw else {
         return Ok(Vec::new());
     };
@@ -1877,7 +1912,7 @@ fn validate_capabilities(raw: Option<&[String]>) -> Result<Vec<String>, AppError
     Ok(set.into_iter().map(str::to_string).collect())
 }
 
-fn resolve_install_script_url(configured: &str) -> Result<String, AppError> {
+pub(crate) fn resolve_install_script_url(configured: &str) -> Result<String, AppError> {
     let trimmed = configured.trim();
     if trimmed.is_empty() {
         return Ok(DEFAULT_INSTALL_SCRIPT_URL.to_string());
@@ -1988,11 +2023,103 @@ fn clean_matched_url(raw: &str) -> String {
         .to_string()
 }
 
-pub fn extract_auth_check_url(text: &str) -> Option<String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllowedCheckOrigin {
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+}
+
+impl AllowedCheckOrigin {
+    pub fn from_url(url: &Url) -> Option<Self> {
+        let scheme = url.scheme().to_ascii_lowercase();
+        if scheme != "http" && scheme != "https" {
+            return None;
+        }
+        let host = url
+            .host_str()?
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_ascii_lowercase();
+        if host.is_empty() {
+            return None;
+        }
+        let port = url.port_or_known_default()?;
+        Some(Self { scheme, host, port })
+    }
+
+    pub fn from_raw(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let parsed = Url::parse(trimmed).ok()?;
+        Self::from_url(&parsed)
+    }
+}
+
+async fn fetch_local_control_url(socket_path: &str) -> Option<String> {
+    let (code, body) = localapi_request(
+        socket_path,
+        "GET",
+        "/localapi/v0/prefs",
+        None,
+        Duration::from_secs(2),
+    )
+    .await?;
+    if !(200..300).contains(&code) {
+        return None;
+    }
+    let parsed: serde_json::Value = serde_json::from_str(&body).ok()?;
+    let raw = parsed.get("ControlURL")?.as_str()?.trim();
+    (!raw.is_empty()).then(|| raw.to_string())
+}
+
+fn build_allowed_check_origins(
+    effective: &EffectiveTailscaleConfig,
+    local_control_url: Option<&str>,
+) -> Vec<AllowedCheckOrigin> {
+    let mut origins = vec![AllowedCheckOrigin {
+        scheme: "https".to_string(),
+        host: "login.tailscale.com".to_string(),
+        port: 443,
+    }];
+    if effective.provider == "headscale"
+        && let Some(origin) = AllowedCheckOrigin::from_raw(&effective.api_base_url)
+        && !origins.contains(&origin)
+    {
+        origins.push(origin);
+    }
+    if let Some(raw) = local_control_url
+        && let Some(origin) = AllowedCheckOrigin::from_raw(raw)
+        && !origins.contains(&origin)
+    {
+        origins.push(origin);
+    }
+    origins
+}
+
+pub fn is_allowed_check_url(raw: &str, allowed_origins: &[AllowedCheckOrigin]) -> bool {
+    let Ok(parsed) = Url::parse(raw) else {
+        return false;
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let Some(origin) = AllowedCheckOrigin::from_url(&parsed) else {
+        return false;
+    };
+    allowed_origins.iter().any(|allowed| allowed == &origin)
+}
+
+pub fn extract_auth_check_url(
+    text: &str,
+    allowed_origins: &[AllowedCheckOrigin],
+) -> Option<String> {
     let urls: Vec<String> = URL_REGEX
         .find_iter(text)
         .map(|m| clean_matched_url(m.as_str()))
-        .filter(|u| !u.is_empty())
+        .filter(|u| !u.is_empty() && is_allowed_check_url(u, allowed_origins))
         .collect();
     if urls.is_empty() {
         return None;
@@ -2003,7 +2130,10 @@ pub fn extract_auth_check_url(text: &str) -> Option<String> {
     urls.into_iter().next()
 }
 
-pub fn extract_stderr_check_url(text: &str) -> Option<String> {
+pub fn extract_stderr_check_url(
+    text: &str,
+    allowed_origins: &[AllowedCheckOrigin],
+) -> Option<String> {
     let lower = text.to_ascii_lowercase();
     let has_context = lower.contains("tailscale ssh")
         || lower.contains("additional check")
@@ -2013,7 +2143,7 @@ pub fn extract_stderr_check_url(text: &str) -> Option<String> {
     let urls: Vec<String> = URL_REGEX
         .find_iter(text)
         .map(|m| clean_matched_url(m.as_str()))
-        .filter(|u| !u.is_empty())
+        .filter(|u| !u.is_empty() && is_allowed_check_url(u, allowed_origins))
         .collect();
     if urls.is_empty() {
         return None;

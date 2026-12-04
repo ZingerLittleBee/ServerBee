@@ -44,6 +44,8 @@ following use cases:
 
 - claim a Server identity using an Enrollment code and an Agent-generated run
   token;
+- prepare and admit a Tailscale WhoIs-verified knock upon explicit human
+  approval (either onboarding a new Server or re-enrolling an existing Server);
 - issue an offer for an Unclaimed Server with no Outstanding offer;
 - begin Graceful or Emergency re-enrollment;
 - replace one exact Outstanding offer;
@@ -139,6 +141,30 @@ same Server; reusing that identity with different input conflicts.
 Server onboarding composes initial-offer creation through a crate-private
 transaction seam so the Server and offer remain atomic. No database transaction
 appears in either module's external interface.
+
+### Tailscale WhoIs-verified knock admission
+
+When Tailscale discovery is enabled, an Agent on the same Tailnet may submit a
+knock over a direct Tailnet connection verified via local `tailscaled` WhoIs,
+carrying an Agent-generated run token that the Agent has already durably staged
+before knocking.
+
+This path preserves every Agent Authority invariant:
+
+- **Zero silent enrollment**: a verified knock remains pending in memory until
+  an administrator explicitly approves it (with optional SAS verification) as
+  either a new Server or a re-enrollment of an existing Server.
+- **Opaque credential preparation**: `AgentAuthority` owns validation,
+  already-enrolled detection, and hashing through
+  `prepare_tailscale_knock_token`, returning an opaque
+  `PreparedTailscaleKnockToken` whose hash stays private to `agent_authority`.
+  Callers never inspect raw token hashes or invoke credential hashing directly.
+- **Single-transaction audit and fencing**: admission commits the staged
+  run-token hash, a consumed `ts-knock` offer audit record, and an immutable
+  `AgentAuthorityEvent` in one SQLite transaction. New-Server admission composes
+  with `ServerOnboarding` through a crate-private transaction seam; re-enrollment
+  acquires the per-Server lifecycle lock and immediately fences any live
+  connection before committing.
 
 SQLite is a local-substitutable dependency and is exercised through the real
 test database. `AgentManager` is an in-process dependency and is exercised with
