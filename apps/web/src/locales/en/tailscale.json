@@ -132,6 +132,28 @@
       "loginFailedToast": "Failed to start Tailscale login",
       "copyFailed": "Failed to copy to clipboard"
     },
+    "sshDeploy": {
+      "cardTitle": "Tailscale SSH Remote Deploy",
+      "optInBadge": "Opt-in · High Privilege",
+      "enabledBadge": "Enabled",
+      "disabledBadge": "Disabled",
+      "customScriptBadge": "Custom script URL",
+      "cardDescription": "Push and enroll ServerBee Agent onto Tailscale SSH-enabled Linux peers directly from the dashboard with zero terminal copy-paste.",
+      "enableSwitchLabel": "Enable remote deploy",
+      "securityWarningTitle": "High-privilege lateral access boundary",
+      "securityWarningDesc": "Enabling this allows the ServerBee server to open outbound SSH sessions over your Tailnet to Linux peers that permit it in ACLs. Strongly recommend setting action: \"check\" in your Tailnet SSH ACL so every deployment requires interactive browser confirmation.",
+      "localRequiredHint": "Connect this Server's local tailscaled node above so ServerBee can read Peer SSH_HostKeys and reach Tailnet peers over WireGuard.",
+      "defaultUserLabel": "Default SSH user",
+      "currentDefaultUser": "Active: {{user}}",
+      "saveUser": "Save",
+      "invalidUserError": "Invalid Linux username (must match ^[a-z_][a-z0-9_-]{0,31}$).",
+      "defaultUserHint": "Prefilled in the deploy panel (default: root). Non-root users require passwordless sudo (sudo -n).",
+      "hostKeyPinTitle": "Strict SSH_HostKeys pinning",
+      "hostKeyPinDesc": "Every connection verifies the remote SSH public key against local tailscaled Peer.SSH_HostKeys and aborts immediately on mismatch.",
+      "aclExampleToggle": "Least-privilege Tailnet SSH ACL example (Check Mode recommended)",
+      "copyAcl": "Copy ACL JSON",
+      "aclExampleHint": "Add this rule to your Tailscale ACL policy so only the ServerBee server node can initiate SSH deploys, with interactive Check Mode approval."
+    },
     "enabledLabel": "Enable Control Plane integration",
     "enabledHint": "Periodically query Tailnet devices and match them with monitored ServerBee servers.",
     "providerLabel": "Control Plane provider",
@@ -184,6 +206,8 @@
       "unauthorized": "Unauthorized",
       "unlinked": "Unlinked",
       "knockingBadge": "Pending approval",
+      "sshReadyBadge": "SSH Ready",
+      "sshDeployAction": "SSH Deploy",
       "approveAction": "Approve",
       "addAsServer": "Add as Server",
       "table": {
@@ -218,6 +242,12 @@
     "notConnectedTitle": "Tailnet discovery not connected",
     "notConnectedDesc": "Connect local tailscaled or configure a Control Plane API key in Settings → Tailscale to browse Tailnet peers here.",
     "switchToManual": "Switch to Manual",
+    "sshReadyGroupTitle": "Tailscale SSH Ready",
+    "sshDeployOptInDisabledHint": "Tailscale SSH Remote Deploy is disabled by default (Opt-in). Enable it in Settings → Tailscale to push the Agent directly.",
+    "enableSshInSettings": "Enable in Settings",
+    "sshReadyBadge": "Tailscale SSH Ready",
+    "oneClickDeployButton": "One-Click Deploy",
+    "onlineUnlinkedGroupTitle": "Online unlinked devices ({{count}})",
     "pendingAboveBadge": "Pending in inbox above",
     "prefillButton": "Prefill & generate",
     "noUnlinkedOnline": "No online unlinked devices found in this Tailnet.",
@@ -259,6 +289,101 @@
       "createNewDesc": "Leaves the existing server record untouched and creates a separate server entry.",
       "confirmReEnroll": "Re-enroll existing server",
       "confirmCreateNew": "Create new server"
+    }
+  },
+  "sshDeploy": {
+    "dialogTitle": "Tailscale SSH Remote Deploy",
+    "hostKeysVerified": "SSH_HostKeys pinned",
+    "hostKeysVerifiedCount": "SSH_HostKeys pinned ({{count}})",
+    "backToDiscovery": "Back to devices",
+    "sshUserLabel": "SSH user",
+    "sshUserHint": "Non-root users are checked with sudo -n before creating the server record.",
+    "serverNameLabel": "Server name",
+    "serverNameHint": "Name shown in ServerBee once enrolled.",
+    "remarkPlaceholder": "Optional private note",
+    "capabilitiesToggle": "Agent capabilities (optional)",
+    "capabilitiesCustomCount": "{{count}} selected",
+    "adrNote": "Follows ADR-0004: verifies HostKey and sudo first, issues a 10-minute one-time enrollment code, and revokes it automatically on failure or cancellation.",
+    "startDeploy": "Start Deploy",
+    "starting": "Starting…",
+    "cancelDeploy": "Cancel Deploy",
+    "cancelling": "Cancelling…",
+    "closeInBackground": "Close",
+    "checkModeTitle": "Tailscale SSH Check Mode confirmation required",
+    "checkModeDesc": "Your Tailnet ACL requires interactive approval for this SSH session. Open the link below to confirm; deployment resumes automatically.",
+    "openCheckUrl": "Open Tailscale Verification",
+    "copyLogs": "Copy logs",
+    "terminalInitializing": "Opening Tailnet SSH session…",
+    "reconnectingHint": "Stream interrupted — reconnecting and syncing latest logs…",
+    "succeededBanner": "{{name}} is installed, enrolled, and online.",
+    "viewServer": "View server",
+    "cancelledBanner": "Deployment cancelled. Any unused one-time enrollment code has been revoked automatically.",
+    "configureAgain": "Configure & retry",
+    "successToast": "{{name}} deployed and online via Tailscale SSH",
+    "startFailedToast": "Failed to start Tailscale SSH deploy",
+    "cancelledToast": "Deployment cancelled",
+    "cancelFailedToast": "Failed to cancel deployment",
+    "exitCode": "exit {{code}}",
+    "aclSnippetLabel": "Recommended Tailnet SSH ACL rule",
+    "retryAsRoot": "Retry as root",
+    "retry": "Retry",
+    "fallbackToSchemeB": "Switch to code-free command",
+    "schemeBFallbackHint": "Run this reusable command on the target host. It will auto-discover this Server and appear in the Pending Discovery Inbox.",
+    "steps": {
+      "connecting": "Connect",
+      "verifyingHostKey": "HostKey",
+      "checkMode": "Check Mode",
+      "installing": "Install",
+      "waitingOnline": "Online"
+    },
+    "statuses": {
+      "pending": "Pending",
+      "connecting": "Connecting",
+      "verifying_host_key": "Verifying HostKey",
+      "awaiting_check": "Awaiting Check Mode",
+      "installing": "Installing",
+      "waiting_online": "Waiting Online",
+      "succeeded": "Online",
+      "failed": "Failed",
+      "cancelled": "Cancelled"
+    },
+    "errors": {
+      "ssh_deploy_disabled": {
+        "title": "Tailscale SSH Remote Deploy is disabled",
+        "guidance": "Enable the opt-in Tailscale SSH Remote Deploy switch in Settings → Tailscale first."
+      },
+      "device_not_ready": {
+        "title": "Target device is not SSH-ready",
+        "guidance": "Ensure the device is online, runs Linux, has Tailscale SSH enabled, and is not already linked to a server."
+      },
+      "host_key_mismatch": {
+        "title": "SSH HostKey verification failed",
+        "guidance": "High-severity security alert: the remote SSH public key did not match Peer.SSH_HostKeys from local tailscaled. Connection was aborted."
+      },
+      "acl_denied": {
+        "title": "Blocked by Tailscale SSH ACL",
+        "guidance": "Your Tailnet SSH ACL denied this Server node or SSH user. Grant access (action: \"check\" recommended) or fall back to the code-free command below."
+      },
+      "sudo_required": {
+        "title": "Passwordless sudo is required",
+        "guidance": "The selected non-root user cannot run sudo -n without a password. No server record was created. Retry as root, configure NOPASSWD sudo, or use the code-free command."
+      },
+      "install_failed": {
+        "title": "Remote installer exited with an error",
+        "guidance": "Review the sanitized terminal output below, fix the host issue, retry, or switch to the code-free install command."
+      },
+      "timeout": {
+        "title": "Deployment timed out",
+        "guidance": "Timed out while connecting, waiting for Check Mode approval, or waiting for the Agent to come online. Check host connectivity and retry."
+      },
+      "cancelled": {
+        "title": "Deployment cancelled",
+        "guidance": "The deployment was cancelled and any unused enrollment offer was revoked."
+      },
+      "default": {
+        "title": "Remote deployment failed",
+        "guidance": "Inspect the terminal logs for details, then retry or fall back to the code-free install command."
+      }
     }
   }
 }

@@ -11,6 +11,7 @@ import {
   resolveAgentCapabilitySelection
 } from '@/components/server/agent-capability-picker'
 import { TailscaleDiscoveryTab } from '@/components/server/tailscale-discovery-tab'
+import { TailscaleSshDeployPanel } from '@/components/server/tailscale-ssh-deploy-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Calendar } from '@/components/ui/calendar'
@@ -20,6 +21,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useAuth } from '@/hooks/use-auth'
 import { subscribeBrowserMessage } from '@/hooks/use-servers-ws'
 import { api } from '@/lib/api-client'
 import type {
@@ -31,6 +33,7 @@ import type {
   ServerGroup,
   TailnetDeviceItem,
   TailnetOverviewResponse,
+  TailscaleAdminConfigResponse,
   TailscaleDiscoveryListResponse
 } from '@/lib/api-schema'
 import { refreshServerCatalog } from '@/lib/server-catalog'
@@ -674,16 +677,27 @@ export function AddServerDialog({
   open: boolean
 }) {
   const { t } = useTranslation(['servers', 'common'])
+  const { user } = useAuth()
+  const isAdmin = user?.role === 'admin'
   const queryClient = useQueryClient()
   const [state, dispatch] = useReducer(addServerFormReducer, undefined, initialAddServerFormState)
   const [activeTab, setActiveTab] = useState<'manual' | 'tailscale'>(initialTab ?? 'manual')
   const [userPickedTab, setUserPickedTab] = useState(Boolean(initialTab || initialPrefill))
+  const [sshDeployDevice, setSshDeployDevice] = useState<TailnetDeviceItem | null>(null)
 
   const { data: groups } = useQuery<ServerGroup[]>({
     queryKey: ['server-groups'],
     queryFn: () => api.get<ServerGroup[]>('/api/server-groups'),
     staleTime: 60_000,
     enabled: open
+  })
+
+  const { data: tailscaleConfig } = useQuery<TailscaleAdminConfigResponse>({
+    queryKey: ['tailscale', 'config'],
+    queryFn: () => api.get<TailscaleAdminConfigResponse>('/api/tailscale/config'),
+    staleTime: 30_000,
+    retry: false,
+    enabled: open && isAdmin
   })
 
   const {
@@ -837,6 +851,7 @@ export function AddServerDialog({
 
   const handleClose = () => {
     reset()
+    setSshDeployDevice(null)
     setUserPickedTab(false)
     setActiveTab('manual')
     onClose()
@@ -902,6 +917,10 @@ export function AddServerDialog({
   const replayOffer = issued?.outstanding_offer ?? null
   const inIssuedOrReplay = Boolean(issued?.enrollment || issued?.replayed)
   const showTailscaleView = !inIssuedOrReplay && activeTab === 'tailscale'
+  const sshDeployEnabled = Boolean(
+    localStatus?.ssh_deploy_enabled ?? tailscaleOverview?.ssh_deploy_enabled ?? tailscaleConfig?.ssh_deploy_enabled
+  )
+  const sshDefaultUser = tailscaleConfig?.ssh_default_user || 'root'
 
   return (
     <Dialog
@@ -917,9 +936,10 @@ export function AddServerDialog({
           <DialogTitle>{t('add_server.title')}</DialogTitle>
         </DialogHeader>
 
-        {!inIssuedOrReplay && (
+        {!inIssuedOrReplay && !sshDeployDevice && (
           <Tabs
             onValueChange={(value) => {
+              setSshDeployDevice(null)
               setUserPickedTab(true)
               setActiveTab(value as 'manual' | 'tailscale')
             }}
@@ -994,17 +1014,28 @@ export function AddServerDialog({
             </DialogFooter>
           </>
         )}
-        {showTailscaleView && (
+        {showTailscaleView && sshDeployDevice && (
+          <TailscaleSshDeployPanel
+            defaultSshUser={sshDefaultUser}
+            device={sshDeployDevice}
+            groups={groups}
+            onBack={() => setSshDeployDevice(null)}
+            onClose={handleClose}
+          />
+        )}
+        {showTailscaleView && !sshDeployDevice && (
           <>
             <DialogBody>
               <TailscaleDiscoveryTab
                 discoveries={discoveries}
                 discoveriesLoading={discoveriesLoading}
                 groups={groups}
+                isAdmin={isAdmin}
                 localStatus={localStatus}
                 onCloseDialog={handleClose}
                 onPrefillDevice={handlePrefillDevice}
                 onRefresh={handleRefreshDiscovery}
+                onStartSshDeploy={(device) => setSshDeployDevice(device)}
                 onSwitchManual={() => {
                   setUserPickedTab(true)
                   setActiveTab('manual')
@@ -1012,6 +1043,7 @@ export function AddServerDialog({
                 overview={tailscaleOverview}
                 overviewFetching={overviewFetching}
                 overviewLoading={overviewLoading}
+                sshDeployEnabled={sshDeployEnabled}
               />
             </DialogBody>
             <DialogFooter>

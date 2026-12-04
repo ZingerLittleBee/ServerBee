@@ -133,6 +133,11 @@ Configures the Server's [Tailscale & Headscale integration](/en/docs/tailscale) 
 | `SERVERBEE_TAILSCALE__KNOCK_LISTEN` | `""` | Optional direct Tailnet listener address (e.g. `0.0.0.0:9528`) so Agent knocks preserve the real Tailnet source IP for WhoIs verification when main web traffic passes through `tailscale serve` loopback proxy |
 | `SERVERBEE_TAILSCALE__KNOCK_TTL_SECS` | `600` | Pending Discovery Inbox knock TTL in seconds (clamped to `60`–`3600`) |
 | `SERVERBEE_TAILSCALE__KNOCK_MAX_PENDING` | `100` | Maximum concurrent pending entries in the Discovery Inbox (clamped to `1`–`500`) |
+| `SERVERBEE_TAILSCALE__SSH_DEPLOY_ENABLED` | `false` | Strict opt-in: enable one-click Agent remote deployment over Tailscale SSH (`POST /api/tailscale/ssh-deploy`) |
+| `SERVERBEE_TAILSCALE__SSH_DEFAULT_USER` | `"root"` | Default SSH login user prefilled for Tailscale SSH remote deployments (`^[a-z_][a-z0-9_-]{0,31}$`) |
+| `SERVERBEE_TAILSCALE__SSH_CONNECT_TIMEOUT_SECS` | `15` | TCP connect and SSH handshake timeout in seconds for Tailscale SSH deploys (clamped to `5`–`60`) |
+| `SERVERBEE_TAILSCALE__SSH_DEPLOY_TIMEOUT_SECS` | `180` | Total remote deployment timeout in seconds, including Check Mode approval, installation, and online wait (clamped to `30`–`600`) |
+| `SERVERBEE_TAILSCALE__SSH_INSTALL_SCRIPT_URL` | `""` | Optional custom installer script URL for air-gapped or self-hosted mirrors (server-config only, never writable via Web API; empty defaults to official `deploy/install.sh`) |
 | `SERVERBEE_TAILSCALE__AUTH_ENABLED` | `false` | Accept `Tailscale-User-Login` over loopback from `tailscale serve`. Rejected unless the TCP peer is loopback (`127.0.0.1` / `::1`) and no `X-Forwarded-For` / `Forwarded` headers are present |
 | `SERVERBEE_TAILSCALE__AUTO_PROVISION_ROLE` | `""` | Auto-provision role on first Tailscale Serve login: `""` (disabled) or `"member"`. Never auto-provisions `"admin"` |
 
@@ -415,6 +420,11 @@ Configures the global Tailnet / Headscale control-plane client and optional Tail
 | `knock_listen` | string | `""` | Optional dedicated listener address (e.g. `"0.0.0.0:9528"`) for direct Tailnet knocks when main HTTP listens on loopback behind `tailscale serve` |
 | `knock_ttl_secs` | u64 | `600` | Discovery Inbox pending knock TTL in seconds (`60`–`3600`) |
 | `knock_max_pending` | usize | `100` | Maximum concurrent pending knock entries in the Discovery Inbox (`1`–`500`) |
+| `ssh_deploy_enabled` | bool | `false` | Strict opt-in: enable one-click Agent remote deployment over Tailscale SSH |
+| `ssh_default_user` | string | `"root"` | Default SSH login username for Tailscale SSH remote deployment |
+| `ssh_connect_timeout_secs` | u64 | `15` | SSH connect and handshake timeout in seconds (`5`–`60`) |
+| `ssh_deploy_timeout_secs` | u64 | `180` | Total remote deployment timeout in seconds (`30`–`600`) |
+| `ssh_install_script_url` | string | `""` | Optional custom installer script URL (server-config only; empty falls back to official `deploy/install.sh`) |
 | `auth_enabled` | bool | `false` | Accept `Tailscale-User-Login` only from loopback (`127.0.0.1` / `::1`) connections without `X-Forwarded-For` / `Forwarded` headers |
 | `auto_provision_role` | string | `""` | Auto-create role for unmatched Tailscale Serve users: `""` (disabled) or `"member"` (`"admin"` is never auto-provisioned) |
 

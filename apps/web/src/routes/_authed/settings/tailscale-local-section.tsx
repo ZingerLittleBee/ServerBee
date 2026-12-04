@@ -11,9 +11,11 @@ import {
   LogIn,
   Network,
   Radio,
+  Save,
   ShieldAlert,
   ShieldCheck,
-  Terminal
+  Terminal,
+  Zap
 } from 'lucide-react'
 import QRCode from 'qrcode'
 import { useEffect, useState } from 'react'
@@ -37,6 +39,7 @@ import type {
   TailscaleAdminConfigResponse,
   UpdateTailscaleConfigRequest
 } from '@/lib/api-schema'
+import { SSH_USERNAME_RE, TAILSCALE_SSH_ACL_EXAMPLE } from '@/lib/tailscale-types'
 import { cn } from '@/lib/utils'
 
 interface TailscaleLocalSectionProps {
@@ -168,7 +171,9 @@ export function TailscaleLocalSection({
         preferred_server_url: config?.preferred_server_url ?? '',
         auth_enabled: config?.auth_enabled ?? false,
         auto_provision_role: config?.auto_provision_role ?? '',
-        discovery_enabled: nextEnabled
+        discovery_enabled: nextEnabled,
+        ssh_deploy_enabled: config?.ssh_deploy_enabled,
+        ssh_default_user: config?.ssh_default_user
       }
       return api.put<TailscaleAdminConfigResponse>('/api/tailscale/config', payload)
     },
@@ -583,6 +588,223 @@ export function TailscaleLocalSection({
             </div>
           </div>
         )}
+      </CardContent>
+    </Card>
+  )
+}
+
+interface TailscaleSshDeploySettingsCardProps {
+  config: TailscaleAdminConfigResponse | undefined
+  isLoading: boolean
+  localConnected: boolean
+}
+
+export function TailscaleSshDeploySettingsCard({
+  config,
+  isLoading,
+  localConnected
+}: TailscaleSshDeploySettingsCardProps) {
+  const { t } = useTranslation('tailscale')
+  const queryClient = useQueryClient()
+
+  const [defaultUser, setDefaultUser] = useState('root')
+  const [aclOpen, setAclOpen] = useState(false)
+
+  useEffect(() => {
+    if (config?.ssh_default_user) {
+      setDefaultUser(config.ssh_default_user)
+    } else if (config) {
+      setDefaultUser('root')
+    }
+  }, [config])
+
+  const sshDeployEnabled = Boolean(config?.ssh_deploy_enabled)
+  const savedDefaultUser = config?.ssh_default_user || 'root'
+  const trimmedUser = defaultUser.trim()
+  const userValid = SSH_USERNAME_RE.test(trimmedUser)
+  const userDirty = trimmedUser !== savedDefaultUser
+
+  const updateMutation = useMutation({
+    mutationFn: (patch: { ssh_default_user?: string; ssh_deploy_enabled?: boolean }) => {
+      const payload: UpdateTailscaleConfigRequest = {
+        enabled: config?.enabled ?? false,
+        provider: config?.provider || 'tailscale',
+        api_base_url: config?.api_base_url || 'https://api.tailscale.com',
+        tailnet: config?.tailnet || '-',
+        preferred_server_url: config?.preferred_server_url ?? '',
+        auth_enabled: config?.auth_enabled ?? false,
+        auto_provision_role: config?.auto_provision_role ?? '',
+        discovery_enabled: config?.discovery_enabled ?? true,
+        ssh_deploy_enabled: patch.ssh_deploy_enabled ?? sshDeployEnabled,
+        ssh_default_user: patch.ssh_default_user ?? savedDefaultUser
+      }
+      return api.put<TailscaleAdminConfigResponse>('/api/tailscale/config', payload)
+    },
+    onSuccess: (updated) => {
+      queryClient.setQueryData(['tailscale', 'config'], updated)
+      queryClient.invalidateQueries({ queryKey: ['tailscale', 'overview'] }).catch(() => undefined)
+      queryClient.invalidateQueries({ queryKey: ['tailscale', 'local-status'] }).catch(() => undefined)
+      toast.success(t('settings.savedToast'))
+    },
+    onError: (err: unknown) => {
+      toast.error(t('settings.saveFailedToast'), {
+        description: err instanceof Error ? err.message : undefined
+      })
+    }
+  })
+
+  const copyAclExample = async () => {
+    try {
+      await navigator.clipboard.writeText(TAILSCALE_SSH_ACL_EXAMPLE)
+      toast.success(t('copied'))
+    } catch {
+      toast.error(t('settings.local.copyFailed'))
+    }
+  }
+
+  const handleSaveDefaultUser = () => {
+    if (!userValid) {
+      toast.error(t('settings.sshDeploy.invalidUserError'))
+      return
+    }
+    updateMutation.mutate({ ssh_default_user: trimmedUser })
+  }
+
+  return (
+    <Card>
+      <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <CardTitle className="flex items-center gap-2">
+              <Zap aria-hidden="true" className="size-4 text-muted-foreground" />
+              {t('settings.sshDeploy.cardTitle')}
+            </CardTitle>
+            <Badge
+              className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+              variant="outline"
+            >
+              {t('settings.sshDeploy.optInBadge')}
+            </Badge>
+            {sshDeployEnabled ? (
+              <Badge
+                className="border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                variant="outline"
+              >
+                {t('settings.sshDeploy.enabledBadge')}
+              </Badge>
+            ) : (
+              <Badge variant="secondary">{t('settings.sshDeploy.disabledBadge')}</Badge>
+            )}
+            {config?.ssh_install_script_custom && (
+              <Badge variant="outline">{t('settings.sshDeploy.customScriptBadge')}</Badge>
+            )}
+          </div>
+          <CardDescription>{t('settings.sshDeploy.cardDescription')}</CardDescription>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2.5 pt-0.5">
+          <label className="font-medium text-xs" htmlFor="tailscale-ssh-deploy-enabled">
+            {t('settings.sshDeploy.enableSwitchLabel')}
+          </label>
+          <Switch
+            aria-label={t('settings.sshDeploy.enableSwitchLabel')}
+            checked={sshDeployEnabled}
+            disabled={isLoading || updateMutation.isPending}
+            id="tailscale-ssh-deploy-enabled"
+            onCheckedChange={(checked) => updateMutation.mutate({ ssh_deploy_enabled: Boolean(checked) })}
+          />
+        </div>
+      </CardHeader>
+
+      <CardContent className="space-y-4">
+        <div
+          className="flex items-start gap-2.5 rounded-lg border border-red-500/30 bg-red-500/5 p-3.5 text-red-700 text-xs dark:border-red-500/35 dark:text-red-300"
+          role="alert"
+        >
+          <ShieldAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+          <div className="space-y-1">
+            <p className="font-semibold">{t('settings.sshDeploy.securityWarningTitle')}</p>
+            <p className="leading-relaxed opacity-90">{t('settings.sshDeploy.securityWarningDesc')}</p>
+          </div>
+        </div>
+
+        {!localConnected && (
+          <div className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/5 p-3 text-amber-800 text-xs dark:text-amber-300">
+            <Info aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+            <span>{t('settings.sshDeploy.localRequiredHint')}</span>
+          </div>
+        )}
+
+        <div className="grid gap-4 sm:grid-cols-2 sm:items-end">
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="font-medium text-sm" htmlFor="tailscale-ssh-default-user">
+                {t('settings.sshDeploy.defaultUserLabel')}
+              </label>
+              <span className="font-mono text-[11px] text-muted-foreground">
+                {t('settings.sshDeploy.currentDefaultUser', { user: savedDefaultUser })}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <Input
+                aria-invalid={trimmedUser.length > 0 && !userValid}
+                autoComplete="off"
+                className="font-mono text-xs"
+                disabled={isLoading || updateMutation.isPending}
+                id="tailscale-ssh-default-user"
+                onChange={(e) => setDefaultUser(e.target.value)}
+                placeholder="root"
+                value={defaultUser}
+              />
+              <Button
+                disabled={isLoading || updateMutation.isPending || !userDirty || !userValid}
+                onClick={handleSaveDefaultUser}
+                size="sm"
+                type="button"
+                variant="outline"
+              >
+                <Save aria-hidden="true" className="size-3.5" />
+                {t('settings.sshDeploy.saveUser')}
+              </Button>
+            </div>
+            <p className="text-muted-foreground text-xs">
+              {trimmedUser.length > 0 && !userValid
+                ? t('settings.sshDeploy.invalidUserError')
+                : t('settings.sshDeploy.defaultUserHint')}
+            </p>
+          </div>
+
+          <div className="rounded-lg border bg-muted/30 px-3 py-2.5 text-xs">
+            <p className="font-medium text-foreground">{t('settings.sshDeploy.hostKeyPinTitle')}</p>
+            <p className="mt-0.5 text-muted-foreground">{t('settings.sshDeploy.hostKeyPinDesc')}</p>
+          </div>
+        </div>
+
+        <Collapsible onOpenChange={setAclOpen} open={aclOpen}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CollapsibleTrigger
+              render={
+                <button
+                  className="inline-flex items-center gap-1.5 font-medium text-muted-foreground text-xs transition-colors hover:text-foreground"
+                  type="button"
+                />
+              }
+            >
+              <ChevronDown aria-hidden="true" className={cn('size-3.5 transition-transform', aclOpen && 'rotate-180')} />
+              {t('settings.sshDeploy.aclExampleToggle')}
+            </CollapsibleTrigger>
+            <Button onClick={copyAclExample} size="xs" type="button" variant="outline">
+              <Copy aria-hidden="true" className="size-3" />
+              {t('settings.sshDeploy.copyAcl')}
+            </Button>
+          </div>
+          <CollapsibleContent className="mt-2.5 space-y-2">
+            <p className="text-muted-foreground text-xs">{t('settings.sshDeploy.aclExampleHint')}</p>
+            <pre className="overflow-x-auto rounded-lg border bg-zinc-950 p-3 font-mono text-xs text-zinc-100 leading-relaxed">
+              <code>{TAILSCALE_SSH_ACL_EXAMPLE}</code>
+            </pre>
+          </CollapsibleContent>
+        </Collapsible>
       </CardContent>
     </Card>
   )

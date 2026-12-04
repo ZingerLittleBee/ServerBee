@@ -1,6 +1,6 @@
 ---
 title: Tailscale 集成
-description: LocalAPI 零密钥设备发现、Web 交互式登录、WhoIs 验身自动敲门收件箱、宿主机 tailscaled 状态观测、控制面视图、回环身份认证与 HTTPS Sidecar 部署。
+description: LocalAPI 零密钥设备发现、Web 交互式登录、WhoIs 验身自动敲门收件箱、Opt-in Tailscale SSH 一键远程部署、宿主机 tailscaled 状态观测、控制面视图、回环身份认证与 HTTPS Sidecar 部署。
 icon: Network
 ---
 
@@ -43,6 +43,44 @@ WhoIs 验身自动敲门的完整流程：
 ### 设备点选预填（Tailnet 专属一次性注册码）
 
 你也可以在 **添加服务器 → Tailscale 自动发现** 中点击任意在线未关联设备的 **预填生成命令**（或在 **设置 → Tailscale** 的设备表中点击 **添加为服务器**）。系统会自动预填主机名与清洗后的 ACL 标签、自动开启 Tailnet 服务地址并生成标准一次性注册命令，同时在命令下方展示实时上线状态条，Agent 接入后即刻切换为绿色上线提示。
+
+### Tailscale SSH 远程一键部署（Opt-in）
+
+对于已运行 `tailscale up --ssh` 的 Linux 主机，ServerBee 提供严格 Opt-in 的 **Tailscale SSH 远程一键部署** 能力，管理员无需打开目标机终端或复制粘贴命令，即可直接在控制台推送并注册 Agent。
+
+<Callout type="warn">
+**高权限 Opt-in 安全边界：** 远程 SSH 部署**默认关闭**（`tailscale.ssh_deploy_enabled = false`）。开启后，`serverbee-server` 将可沿 Tailnet 向 ACL 放行的 Linux 节点发起出站 SSH 会话。强烈建议在 Tailnet SSH ACL 中配置 `"action": "check"`（Check Mode），让每次部署都在浏览器中经管理员二次确认，避免监控服务端成为静默横向移动跳板。
+</Callout>
+
+1. **配置最小权限 Tailnet SSH ACL**（推荐启用 Check Mode）：
+
+```json
+{
+  "ssh": [
+    {
+      "action": "check",
+      "src": ["tag:serverbee-server"],
+      "dst": ["tag:serverbee-agent"],
+      "users": ["root", "autogroup:nonroot"]
+    }
+  ]
+}
+```
+
+2. **在「设置 → Tailscale」显式开启 Opt-in**：打开 **Tailscale SSH 远程一键部署** 开关，并按需设置 **默认 SSH 登录用户**（`tailscale.ssh_default_user`，默认 `"root"`）。
+3. **从「添加服务器」或「设置」一键部署**：
+   - 在线、已授权、未关联且通过 LocalAPI 公布 `Peer.SSH_HostKeys` 的 Linux 节点，会自动归类到 **添加服务器 → Tailscale 自动发现** 中的 **Tailscale SSH 就绪** 分组（同时在 **设置 → Tailscale** 的设备表中提供 **SSH 部署** 操作按钮）。
+   - 确认或修改 SSH 用户名、服务器名称、可选分组/标签/备注及 Agent 能力集合，点击 **开始远程部署**（`POST /api/tailscale/ssh-deploy`）。
+4. **严格 HostKey 校验、Check Mode 与实时 SSE 日志终端**：
+   - ServerBee 通过内嵌纯 Rust SSH 客户端经 WireGuard 隧道直连 `<tailscale_ip>:22`，并严格比对本机 `tailscaled` 返回的 `Peer.SSH_HostKeys` 公钥（不匹配立即以 `host_key_mismatch` 中止握手）。
+   - 使用非 `root` 用户时，系统会**在创建服务器记录前**先执行 `sudo -n true` 探测，缺少免密提权权限时立即返回 `sudo_required` 且不产生孤儿记录。
+   - 若命中 ACL `"action": "check"`，终端将自动暂停于 `awaiting_check` 并展示内联确认横幅与 Tailscale 验证链接，浏览器确认授权后自动恢复安装流。
+   - 实时日志通过 Server-Sent Events（`GET /api/tailscale/ssh-deploy/{job_id}/stream`，支持 `Last-Event-ID` / `since_seq` 断线续传）推送，所有一次性注册码均强制脱敏为 `[REDACTED]`。
+   - 点击 **取消部署**（`POST /api/tailscale/ssh-deploy/{job_id}/cancel`）或发生安装失败/超时时，服务端会自动吊销尚未消费的一次性 ADR-0004 注册码。失败告警卡片支持按错误码一键切换 `root` 重试、复制 ACL 示例，或一键改用永久固定无码命令（`--tailscale`）。
+
+<Callout type="info">
+**离线 / 自托管镜像源：** 可通过服务端配置项 `tailscale.ssh_install_script_url`（`SERVERBEE_TAILSCALE__SSH_INSTALL_SCRIPT_URL`）自定义安装脚本 URL；出于安全边界考虑，该项仅支持通过 `server.toml` 或环境变量设置，绝不可经由 Web API 修改。
+</Callout>
 
 ## 通过 Tailnet 连接 Agent
 

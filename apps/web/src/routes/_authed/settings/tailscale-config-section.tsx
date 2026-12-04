@@ -116,7 +116,9 @@ export function TailscaleConfigSection({ config, defaultCollapsed = false, isLoa
       api_key: trimmedKey ? trimmedKey : undefined,
       preferred_server_url: preferredServerUrl.trim(),
       auth_enabled: authEnabled,
-      auto_provision_role: autoProvisionRole
+      auto_provision_role: autoProvisionRole,
+      ssh_deploy_enabled: config?.ssh_deploy_enabled,
+      ssh_default_user: config?.ssh_default_user
     })
   }
 

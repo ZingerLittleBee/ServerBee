@@ -1,6 +1,6 @@
 ---
 title: Tailscale Integration
-description: Zero-key LocalAPI peer discovery, interactive web login, WhoIs-verified auto-knock enrollment, host tailscaled observability, control-plane views, loopback authentication, and HTTPS sidecar deployment.
+description: Zero-key LocalAPI peer discovery, interactive web login, WhoIs-verified auto-knock enrollment, opt-in Tailscale SSH one-click remote deploy, host tailscaled observability, control-plane views, loopback authentication, and HTTPS sidecar deployment.
 icon: Network
 ---
 
@@ -43,6 +43,44 @@ How the WhoIs-verified auto-knock flow works:
 ### Peer Prefill (Manual Offer over Tailnet)
 
 You can also click **Prefill & generate** on any online unlinked Tailnet device in **Add Server → Tailscale Discovery** (or **Add as Server** in **Settings → Tailscale**). ServerBee prefills the hostname and sanitized ACL tags, enables the Tailnet Server URL toggle automatically, issues a standard one-time enrollment command, and displays a live connection bar that transitions to online as soon as the Agent connects.
+
+### Tailscale SSH Remote Deploy (Opt-in)
+
+For Linux hosts that already run `tailscale up --ssh`, ServerBee provides an opt-in **Tailscale SSH Remote Deploy** flow so you can install and enroll the Agent directly from the dashboard with zero terminal copy-paste.
+
+<Callout type="warn">
+**High-Privilege Opt-in Boundary:** Remote SSH deployment is **disabled by default** (`tailscale.ssh_deploy_enabled = false`). Enabling it allows `serverbee-server` to open outbound SSH sessions over your Tailnet to Linux peers permitted by your Tailnet ACL. Strongly recommend using `"action": "check"` (Tailscale SSH Check Mode) so every deployment requires interactive browser approval instead of granting silent lateral SSH access.
+</Callout>
+
+1. **Configure least-privilege Tailnet SSH ACL** (Check Mode recommended):
+
+```json
+{
+  "ssh": [
+    {
+      "action": "check",
+      "src": ["tag:serverbee-server"],
+      "dst": ["tag:serverbee-agent"],
+      "users": ["root", "autogroup:nonroot"]
+    }
+  ]
+}
+```
+
+2. **Enable Opt-in in Settings → Tailscale**: Toggle **Tailscale SSH Remote Deploy** on and optionally set the **Default SSH user** (`tailscale.ssh_default_user`, defaults to `"root"`).
+3. **One-click deploy from Add Server or Settings**:
+   - Online, authorized, unlinked Linux peers advertising `Peer.SSH_HostKeys` appear automatically in the **Tailscale SSH Ready** group inside **Add Server → Tailscale Discovery** (and show an **SSH Deploy** action in **Settings → Tailscale**).
+   - Configure the SSH user, server name, optional group/tags/remark, and Agent capabilities, then click **Start Deploy** (`POST /api/tailscale/ssh-deploy`).
+4. **Strict HostKey pinning, Check Mode, and live SSE terminal**:
+   - ServerBee connects directly over the Tailnet WireGuard tunnel (`<tailscale_ip>:22`) using an embedded Rust SSH client and strictly pins the remote server key against local `tailscaled` `Peer.SSH_HostKeys` (aborting immediately with `host_key_mismatch` if unmatched).
+   - Non-root users are probed with `sudo -n true` **before** creating any ServerBee server record, preventing orphan records on `sudo_required`.
+   - If your ACL uses `"action": "check"`, the live terminal pauses in `awaiting_check` and surfaces an inline confirmation banner with the Tailscale verification link; installation resumes automatically once confirmed.
+   - Real-time logs stream over Server-Sent Events (`GET /api/tailscale/ssh-deploy/{job_id}/stream` with `Last-Event-ID` / `since_seq` resume) with all one-time enrollment codes redacted as `[REDACTED]`.
+   - Clicking **Cancel Deploy** (`POST /api/tailscale/ssh-deploy/{job_id}/cancel`) or hitting an install failure/timeout automatically revokes any unconsumed ADR-0004 enrollment offer. Actionable error alerts let you retry as `root`, copy the ACL example, or switch in one click to the reusable code-free `--tailscale` command.
+
+<Callout type="info">
+**Air-gapped / custom mirrors:** `tailscale.ssh_install_script_url` (`SERVERBEE_TAILSCALE__SSH_INSTALL_SCRIPT_URL`) can override the installer script URL strictly via server configuration (`server.toml` or environment variable) and can never be modified through the Web API.
+</Callout>
 
 ## Connecting Agents Over a Tailnet
 

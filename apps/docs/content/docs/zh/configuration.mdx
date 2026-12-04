@@ -133,6 +133,11 @@ Agent 依次使用内置默认值、`/etc/serverbee/agent.toml`、工作目录�
 | `SERVERBEE_TAILSCALE__KNOCK_LISTEN` | `""` | 可选独立 Tailnet 直连监听地址（如 `0.0.0.0:9528`），用于在主服务经 `tailscale serve` 回环反代时保留 Agent 真实 Tailnet 源地址以完成 WhoIs 校验 |
 | `SERVERBEE_TAILSCALE__KNOCK_TTL_SECS` | `600` | 待批准收件箱敲门记录有效期（秒，范围 `60`–`3600`） |
 | `SERVERBEE_TAILSCALE__KNOCK_MAX_PENDING` | `100` | 待批准收件箱最大同时待审条目数（范围 `1`–`500`） |
+| `SERVERBEE_TAILSCALE__SSH_DEPLOY_ENABLED` | `false` | 严格 Opt-in：启用通过 Tailscale SSH 远程一键部署 Agent（`POST /api/tailscale/ssh-deploy`） |
+| `SERVERBEE_TAILSCALE__SSH_DEFAULT_USER` | `"root"` | Tailscale SSH 远程部署默认预填的 SSH 登录用户名（须符合 `^[a-z_][a-z0-9_-]{0,31}$`） |
+| `SERVERBEE_TAILSCALE__SSH_CONNECT_TIMEOUT_SECS` | `15` | Tailscale SSH 建连与握手超时（秒，范围 `5`–`60`） |
+| `SERVERBEE_TAILSCALE__SSH_DEPLOY_TIMEOUT_SECS` | `180` | 单次 SSH 远程部署总超时（含 Check Mode 等待、安装与上线等待，秒，范围 `30`–`600`） |
+| `SERVERBEE_TAILSCALE__SSH_INSTALL_SCRIPT_URL` | `""` | 可选自定义安装脚本 URL，供内网镜像或离线环境使用（仅服务端配置可改，绝不可经 Web API 修改；留空回退官方 `deploy/install.sh`） |
 | `SERVERBEE_TAILSCALE__AUTH_ENABLED` | `false` | 接受本机 `tailscale serve` 通过回环注入的 `Tailscale-User-Login` 请求头。仅在 TCP 对端严格为回环地址（`127.0.0.1` / `::1`）且不含 `X-Forwarded-For` / `Forwarded` 头时放行 |
 | `SERVERBEE_TAILSCALE__AUTO_PROVISION_ROLE` | `""` | Tailscale Serve 首次登录时的自动建号角色：`""`（禁用）或 `"member"`。绝不会自动创建 `"admin"` |
 
@@ -415,6 +420,11 @@ Server 保留已认证订阅、接收方检查、持久化加密 outbox/重试�
 | `knock_listen` | string | `""` | 可选独立监听地址（如 `"0.0.0.0:9528"`），用于在主服务走 `tailscale serve` 回环反代时保留 Agent 直连 Tailnet 源地址 |
 | `knock_ttl_secs` | u64 | `600` | 待批准收件箱敲门记录有效期（秒，`60`–`3600`） |
 | `knock_max_pending` | usize | `100` | 待批准收件箱最大同时待审条目数（`1`–`500`） |
+| `ssh_deploy_enabled` | bool | `false` | 严格 Opt-in：启用通过 Tailscale SSH 远程一键部署 Agent |
+| `ssh_default_user` | string | `"root"` | Tailscale SSH 远程部署默认 SSH 登录用户名 |
+| `ssh_connect_timeout_secs` | u64 | `15` | Tailscale SSH 建连与握手超时（秒，`5`–`60`） |
+| `ssh_deploy_timeout_secs` | u64 | `180` | 单次 SSH 远程部署总超时（秒，`30`–`600`） |
+| `ssh_install_script_url` | string | `""` | 可选自定义安装脚本 URL（仅服务端配置文件/环境变量可改；留空回退官方 `deploy/install.sh`） |
 | `auth_enabled` | bool | `false` | 仅接受来自回环连接（`127.0.0.1` / `::1`）且无 `X-Forwarded-For` / `Forwarded` 头的 `Tailscale-User-Login` 请求头 |
 | `auto_provision_role` | string | `""` | 未匹配 Tailscale Serve 用户的自动建号角色：`""`（禁用）或 `"member"`（绝不会自动创建 `"admin"`） |
 

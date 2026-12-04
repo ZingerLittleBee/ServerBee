@@ -19,7 +19,8 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Terminal,
-  X
+  X,
+  Zap
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -58,12 +59,15 @@ import type {
   TailscaleDiscoveryListResponse
 } from '@/lib/api-schema'
 import { refreshServerCatalog } from '@/lib/server-catalog'
-import { evaluateKeyExpiry, isZeroTimestamp, sanitizeTailscaleTags } from '@/lib/tailscale-types'
+import {
+  evaluateKeyExpiry,
+  isSshDeployEligibleDevice,
+  isZeroTimestamp,
+  sanitizeTailscaleTags,
+  UNIVERSAL_TAILSCALE_INSTALL_CMD
+} from '@/lib/tailscale-types'
 import { cn } from '@/lib/utils'
 import { useTailscaleDiscoveryStore } from '@/stores/tailscale-discovery-store'
-
-const UNIVERSAL_TAILSCALE_INSTALL_CMD =
-  'curl -fsSL https://raw.githubusercontent.com/ZingerLittleBee/ServerBee/main/deploy/install.sh | sudo bash -s -- agent --tailscale'
 
 const TAG_SPLIT_RE = /[\s,]+/
 
@@ -71,14 +75,17 @@ interface TailscaleDiscoveryTabProps {
   discoveries: TailscaleDiscoveryListResponse | undefined
   discoveriesLoading: boolean
   groups: ServerGroup[] | undefined
+  isAdmin?: boolean
   localStatus: LocalTailscaleStatusResponse | undefined
   onCloseDialog: () => void
   onPrefillDevice: (device: TailnetDeviceItem) => void
   onRefresh: () => void
+  onStartSshDeploy?: (device: TailnetDeviceItem) => void
   onSwitchManual: () => void
   overview: TailnetOverviewResponse | undefined
   overviewFetching: boolean
   overviewLoading: boolean
+  sshDeployEnabled?: boolean
 }
 
 function useTickingNow(enabled: boolean): number {
@@ -633,14 +640,17 @@ export function TailscaleDiscoveryTab({
   discoveries,
   discoveriesLoading,
   groups,
+  isAdmin = true,
   localStatus,
   onCloseDialog,
   onPrefillDevice,
   onRefresh,
+  onStartSshDeploy,
   onSwitchManual,
   overview,
   overviewFetching,
-  overviewLoading
+  overviewLoading,
+  sshDeployEnabled = false
 }: TailscaleDiscoveryTabProps) {
   const { t } = useTranslation('tailscale')
   const queryClient = useQueryClient()
@@ -788,6 +798,14 @@ export function TailscaleDiscoveryTab({
   const onlineUnlinked = useMemo(
     () => filteredDevices.filter((d) => !d.matched_server_id && d.online && d.authorized),
     [filteredDevices]
+  )
+  const sshReadyPeers = useMemo(
+    () => onlineUnlinked.filter((d) => isSshDeployEligibleDevice(d)),
+    [onlineUnlinked]
+  )
+  const standardOnlineUnlinked = useMemo(
+    () => onlineUnlinked.filter((d) => !isSshDeployEligibleDevice(d)),
+    [onlineUnlinked]
   )
   const linkedDevices = useMemo(
     () => filteredDevices.filter((d) => Boolean(d.matched_server_id)),
@@ -1063,82 +1081,215 @@ export function TailscaleDiscoveryTab({
             </div>
           </div>
         ) : (
-          <div className="space-y-3">
-            {onlineUnlinked.length > 0 ? (
-              <div className="divide-y rounded-lg border">
-                {onlineUnlinked.map((device) => {
-                  const keyInfo = evaluateKeyExpiry(device.expires, device.key_expiry_disabled)
-                  const primaryIp = device.addresses[0] || '—'
-                  return (
-                    <div
-                      className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
-                      key={device.id}
+          <div className="space-y-4">
+            {sshReadyPeers.length > 0 && (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <Zap aria-hidden="true" className="size-3.5 text-blue-600 dark:text-blue-400" />
+                    <p className="font-semibold text-xs">{t('discovery.sshReadyGroupTitle')}</p>
+                    <Badge
+                      className="border-blue-500/30 bg-blue-500/10 text-[10px] text-blue-700 tabular-nums dark:text-blue-400"
+                      variant="outline"
                     >
-                      <div className="flex min-w-0 items-start gap-2.5">
-                        <span
-                          aria-hidden="true"
-                          className="mt-1.5 size-2 shrink-0 rounded-full bg-emerald-500"
-                        />
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="truncate font-medium text-sm">{device.hostname || device.name}</span>
-                            {device.os && (
-                              <Badge className="text-[10px]" variant="secondary">
-                                {device.os}
-                              </Badge>
-                            )}
-                            {keyInfo.state === 'expiring_soon' && (
+                      {sshReadyPeers.length}
+                    </Badge>
+                  </div>
+                </div>
+
+                {!sshDeployEnabled && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-500/5 px-3 py-2 text-amber-800 text-xs dark:text-amber-300">
+                    <span>{t('discovery.sshDeployOptInDisabledHint')}</span>
+                    <Button
+                      className="shrink-0"
+                      nativeButton={false}
+                      onClick={onCloseDialog}
+                      render={<Link to="/settings/tailscale" />}
+                      size="xs"
+                      variant="outline"
+                    >
+                      <Settings aria-hidden="true" className="size-3" />
+                      {t('discovery.enableSshInSettings')}
+                    </Button>
+                  </div>
+                )}
+
+                <div className="divide-y rounded-lg border border-blue-500/25">
+                  {sshReadyPeers.map((device) => {
+                    const keyInfo = evaluateKeyExpiry(device.expires, device.key_expiry_disabled)
+                    const primaryIp = device.addresses[0] || '—'
+                    const hostKeysCount = device.ssh_host_keys_count ?? 0
+                    const canDeploy = Boolean(isAdmin && sshDeployEnabled && onStartSshDeploy)
+                    return (
+                      <div
+                        className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+                        key={device.id}
+                      >
+                        <div className="flex min-w-0 items-start gap-2.5">
+                          <span
+                            aria-hidden="true"
+                            className="mt-1.5 size-2 shrink-0 rounded-full bg-emerald-500"
+                          />
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate font-medium text-sm">{device.hostname || device.name}</span>
+                              {device.os && (
+                                <Badge className="text-[10px]" variant="secondary">
+                                  {device.os}
+                                </Badge>
+                              )}
                               <Badge
-                                className="border-amber-500/30 bg-amber-500/10 text-[10px] text-amber-600 dark:text-amber-400"
+                                className="border-blue-500/30 bg-blue-500/10 text-[10px] text-blue-700 dark:text-blue-400"
                                 variant="outline"
                               >
-                                {t('overview.keyExpiresInDays', { days: keyInfo.daysRemaining ?? 0 })}
+                                <ShieldCheck aria-hidden="true" className="size-3" />
+                                {hostKeysCount > 0
+                                  ? t('sshDeploy.hostKeysVerifiedCount', { count: hostKeysCount })
+                                  : t('discovery.sshReadyBadge')}
                               </Badge>
-                            )}
-                            {keyInfo.state === 'expired' && (
-                              <Badge className="text-[10px]" variant="destructive">
-                                {t('overview.keyExpired')}
-                              </Badge>
-                            )}
-                          </div>
-                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[11px] text-muted-foreground">
-                            <span>{primaryIp}</span>
-                            {device.tags.map((tag) => (
-                              <span key={tag}>{tag}</span>
-                            ))}
+                              {keyInfo.state === 'expiring_soon' && (
+                                <Badge
+                                  className="border-amber-500/30 bg-amber-500/10 text-[10px] text-amber-600 dark:text-amber-400"
+                                  variant="outline"
+                                >
+                                  {t('overview.keyExpiresInDays', { days: keyInfo.daysRemaining ?? 0 })}
+                                </Badge>
+                              )}
+                              {keyInfo.state === 'expired' && (
+                                <Badge className="text-[10px]" variant="destructive">
+                                  {t('overview.keyExpired')}
+                                </Badge>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[11px] text-muted-foreground">
+                              <span>{primaryIp}</span>
+                              {device.tags.map((tag) => (
+                                <span key={tag}>{tag}</span>
+                              ))}
+                            </div>
                           </div>
                         </div>
-                      </div>
 
-                      <div className="shrink-0">
-                        {device.pending_knock_id ? (
-                          <Badge
-                            className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400"
-                            variant="outline"
-                          >
-                            {t('discovery.pendingAboveBadge')}
-                          </Badge>
-                        ) : (
-                          <Button
-                            onClick={() => onPrefillDevice(device)}
-                            size="xs"
-                            type="button"
-                            variant="outline"
-                          >
-                            <Plus aria-hidden="true" className="size-3" />
-                            {t('discovery.prefillButton')}
-                          </Button>
-                        )}
+                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                          {device.pending_knock_id ? (
+                            <Badge
+                              className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                              variant="outline"
+                            >
+                              {t('discovery.pendingAboveBadge')}
+                            </Badge>
+                          ) : (
+                            <>
+                              <Button
+                                disabled={!canDeploy}
+                                onClick={() => onStartSshDeploy?.(device)}
+                                size="xs"
+                                type="button"
+                              >
+                                <Zap aria-hidden="true" className="size-3" />
+                                {t('discovery.oneClickDeployButton')}
+                              </Button>
+                              <Button
+                                onClick={() => onPrefillDevice(device)}
+                                size="xs"
+                                type="button"
+                                variant="outline"
+                              >
+                                <Plus aria-hidden="true" className="size-3" />
+                                {t('discovery.prefillButton')}
+                              </Button>
+                            </>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  )
-                })}
+                    )
+                  })}
+                </div>
               </div>
-            ) : (
+            )}
+
+            {standardOnlineUnlinked.length > 0 ? (
+              <div className="space-y-1.5">
+                {sshReadyPeers.length > 0 && (
+                  <p className="font-medium text-muted-foreground text-xs">
+                    {t('discovery.onlineUnlinkedGroupTitle', { count: standardOnlineUnlinked.length })}
+                  </p>
+                )}
+                <div className="divide-y rounded-lg border">
+                  {standardOnlineUnlinked.map((device) => {
+                    const keyInfo = evaluateKeyExpiry(device.expires, device.key_expiry_disabled)
+                    const primaryIp = device.addresses[0] || '—'
+                    return (
+                      <div
+                        className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+                        key={device.id}
+                      >
+                        <div className="flex min-w-0 items-start gap-2.5">
+                          <span
+                            aria-hidden="true"
+                            className="mt-1.5 size-2 shrink-0 rounded-full bg-emerald-500"
+                          />
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate font-medium text-sm">{device.hostname || device.name}</span>
+                              {device.os && (
+                                <Badge className="text-[10px]" variant="secondary">
+                                  {device.os}
+                                </Badge>
+                              )}
+                              {keyInfo.state === 'expiring_soon' && (
+                                <Badge
+                                  className="border-amber-500/30 bg-amber-500/10 text-[10px] text-amber-600 dark:text-amber-400"
+                                  variant="outline"
+                                >
+                                  {t('overview.keyExpiresInDays', { days: keyInfo.daysRemaining ?? 0 })}
+                                </Badge>
+                              )}
+                              {keyInfo.state === 'expired' && (
+                                <Badge className="text-[10px]" variant="destructive">
+                                  {t('overview.keyExpired')}
+                                </Badge>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[11px] text-muted-foreground">
+                              <span>{primaryIp}</span>
+                              {device.tags.map((tag) => (
+                                <span key={tag}>{tag}</span>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="shrink-0">
+                          {device.pending_knock_id ? (
+                            <Badge
+                              className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                              variant="outline"
+                            >
+                              {t('discovery.pendingAboveBadge')}
+                            </Badge>
+                          ) : (
+                            <Button
+                              onClick={() => onPrefillDevice(device)}
+                              size="xs"
+                              type="button"
+                              variant="outline"
+                            >
+                              <Plus aria-hidden="true" className="size-3" />
+                              {t('discovery.prefillButton')}
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            ) : sshReadyPeers.length === 0 ? (
               <div className="rounded-lg border border-dashed px-4 py-5 text-center text-muted-foreground text-xs">
                 {search || osFilter !== 'all' ? t('settings.devices.noFilterMatch') : t('discovery.noUnlinkedOnline')}
               </div>
-            )}
+            ) : null}
 
             {linkedDevices.length > 0 && (
               <div className="space-y-1.5">

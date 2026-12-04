@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import { AlertTriangle, Bell, ExternalLink, KeyRound, Laptop, Link2, Plus, Search, Wifi } from 'lucide-react'
+import { AlertTriangle, Bell, ExternalLink, KeyRound, Laptop, Link2, Plus, Search, Wifi, Zap } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Badge } from '@/components/ui/badge'
@@ -10,6 +10,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import {
   evaluateKeyExpiry,
+  isSshDeployEligibleDevice,
   isZeroTimestamp,
   type TailnetDeviceItem,
   type TailnetOverviewResponse
@@ -20,7 +21,9 @@ interface TailscaleDevicesSectionProps {
   isLoading: boolean
   onAddDevice?: (device: TailnetDeviceItem) => void
   onReviewKnock?: (device: TailnetDeviceItem) => void
+  onSshDeploy?: (device: TailnetDeviceItem) => void
   overview: TailnetOverviewResponse | undefined
+  sshDeployEnabled?: boolean
 }
 
 type TranslateFn = (key: string, opts?: Record<string, unknown>) => string
@@ -57,16 +60,21 @@ function TailnetDeviceRow({
   isAdmin,
   onAddDevice,
   onReviewKnock,
+  onSshDeploy,
+  sshDeployEnabled = false,
   t
 }: {
   device: TailnetDeviceItem
   isAdmin: boolean
   onAddDevice?: (device: TailnetDeviceItem) => void
   onReviewKnock?: (device: TailnetDeviceItem) => void
+  onSshDeploy?: (device: TailnetDeviceItem) => void
+  sshDeployEnabled?: boolean
   t: TranslateFn
 }) {
   const keyInfo = evaluateKeyExpiry(device.expires, device.key_expiry_disabled)
   const showHostname = Boolean(device.hostname && device.hostname !== device.name)
+  const sshEligible = isSshDeployEligibleDevice(device)
 
   return (
     <TableRow>
@@ -86,6 +94,15 @@ function TailnetDeviceRow({
                   variant="outline"
                 >
                   {t('settings.devices.knockingBadge')}
+                </Badge>
+              )}
+              {sshEligible && (
+                <Badge
+                  className="border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-400"
+                  variant="outline"
+                >
+                  <Zap aria-hidden="true" className="size-3" />
+                  {t('settings.devices.sshReadyBadge')}
                 </Badge>
               )}
             </div>
@@ -170,10 +187,18 @@ function TailnetDeviceRow({
                 {t('settings.devices.approveAction')}
               </Button>
             ) : (
-              <Button onClick={() => onAddDevice?.(device)} size="xs" type="button" variant="outline">
-                <Plus aria-hidden="true" className="size-3" />
-                {t('settings.devices.addAsServer')}
-              </Button>
+              <div className="flex items-center justify-end gap-1.5">
+                {sshEligible && sshDeployEnabled && onSshDeploy && (
+                  <Button onClick={() => onSshDeploy(device)} size="xs" type="button">
+                    <Zap aria-hidden="true" className="size-3" />
+                    {t('settings.devices.sshDeployAction')}
+                  </Button>
+                )}
+                <Button onClick={() => onAddDevice?.(device)} size="xs" type="button" variant="outline">
+                  <Plus aria-hidden="true" className="size-3" />
+                  {t('settings.devices.addAsServer')}
+                </Button>
+              </div>
             ))}
         </TableCell>
       )}
@@ -186,7 +211,9 @@ export function TailscaleDevicesSection({
   isLoading,
   onAddDevice,
   onReviewKnock,
-  overview
+  onSshDeploy,
+  overview,
+  sshDeployEnabled = false
 }: TailscaleDevicesSectionProps) {
   const { t } = useTranslation('tailscale')
   const [search, setSearch] = useState('')
@@ -370,6 +397,8 @@ export function TailscaleDevicesSection({
                   key={device.id}
                   onAddDevice={onAddDevice}
                   onReviewKnock={onReviewKnock}
+                  onSshDeploy={onSshDeploy}
+                  sshDeployEnabled={sshDeployEnabled}
                   t={t}
                 />
               ))

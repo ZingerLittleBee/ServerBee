@@ -79,6 +79,7 @@ export interface LocalTailscaleStatusResponse {
   socket_detected: boolean
   socket_path?: string | null
   socket_writable: boolean
+  ssh_deploy_enabled?: boolean
 }
 
 export interface LocalTailscaleLoginRequest {
@@ -177,6 +178,7 @@ export interface TailnetDeviceItem {
   online?: boolean | null
   os?: string | null
   pending_knock_id?: string | null
+  ssh_host_keys_count?: number
   ssh_ready?: boolean
   stable_id?: string | null
   tags: string[]
@@ -196,6 +198,7 @@ export interface TailnetOverviewResponse {
   provider: string
   server_tailnet_url?: string | null
   source?: string
+  ssh_deploy_enabled?: boolean
   tailnet: string
   total_devices: number
 }
@@ -209,6 +212,9 @@ export interface TailscaleAdminConfigResponse {
   has_api_key: boolean
   preferred_server_url: string
   provider: string
+  ssh_default_user?: string
+  ssh_deploy_enabled?: boolean
+  ssh_install_script_custom?: boolean
   tailnet: string
 }
 
@@ -221,7 +227,102 @@ export interface UpdateTailscaleConfigRequest {
   enabled: boolean
   preferred_server_url?: string | null
   provider: string
+  ssh_default_user?: string
+  ssh_deploy_enabled?: boolean
   tailnet: string
+}
+
+export type SshDeployStatus =
+  | 'pending'
+  | 'connecting'
+  | 'verifying_host_key'
+  | 'awaiting_check'
+  | 'installing'
+  | 'waiting_online'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+
+export type SshDeployErrorCode =
+  | 'ssh_deploy_disabled'
+  | 'device_not_ready'
+  | 'host_key_mismatch'
+  | 'acl_denied'
+  | 'sudo_required'
+  | 'install_failed'
+  | 'timeout'
+  | 'cancelled'
+
+export interface StartTailscaleSshDeployRequest {
+  capabilities?: string[]
+  device_id: string
+  group_id?: string
+  name?: string
+  remark?: string
+  ssh_user?: string
+  tags?: string[]
+}
+
+export interface StartTailscaleSshDeployResponse {
+  job_id: string
+  server_id: string | null
+  ssh_user: string
+  status: SshDeployStatus | string
+  target_hostname: string
+  target_ip: string
+}
+
+export interface SshDeployLogLine {
+  seq: number
+  stream: 'stdout' | 'stderr' | 'system' | string
+  text: string
+  timestamp: string
+}
+
+export interface TailscaleSshDeployJobResponse {
+  check_url: string | null
+  created_at: string
+  device_id: string
+  error_code: SshDeployErrorCode | string | null
+  error_message: string | null
+  exit_code: number | null
+  finished_at: string | null
+  job_id: string
+  logs: SshDeployLogLine[]
+  server_id: string | null
+  server_name: string
+  ssh_user: string
+  status: SshDeployStatus | string
+  target_hostname: string
+  target_ip: string
+  updated_at: string
+}
+
+export interface CancelTailscaleSshDeployResponse {
+  cancelled: boolean
+  job_id: string
+  status: SshDeployStatus | string
+}
+
+export interface SshDeployStatusEvent {
+  check_url: string | null
+  error_code: SshDeployErrorCode | string | null
+  error_message: string | null
+  exit_code: number | null
+  seq: number
+  server_id: string | null
+  status: SshDeployStatus | string
+  updated_at: string
+}
+
+export interface SshDeployDoneEvent {
+  error_code: SshDeployErrorCode | string | null
+  error_message: string | null
+  exit_code: number | null
+  finished_at: string
+  seq: number
+  server_id: string | null
+  status: SshDeployStatus | string
 }
 
 export interface TestTailscaleConfigRequest {
@@ -309,4 +410,47 @@ export function sanitizeTailscaleTags(tags: string[]): string[] {
     }
   }
   return result
+}
+
+export const UNIVERSAL_TAILSCALE_INSTALL_CMD =
+  'curl -fsSL https://raw.githubusercontent.com/ZingerLittleBee/ServerBee/main/deploy/install.sh | sudo bash -s -- agent --tailscale'
+
+export const SSH_USERNAME_RE = /^[a-z_][a-z0-9_-]{0,31}$/
+
+export const TAILSCALE_SSH_ACL_EXAMPLE = `{
+  "ssh": [
+    {
+      "action": "check",
+      "src": ["tag:serverbee-server"],
+      "dst": ["tag:serverbee-agent"],
+      "users": ["root", "autogroup:nonroot"]
+    }
+  ]
+}`
+
+const LINUX_OS_TOKENS = ['linux', 'ubuntu', 'debian', 'alpine', 'centos', 'fedora', 'rocky', 'alma', 'arch', 'nixos', 'suse', 'rhel']
+
+export function isLinuxTailnetOs(os?: string | null): boolean {
+  const lowered = (os ?? '').trim().toLowerCase()
+  if (!lowered) {
+    return false
+  }
+  if (lowered.includes('mac') || lowered.includes('darwin') || lowered.includes('win') || lowered.includes('ios') || lowered.includes('android')) {
+    return false
+  }
+  return LINUX_OS_TOKENS.some((token) => lowered.includes(token))
+}
+
+export function isSshDeployEligibleDevice(device: TailnetDeviceItem): boolean {
+  return Boolean(
+    !device.matched_server_id &&
+      device.online &&
+      device.authorized &&
+      device.ssh_ready &&
+      isLinuxTailnetOs(device.os)
+  )
+}
+
+export function isSshDeployTerminalStatus(status: string): boolean {
+  return status === 'succeeded' || status === 'failed' || status === 'cancelled'
 }

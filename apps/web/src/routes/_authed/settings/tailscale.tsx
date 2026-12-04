@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { PageBody } from '@/components/layout/page-body'
 import { AddServerDialog, type AddServerPrefill } from '@/components/server/add-server-dialog'
+import { TailscaleSshDeployDialog } from '@/components/server/tailscale-ssh-deploy-dialog'
 import { Button } from '@/components/ui/button'
 import { useAuth } from '@/hooks/use-auth'
 import { api } from '@/lib/api-client'
@@ -18,7 +19,7 @@ import { sanitizeTailscaleTags } from '@/lib/tailscale-types'
 import { cn } from '@/lib/utils'
 import { TailscaleConfigSection } from './tailscale-config-section'
 import { TailscaleDevicesSection } from './tailscale-devices-section'
-import { TailscaleLocalSection } from './tailscale-local-section'
+import { TailscaleLocalSection, TailscaleSshDeploySettingsCard } from './tailscale-local-section'
 
 export const Route = createFileRoute('/_authed/settings/tailscale')({
   component: TailscaleSettingsPage
@@ -32,6 +33,7 @@ export function TailscaleSettingsPage() {
   const [dialogOpen, setDialogOpen] = useState(false)
   const [dialogTab, setDialogTab] = useState<'manual' | 'tailscale' | undefined>(undefined)
   const [dialogPrefill, setDialogPrefill] = useState<AddServerPrefill | null>(null)
+  const [sshDeployDevice, setSshDeployDevice] = useState<TailnetDeviceItem | null>(null)
 
   const { data: config, isLoading: configLoading } = useQuery<TailscaleAdminConfigResponse>({
     queryKey: ['tailscale', 'config'],
@@ -94,6 +96,10 @@ export function TailscaleSettingsPage() {
   const isRefreshing = overviewFetching || localStatusFetching
   const localConnected = Boolean(localStatus?.socket_detected && localStatus.backend_state === 'Running')
   const collapseControlPlane = localConnected && !config?.enabled
+  const sshDeployEnabled = Boolean(
+    config?.ssh_deploy_enabled ?? localStatus?.ssh_deploy_enabled ?? overview?.ssh_deploy_enabled
+  )
+  const sshDefaultUser = config?.ssh_default_user || 'root'
 
   return (
     <PageBody>
@@ -123,6 +129,14 @@ export function TailscaleSettingsPage() {
         />
 
         {isAdmin && (
+          <TailscaleSshDeploySettingsCard
+            config={config}
+            isLoading={configLoading}
+            localConnected={localConnected}
+          />
+        )}
+
+        {isAdmin && (
           <TailscaleConfigSection
             config={config}
             defaultCollapsed={collapseControlPlane}
@@ -135,7 +149,9 @@ export function TailscaleSettingsPage() {
           isLoading={overviewLoading}
           onAddDevice={handleAddDevice}
           onReviewKnock={handleOpenDiscovery}
+          onSshDeploy={(device) => setSshDeployDevice(device)}
           overview={overview}
+          sshDeployEnabled={sshDeployEnabled}
         />
 
         {isAdmin && (
@@ -144,6 +160,15 @@ export function TailscaleSettingsPage() {
             initialTab={dialogTab}
             onClose={handleCloseDialog}
             open={dialogOpen}
+          />
+        )}
+
+        {isAdmin && (
+          <TailscaleSshDeployDialog
+            defaultSshUser={sshDefaultUser}
+            device={sshDeployDevice}
+            onClose={() => setSshDeployDevice(null)}
+            open={Boolean(sshDeployDevice)}
           />
         )}
       </div>
