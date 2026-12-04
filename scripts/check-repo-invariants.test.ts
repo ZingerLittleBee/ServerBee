@@ -46,19 +46,23 @@ describe('checkRepoInvariants', () => {
     )
   })
 
-  it('rejects unregistered utoipa handlers and unannotated API route handlers', async () => {
+  it('rejects unregistered utoipa handlers, unannotated routes, and HTTP method mismatches', async () => {
     await withTempRepo(
       {
-        'crates/server/src/openapi.rs': 'paths(crate::router::api::demo::ok_handler)',
+        'crates/server/src/openapi.rs':
+          'paths(crate::router::api::demo::ok_handler, crate::router::api::demo::mismatched_handler)',
         'crates/server/src/router/api/demo.rs': `
           pub fn router() -> Router {
             Router::new()
               .route("/ok", get(ok_handler))
+              .route("/mismatch", post(mismatched_handler))
               .route("/missing-reg", post(unregistered_handler))
               .route("/missing-attr", delete(unannotated_handler))
           }
           #[utoipa::path(get, path = "/api/ok")]
           pub async fn ok_handler() {}
+          #[utoipa::path(get, path = "/api/mismatch")]
+          pub async fn mismatched_handler() {}
           #[utoipa::path(post, path = "/api/missing-reg")]
           pub async fn unregistered_handler() {}
           pub async fn unannotated_handler() {}
@@ -68,7 +72,22 @@ describe('checkRepoInvariants', () => {
         const issues = await checkRepoInvariants(root)
         expect(issues).toEqual([
           'crates/server/src/router/api/demo.rs: #[utoipa::path] handler demo::unregistered_handler is missing from openapi.rs',
+          'crates/server/src/router/api/demo.rs: routed handler demo::mismatched_handler uses post() but #[utoipa::path] declares get',
           'crates/server/src/router/api/demo.rs: routed handler demo::unannotated_handler is missing #[utoipa::path]'
+        ])
+      }
+    )
+  })
+
+  it('rejects unsafe partial ServerMetrics and LiveMetrics object casts in web sources', async () => {
+    await withTempRepo(
+      {
+        'apps/web/src/lib/sample.test.ts': 'const s = { id: "1" } as ServerMetrics\nexport { s }'
+      },
+      async (root) => {
+        const issues = await checkRepoInvariants(root)
+        expect(issues).toEqual([
+          'apps/web/src/lib/sample.test.ts: construct complete ServerMetrics/LiveMetrics fixtures instead of unsafe object casts'
         ])
       }
     )

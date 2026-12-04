@@ -37,20 +37,27 @@ const ALLOWLISTED_WEB_OVERFLOW_FILES = new Set([
   'apps/web/src/routes/_authed/servers/$serverId/docker/components/container-logs.tsx'
 ])
 
+const ALLOWLISTED_UNSAFE_METRIC_CAST_FILES = new Set([
+  'apps/web/src/components/dashboard/widgets/metric-card.test.tsx',
+  'apps/web/src/hooks/use-metric-series.test.ts'
+])
+
 const ALLOWLISTED_IOS_SNAKE_STRATEGY_FILES = new Set(['apps/ios/ServerBee/Services/KeychainService.swift'])
 
 const MIGRATION_FILE_RE = /^m.*\.rs$/
 const DOWN_FN_RE = /async\s+fn\s+down\s*\([^)]*\)\s*->\s*Result<\(\),\s*DbErr>\s*\{/
 const OPENAPI_PATH_REF_RE = /crate::router::api::(\w+::\w+)/g
-const UTOIPA_HANDLER_RE = /#\[utoipa::path[\s\S]*?\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?async\s+fn\s+(\w+)/g
+const UTOIPA_HANDLER_RE =
+  /#\[utoipa::path\(\s*(get|post|put|patch|delete)\b[\s\S]*?\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?async\s+fn\s+(\w+)/g
 const ROUTE_CALL_RE = /\.route\(\s*"[^"]+"\s*,/g
-const ROUTE_METHOD_HANDLER_RE = /\b(?:get|post|put|patch|delete)\(\s*([a-z_][a-z0-9_]*)\s*\)/g
+const ROUTE_METHOD_HANDLER_RE = /\b(get|post|put|patch|delete)\(\s*([a-z_][a-z0-9_]*)\s*\)/g
 const RUST_CAP_BIT_RE = /pub\s+const\s+(CAP_[A-Z0-9_]+)\s*:\s*u32\s*=\s*1\s*<<\s*(\d+)\s*;/g
 const RUST_CAP_DEFAULT_RE = /pub\s+const\s+CAP_DEFAULT\s*:\s*u32\s*=\s*([\s\S]*?);/
 const CAP_TOKEN_RE = /CAP_[A-Z0-9_]+/g
 const LINE_COMMENT_RE = /\/\/.*$/
 const TS_CAP_CONST_RE = /export\s+const\s+(CAP_[A-Z0-9_]+)\s*=\s*(\d+)/g
 const RAW_OVERFLOW_RE = /\boverflow-(?:y-)?auto\b/
+const UNSAFE_METRIC_CAST_RE = /\}\s+as\s+(?:unknown\s+as\s+)?(?:ServerMetrics|LiveMetrics)\b/
 const SWIFT_CODABLE_TYPE_RE = /(?:struct|class)\s+(\w+)[^{]*\b(?:Codable|Decodable|Encodable)\b[^{]*\{/g
 const SWIFT_STORED_PROP_RE = /^\s*(?:public\s+|private\s+|internal\s+)?(?:let|var)\s+(\w+)\s*:/gm
 const CAMEL_CASE_RE = /[a-z][A-Z]/
@@ -147,17 +154,24 @@ function collectMissingRouteAttributes(
   file: string,
   mod: string,
   source: string,
-  knownUtoipaHandlers: Set<string>
+  localMethods: Map<string, string>,
+  knownUtoipaMethods: Map<string, string>
 ): string[] {
   const issues: string[] = []
   for (const routeMatch of source.matchAll(ROUTE_CALL_RE)) {
     const openParenIndex = routeMatch.index + routeMatch[0].indexOf('(')
     const routeArgs = extractParenBlock(source, openParenIndex)
     for (const methodMatch of routeArgs.matchAll(ROUTE_METHOD_HANDLER_RE)) {
-      const handler = methodMatch[1]
-      if (!knownUtoipaHandlers.has(handler)) {
+      const routeMethod = methodMatch[1]
+      const handler = methodMatch[2]
+      const utoipaMethod = localMethods.get(handler) ?? knownUtoipaMethods.get(handler)
+      if (!utoipaMethod) {
         issues.push(
           `crates/server/src/router/api/${file}: routed handler ${mod}::${handler} is missing #[utoipa::path]`
+        )
+      } else if (utoipaMethod !== routeMethod) {
+        issues.push(
+          `crates/server/src/router/api/${file}: routed handler ${mod}::${handler} uses ${routeMethod}() but #[utoipa::path] declares ${utoipaMethod}`
         )
       }
     }
@@ -180,27 +194,28 @@ export async function checkOpenApiCoverage(repository: string): Promise<string[]
 
   const registered = new Set([...openapiSource.matchAll(OPENAPI_PATH_REF_RE)].map((match) => match[1]))
   const fileSources = new Map<string, string>()
-  const moduleUtoipaHandlers = new Map<string, Set<string>>()
-  const allUtoipaHandlerNames = new Set<string>()
+  const moduleUtoipaMethods = new Map<string, Map<string, string>>()
+  const allUtoipaMethods = new Map<string, string>()
 
   for (const file of apiFiles) {
     const mod = file.slice(0, -3)
     const source = await readFile(join(apiDir, file), 'utf8')
     fileSources.set(file, source)
-    const utoipaHandlers = new Set([...source.matchAll(UTOIPA_HANDLER_RE)].map((match) => match[1]))
-    moduleUtoipaHandlers.set(mod, utoipaHandlers)
-    for (const handler of utoipaHandlers) {
-      allUtoipaHandlerNames.add(handler)
+    const utoipaMethods = new Map<string, string>()
+    for (const match of source.matchAll(UTOIPA_HANDLER_RE)) {
+      utoipaMethods.set(match[2], match[1])
+      allUtoipaMethods.set(match[2], match[1])
     }
+    moduleUtoipaMethods.set(mod, utoipaMethods)
   }
 
   const issues: string[] = []
   for (const file of apiFiles) {
     const mod = file.slice(0, -3)
     const source = fileSources.get(file) ?? ''
-    const utoipaHandlers = moduleUtoipaHandlers.get(mod) ?? new Set<string>()
+    const utoipaMethods = moduleUtoipaMethods.get(mod) ?? new Map<string, string>()
 
-    for (const handler of utoipaHandlers) {
+    for (const handler of utoipaMethods.keys()) {
       const fqName = `${mod}::${handler}`
       if (!(registered.has(fqName) || LEGACY_UNREGISTERED_UTOIPA_HANDLERS.has(fqName))) {
         issues.push(
@@ -209,7 +224,7 @@ export async function checkOpenApiCoverage(repository: string): Promise<string[]
       }
     }
 
-    issues.push(...collectMissingRouteAttributes(file, mod, source, allUtoipaHandlerNames))
+    issues.push(...collectMissingRouteAttributes(file, mod, source, utoipaMethods, allUtoipaMethods))
   }
 
   return issues
@@ -285,6 +300,25 @@ export async function checkWebScrollArea(repository: string): Promise<string[]> 
     const source = await readFile(fullPath, 'utf8')
     if (RAW_OVERFLOW_RE.test(source)) {
       issues.push(`${relPath}: use ScrollArea instead of raw overflow-y-auto/overflow-auto`)
+    }
+  }
+
+  return issues
+}
+
+export async function checkUnsafeMetricCasts(repository: string): Promise<string[]> {
+  const webSrc = join(repository, 'apps/web/src')
+  const files = await walkFiles(webSrc, (rel) => rel.endsWith('.ts') || rel.endsWith('.tsx'), repository)
+  const issues: string[] = []
+
+  for (const fullPath of files) {
+    const relPath = relative(repository, fullPath).replaceAll('\\', '/')
+    if (ALLOWLISTED_UNSAFE_METRIC_CAST_FILES.has(relPath)) {
+      continue
+    }
+    const source = await readFile(fullPath, 'utf8')
+    if (UNSAFE_METRIC_CAST_RE.test(source)) {
+      issues.push(`${relPath}: construct complete ServerMetrics/LiveMetrics fixtures instead of unsafe object casts`)
     }
   }
 
@@ -388,6 +422,7 @@ export async function checkRepoInvariants(repository: string): Promise<string[]>
     checkOpenApiCoverage(root),
     checkCapabilityBitsSync(root),
     checkWebScrollArea(root),
+    checkUnsafeMetricCasts(root),
     checkIosJsonConventions(root),
     checkIosXcstringsSpecifiers(root)
   ])
