@@ -12,6 +12,7 @@ import IpQuality from '@/components/sections/ip-quality.astro'
 import More from '@/components/sections/more.astro'
 import Network from '@/components/sections/network.astro'
 import Security from '@/components/sections/security.astro'
+import Tailscale from '@/components/sections/tailscale.astro'
 import { landingCopy } from '@/i18n/copy'
 import Base from '@/layouts/base.astro'
 import { featureOrder, type Lang } from '@/lib/site'
@@ -21,7 +22,14 @@ interface Props {
 }
 
 const { lang } = Astro.props
-const features = { dash: Dashboards, ios: Ios, ipq: IpQuality, network: Network, security: Security }
+const features = {
+  dash: Dashboards,
+  ios: Ios,
+  ipq: IpQuality,
+  network: Network,
+  security: Security,
+  tailscale: Tailscale
+}
 ---
 
 <Base lang={lang}>

@@ -23,12 +23,11 @@ export const installCommands = {
   agent: `${INSTALLER} | sudo bash -s -- agent --server-url 'https://panel.example.com' --enrollment-code '<enrollment-code>'`
 } as const
 
-export type FeatureKey = 'dash' | 'ios' | 'ipq' | 'network' | 'security'
+export type FeatureKey = 'dash' | 'ios' | 'ipq' | 'network' | 'security' | 'tailscale'
 
-/** Feature sections in page order: Chinese readers come for network quality, English readers for dashboards. */
 export const featureOrder: Record<Lang, FeatureKey[]> = {
-  en: ['dash', 'network', 'ipq', 'security', 'ios'],
-  zh: ['network', 'ipq', 'security', 'dash', 'ios']
+  en: ['dash', 'network', 'ipq', 'security', 'tailscale', 'ios'],
+  zh: ['network', 'ipq', 'security', 'tailscale', 'dash', 'ios']
 }
 
 /** Documentation pages the landing links to. scripts/check-contracts.ts requires each one in both locales. */

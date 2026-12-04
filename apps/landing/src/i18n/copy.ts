@@ -66,6 +66,60 @@ interface HeroCopy {
   tabs: Record<InstallTab, string>
 }
 
+export type TailscaleMode = 'knock' | 'ssh' | 'baremetal'
+
+interface TailscaleCopy extends FeatureCopy {
+  stage: {
+    baremetal: {
+      action: string
+      atsBadge: string
+      hostLabel: string
+      iosLabel: string
+      iosPaired: string
+      iosWaiting: string
+      pipeLabel: string
+      replay: string
+      running: string
+      stages: [string, string, string]
+      urlLabel: string
+    }
+    knock: {
+      approve: string
+      approved: string
+      hostLabel: string
+      inboxBadge: string
+      inboxLabel: string
+      metricsLabel: string
+      online: string
+      pending: string
+      pipeApproved: string
+      pipeKnocking: string
+      pipeWhois: string
+      replay: string
+      sasLabel: string
+      terminalSteps: [string, string, string]
+      whoisBadge: string
+    }
+    modeLabel: string
+    modes: Record<TailscaleMode, string>
+    ssh: {
+      deploy: string
+      deployed: string
+      deploying: string
+      hostKeys: string
+      optIn: string
+      pipeHostKey: string
+      pipeInstall: string
+      pipeOnline: string
+      ready: string
+      replay: string
+      serverLabel: string
+      terminalLabel: string
+      terminalLines: [string, string, string, string]
+    }
+  }
+}
+
 interface SecurityCopy extends FeatureCopy {
   /** The temporary grant command, taken apart: one note per argument. */
   grant: {
@@ -192,6 +246,7 @@ export interface LandingCopy {
   security: SecurityCopy
   /** Alternative text of the product captures. */
   shots: Record<ShotName, string>
+  tailscale: TailscaleCopy
 }
 
 const zh: LandingCopy = {
@@ -237,6 +292,10 @@ const zh: LandingCopy = {
       {
         label: '安全',
         href: '#security'
+      },
+      {
+        label: 'Tailscale',
+        href: '#tailscale'
       },
       {
         label: '仪表盘',
@@ -366,6 +425,94 @@ const zh: LandingCopy = {
     link: {
       label: '能力与授权文档',
       href: docsUrl('zh', 'capabilities')
+    }
+  },
+  tailscale: {
+    h2: '同在 Tailnet，设备自己找上门。',
+    lede: '服务端与主机登录同一个 Tailscale 或 Headscale，免配 API Key、免抄一次性注册码、面板零公网暴露。支持自动敲门核码一键批准、可选 Tailscale SSH 零接触部署，以及全新裸机二合一入网。',
+    stage: {
+      modeLabel: 'Tailscale 接入方式演示',
+      modes: {
+        knock: '自动敲门认领',
+        ssh: 'Tailscale SSH 部署',
+        baremetal: '裸机二合一 & iOS'
+      },
+      knock: {
+        hostLabel: '目标 VPS · 100.64.0.2',
+        inboxLabel: 'ServerBee 收件箱 · 100.64.0.1',
+        inboxBadge: '待批准 1',
+        whoisBadge: 'WhoIs 已验身',
+        sasLabel: '安全核对码',
+        pending: '等待管理员核对并批准',
+        approve: '核码一键批准',
+        approved: '已原子签发并上线',
+        online: '在线',
+        metricsLabel: '实时监控中',
+        replay: '重放',
+        pipeKnocking: 'WireGuard 敲门',
+        pipeWhois: 'WhoIs + SAS',
+        pipeApproved: 'WSS 加密在线',
+        terminalSteps: [
+          '经本机 tailscaled 发现 serverbee.ts.net',
+          '本地落盘暂存 run_token (0600)',
+          '直连 Tailnet 敲门完成，等待批准…'
+        ]
+      },
+      ssh: {
+        serverLabel: 'ServerBee 控制台',
+        terminalLabel: '实时 SSE 部署终端 · 100.64.0.3:22',
+        optIn: '默认关闭 · 管理员开启',
+        hostKeys: '已锁定 3 把 sshHostKeys',
+        ready: 'SSH 就绪',
+        deploy: '一键远程部署',
+        deploying: '远程部署中…',
+        deployed: '零操作上线完成',
+        replay: '重放',
+        pipeHostKey: 'sshHostKeys 校验',
+        pipeInstall: '安全安装中',
+        pipeOnline: 'WSS 加密在线',
+        terminalLines: [
+          '[1/4] 公钥匹配 Peer.sshHostKeys (ed25519)',
+          '[2/4] mktemp 安全下载安装脚本…',
+          '[3/4] 注入一次性注册码 [REDACTED] 并启动 Agent',
+          '[4/4] Agent 认领成功，4.1 秒上线'
+        ]
+      },
+      baremetal: {
+        hostLabel: '全新裸机 · 未装 Tailscale',
+        iosLabel: 'iOS 伴生端 · Tailnet 扫码直连',
+        action: '运行二合一脚本',
+        running: '自动入网中…',
+        replay: '重放',
+        pipeLabel: '私网 HTTPS',
+        urlLabel: 'serverbee.fox-koi.ts.net',
+        atsBadge: 'Let’s Encrypt · ATS 就绪',
+        iosWaiting: '打开系统 Tailscale 扫码配对',
+        iosPaired: '已配对 · 私网加密直连',
+        stages: ['安装 Tailscale 并凭一次性密钥入网', '安装 Agent 并自动完成注册', '加密隧道上线并开始上报']
+      }
+    },
+    points: [
+      {
+        t: '免 API Key 零配置发现',
+        d: '直连本机 tailscaled.sock 读取同网设备并支持网页扫码入网，同时兼容 Tailscale 与 Headscale。'
+      },
+      {
+        t: 'WhoIs 验身 + 6 位核对码',
+        d: '基于 WireGuard 真实隧道身份校验，终端与网页核对同一 6 位短码后一键批准，绝不静默建档。'
+      },
+      {
+        t: '可选 Tailscale SSH 推送',
+        d: '默认关闭防横向移动；开启后严格校验 sshHostKeys、日志脱敏注册码，失败或取消自动吊销注册码。'
+      },
+      {
+        t: '裸机二合一与 iOS 直连',
+        d: '经 OAuth 或 Headscale 签发 10 分钟一次性入网密钥，配合私网 HTTPS Serve 实现 iPhone 扫码直连。'
+      }
+    ],
+    link: {
+      label: 'Tailscale 图文教程',
+      href: docsUrl('zh', 'tailscale')
     }
   },
   dash: {
@@ -700,6 +847,10 @@ const en: LandingCopy = {
         href: '#security'
       },
       {
+        label: 'Tailscale',
+        href: '#tailscale'
+      },
+      {
         label: 'iOS',
         href: '#ios'
       },
@@ -827,6 +978,98 @@ const en: LandingCopy = {
     link: {
       label: 'Capabilities docs',
       href: docsUrl('en', 'capabilities')
+    }
+  },
+  tailscale: {
+    h2: 'On the same tailnet, servers find you.',
+    lede: 'Sign your server and hosts into the same Tailscale or Headscale tailnet. Discover peers with zero API keys, approve knocking agents by verification code, deploy over Tailscale SSH, or bootstrap bare-metal hosts in one command.',
+    stage: {
+      modeLabel: 'Interactive Tailscale onboarding demo',
+      modes: {
+        knock: 'Auto-knock inbox',
+        ssh: 'Tailscale SSH deploy',
+        baremetal: 'Bare-metal & iOS QR'
+      },
+      knock: {
+        hostLabel: 'Target VPS · 100.64.0.2',
+        inboxLabel: 'ServerBee inbox · 100.64.0.1',
+        inboxBadge: '1 pending',
+        whoisBadge: 'WhoIs verified',
+        sasLabel: 'SAS code',
+        pending: 'Waiting for code check and approval',
+        approve: 'Approve & connect',
+        approved: 'Admitted and online',
+        online: 'Online',
+        metricsLabel: 'Live telemetry',
+        replay: 'Replay',
+        pipeKnocking: 'WireGuard knock',
+        pipeWhois: 'WhoIs + SAS',
+        pipeApproved: 'WSS live',
+        terminalSteps: [
+          'Found serverbee.ts.net via local tailscaled',
+          'Staged run_token locally (0600)',
+          'Knocked over WireGuard, awaiting approval...'
+        ]
+      },
+      ssh: {
+        serverLabel: 'ServerBee panel',
+        terminalLabel: 'Live SSE terminal · 100.64.0.3:22',
+        optIn: 'Off by default · Admin opt-in',
+        hostKeys: 'Pinned 3 sshHostKeys',
+        ready: 'SSH ready',
+        deploy: 'Deploy over SSH',
+        deploying: 'Deploying...',
+        deployed: 'Online with zero shell steps',
+        replay: 'Replay',
+        pipeHostKey: 'sshHostKeys ok',
+        pipeInstall: 'Installing',
+        pipeOnline: 'WSS live',
+        terminalLines: [
+          '[1/4] Host key matched Peer.sshHostKeys (ed25519)',
+          '[2/4] Downloading installer to mktemp...',
+          '[3/4] Installing with code [REDACTED] & starting agent',
+          '[4/4] Offer claimed, live in 4.1s'
+        ]
+      },
+      baremetal: {
+        hostLabel: 'Fresh host · No Tailscale yet',
+        iosLabel: 'iOS companion · Tailnet QR pair',
+        action: 'Run 2-in-1 script',
+        running: 'Bootstrapping...',
+        replay: 'Replay',
+        pipeLabel: 'Private HTTPS',
+        urlLabel: 'serverbee.fox-koi.ts.net',
+        atsBadge: 'Let’s Encrypt · ATS ready',
+        iosWaiting: 'Turn on Tailscale & scan to pair',
+        iosPaired: 'Paired over private tailnet',
+        stages: [
+          'Install Tailscale & join via one-time auth key',
+          'Install agent & finish enrollment',
+          'Encrypted WebSocket online'
+        ]
+      }
+    },
+    points: [
+      {
+        t: 'Zero-key peer discovery',
+        d: 'Reads peers straight from tailscaled.sock with built-in web QR login, supporting both Tailscale and Headscale.'
+      },
+      {
+        t: 'WhoIs identity + 6-char SAS',
+        d: 'Verifies WireGuard tunnel identity locally and pairs terminal and web UI with a matching code, never enrolling silently.'
+      },
+      {
+        t: 'Opt-in Tailscale SSH deploy',
+        d: 'Disabled by default. Pins sshHostKeys, redacts enrollment codes in SSE logs, and revokes offers on cancel or failure.'
+      },
+      {
+        t: 'Bare-metal 2-in-1 & iOS QR',
+        d: 'Mints 10-minute single-use auth keys via OAuth or Headscale, publishes private HTTPS Serve, and pairs iOS with zero public ports.'
+      }
+    ],
+    link: {
+      label: 'Tailscale guide',
+      href: docsUrl('en', 'tailscale')
     }
   },
   dash: {
