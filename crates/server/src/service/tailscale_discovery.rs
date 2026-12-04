@@ -1344,7 +1344,7 @@ impl TailscaleDiscoveryService {
                 .collect()
         };
 
-        items.sort_by(|a, b| b.0.cmp(&a.0));
+        items.sort_by_key(|a| std::cmp::Reverse(a.0));
 
         Ok(TailscaleDiscoveryListResponse {
             discovery_enabled: effective.discovery_enabled,

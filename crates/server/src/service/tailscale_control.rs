@@ -1125,6 +1125,16 @@ struct CachedOAuthToken {
     refresh_after: Instant,
 }
 
+struct UpstreamAuthParams<'a> {
+    provider: &'a str,
+    auth_mode: &'a str,
+    base_url: &'a Url,
+    api_key: &'a str,
+    oauth_client_id: &'a str,
+    oauth_client_secret: &'a str,
+    use_cache: bool,
+}
+
 pub struct TailscaleControlService {
     base_config: TailscaleConfig,
     listen_addr: String,
@@ -1383,23 +1393,17 @@ impl TailscaleControlService {
 
     async fn resolve_upstream_bearer_token(
         &self,
-        provider: &str,
-        auth_mode: &str,
-        base_url: &Url,
-        api_key: &str,
-        oauth_client_id: &str,
-        oauth_client_secret: &str,
-        use_cache: bool,
+        params: UpstreamAuthParams<'_>,
     ) -> Result<String, UpstreamApiError> {
-        if provider != "tailscale" || auth_mode != "oauth" {
-            return Ok(api_key.trim().to_string());
+        if params.provider != "tailscale" || params.auth_mode != "oauth" {
+            return Ok(params.api_key.trim().to_string());
         }
 
-        let client_id = oauth_client_id.trim();
-        let client_secret = oauth_client_secret.trim();
-        let cache_key = oauth_token_cache_key(base_url.as_str(), client_id, client_secret);
+        let client_id = params.oauth_client_id.trim();
+        let client_secret = params.oauth_client_secret.trim();
+        let cache_key = oauth_token_cache_key(params.base_url.as_str(), client_id, client_secret);
 
-        if use_cache {
+        if params.use_cache {
             let guard = self.oauth_token_cache.read().await;
             if let Some(ref cached) = *guard
                 && cached.cache_key == cache_key
@@ -1411,10 +1415,10 @@ impl TailscaleControlService {
 
         let exchanged = self
             .transport
-            .exchange_oauth_token(base_url, client_id, client_secret)
+            .exchange_oauth_token(params.base_url, client_id, client_secret)
             .await?;
 
-        if use_cache {
+        if params.use_cache {
             let ttl_secs = if exchanged.expires_in <= 300 {
                 (exchanged.expires_in / 2).max(1)
             } else {
@@ -1531,15 +1535,15 @@ impl TailscaleControlService {
                 ));
             }
             match self
-                .resolve_upstream_bearer_token(
-                    &provider,
-                    &auth_mode,
-                    &base_url,
-                    "",
-                    &client_id,
-                    &client_secret,
-                    false,
-                )
+                .resolve_upstream_bearer_token(UpstreamAuthParams {
+                    provider: &provider,
+                    auth_mode: &auth_mode,
+                    base_url: &base_url,
+                    api_key: "",
+                    oauth_client_id: &client_id,
+                    oauth_client_secret: &client_secret,
+                    use_cache: false,
+                })
                 .await
             {
                 Ok(token) => token,
@@ -1661,15 +1665,15 @@ impl TailscaleControlService {
         let base_url = validate_api_base_url(&effective.api_base_url)?;
         let tailnet = validate_tailnet(&effective.tailnet)?;
         let bearer_token = self
-            .resolve_upstream_bearer_token(
-                &effective.provider,
-                &effective.auth_mode,
-                &base_url,
-                &effective.api_key,
-                &effective.oauth_client_id,
-                &effective.oauth_client_secret,
-                true,
-            )
+            .resolve_upstream_bearer_token(UpstreamAuthParams {
+                provider: &effective.provider,
+                auth_mode: &effective.auth_mode,
+                base_url: &base_url,
+                api_key: &effective.api_key,
+                oauth_client_id: &effective.oauth_client_id,
+                oauth_client_secret: &effective.oauth_client_secret,
+                use_cache: true,
+            })
             .await
             .map_err(map_tailscale_mint_error)?;
 
@@ -1883,15 +1887,15 @@ impl TailscaleControlService {
             Some(hit) => hit,
             None => {
                 let bearer_token = match self
-                    .resolve_upstream_bearer_token(
-                        &effective.provider,
-                        &effective.auth_mode,
-                        &base_url,
-                        &effective.api_key,
-                        &effective.oauth_client_id,
-                        &effective.oauth_client_secret,
-                        true,
-                    )
+                    .resolve_upstream_bearer_token(UpstreamAuthParams {
+                        provider: &effective.provider,
+                        auth_mode: &effective.auth_mode,
+                        base_url: &base_url,
+                        api_key: &effective.api_key,
+                        oauth_client_id: &effective.oauth_client_id,
+                        oauth_client_secret: &effective.oauth_client_secret,
+                        use_cache: true,
+                    })
                     .await
                 {
                     Ok(token) => token,

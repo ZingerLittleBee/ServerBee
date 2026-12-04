@@ -829,10 +829,10 @@ impl TailscaleSshDeployService {
             .finish_cancelled("Deployment cancelled by administrator")
             .await;
 
-        if cancelled {
-            if let Some((server_id, offer_id)) = entry.get_revocable_offer().await {
-                revoke_offer_best_effort(state, actor_id, job_id, &server_id, &offer_id).await;
-            }
+        if cancelled
+            && let Some((server_id, offer_id)) = entry.get_revocable_offer().await
+        {
+            revoke_offer_best_effort(state, actor_id, job_id, &server_id, &offer_id).await;
         }
 
         Ok(CancelTailscaleSshDeployResponse {
@@ -1002,13 +1002,7 @@ where
     tokio::select! {
         res = &mut fut => RaceOutcome::Ready(res),
         _ = &mut sleep => RaceOutcome::TimedOut,
-        res = cancel_rx.wait_for(|&c| c) => {
-            if res.is_ok() {
-                RaceOutcome::Cancelled
-            } else {
-                RaceOutcome::Cancelled
-            }
-        }
+        _ = cancel_rx.wait_for(|&c| c) => RaceOutcome::Cancelled,
     }
 }
 
@@ -1028,11 +1022,13 @@ async fn run_deploy_worker(mut ctx: DeployWorkerContext) {
         )
         .await;
 
-    let mut ssh_config = client::Config::default();
-    ssh_config.inactivity_timeout = None;
-    ssh_config.keepalive_interval = Some(Duration::from_secs(15));
-    ssh_config.keepalive_max = 3;
-    ssh_config.nodelay = true;
+    let ssh_config = client::Config {
+        inactivity_timeout: None,
+        keepalive_interval: Some(Duration::from_secs(15)),
+        keepalive_max: 3,
+        nodelay: true,
+        ..Default::default()
+    };
 
     let host_key_verified = Arc::new(AtomicBool::new(false));
     let host_key_mismatch = Arc::new(AtomicBool::new(false));
@@ -2019,7 +2015,7 @@ fn select_peer_tailscale_ip(ips: &[String]) -> Option<(IpAddr, Option<String>, O
 }
 
 fn clean_matched_url(raw: &str) -> String {
-    raw.trim_end_matches(|c: char| matches!(c, '.' | ',' | ')' | ']' | ';' | '!' | ':'))
+    raw.trim_end_matches(['.', ',', ')', ']', ';', '!', ':'])
         .to_string()
 }
 
