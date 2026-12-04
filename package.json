@@ -25,6 +25,7 @@
     "check": "ultracite check",
     "check:agent-navigation": "bun scripts/check-agent-navigation.ts",
     "check:integration-targets": "bun scripts/check-integration-targets.ts",
+    "check:repo-invariants": "bun scripts/check-repo-invariants.ts",
     "lint": "bun run check",
     "fix": "ultracite fix",
     "test:tooling": "bun test scripts",

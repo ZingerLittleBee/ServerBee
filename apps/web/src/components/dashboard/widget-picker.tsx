@@ -19,7 +19,7 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { WIDGET_TYPES, type WidgetCategory } from '@/lib/widget-types'
+import { WIDGET_TYPES, type WidgetCategory, type WidgetTypeId } from '@/lib/widget-types'
 import { useWidgetRegistry } from '@/widgets-runtime/registry'
 
 export type WidgetPickerSelection =
@@ -32,7 +32,7 @@ interface WidgetPickerProps {
   open: boolean
 }
 
-const WIDGET_ICONS: Record<string, typeof Server> = {
+const WIDGET_ICONS: Record<WidgetTypeId, typeof Server> = {
   'stat-number': TrendingUp,
   'metric-card': Cpu,
   'server-cards': LayoutGrid,

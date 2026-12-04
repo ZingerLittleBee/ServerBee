@@ -20,6 +20,15 @@ _script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 text=$(tr -d '\r' < "${msg_file}")
 failed=0
 
+subject=$(printf '%s\n' "${text}" | head -n 1)
+if [[ -n "${subject}" ]] \
+  && [[ ! "${subject}" =~ ^(Merge\ |Revert\ |(fixup|squash)!\ ) ]] \
+  && [[ ! "${subject}" =~ ^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9/._-]+\))?!?:[[:space:]].+ ]]; then
+  failed=1
+  echo "Commit subject must use Conventional Commits (e.g. feat(scope): summary):"
+  echo "  ${subject}"
+fi
+
 co_matches=$(printf '%s\n' "${text}" | attribution_co_author_lines)
 if [[ -n "${co_matches}" ]]; then
   failed=1

@@ -34,10 +34,11 @@ jobs:
       - uses: oven-sh/setup-bun@v2
 
       # Run these without installing dependencies, including for documentation-only changes.
-      - name: Check agent navigation and integration coverage
+      - name: Check agent navigation, repo invariants, and integration coverage
         run: |
           bun scripts/check-agent-navigation.ts
           bun scripts/check-integration-targets.ts
+          bun scripts/check-repo-invariants.ts
           bun test scripts
 
       - name: Detect changed areas
@@ -145,6 +146,12 @@ jobs:
       - name: Check generated API contracts are committed
         if: needs.changes.outputs.rust == 'true'
         run: git diff --exit-code -- apps/web/openapi.json apps/web/src/lib/api-types.ts
+
+      - name: Check generated capability metadata is committed
+        if: needs.changes.outputs.rust == 'true'
+        run: |
+          bun --filter @serverbee/web generate:capabilities
+          git diff --exit-code -- apps/web/src/lib/capability-bits.generated.ts
 
       - name: Warm Rust test cache
         if: needs.changes.outputs.rust == 'true'
