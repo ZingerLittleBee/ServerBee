@@ -1001,6 +1001,7 @@ async fn global_tailscale_config_ssrf_redaction_audit_overview_and_cache() {
             preferred_server_url: None,
             auth_enabled: None,
             auto_provision_role: None,
+            discovery_enabled: None,
         },
     )
     .await

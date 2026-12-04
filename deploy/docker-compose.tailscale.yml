@@ -78,21 +78,15 @@ services:
       - tailscale
     volumes:
       - serverbee-data:/data
-      # Optional read-only LocalAPI socket mount so ServerBee can discover its own
-      # Tailnet DNS/IP (`server_tailnet_url`) and verify Tailscale Serve peers.
-      - tailscale-sock:/var/run/tailscale:ro
+      - tailscale-sock:/var/run/tailscale
     environment:
-      # Bind strictly to loopback inside the shared network namespace so all
-      # Tailnet traffic must enter through `tailscale serve` TLS on port 443.
       - SERVERBEE_SERVER__LISTEN=127.0.0.1:9527
       - SERVERBEE_SERVER__DATA_DIR=/data
       - SERVERBEE_AUTH__SECURE_COOKIE=true
       - SERVERBEE_TAILSCALE__SOCKET_PATH=/var/run/tailscale/tailscaled.sock
-      # Optional: set to `true` to accept `Tailscale-User-Login` injected by
-      # `tailscale serve` over loopback (rejected for non-loopback or proxied requests).
+      - SERVERBEE_TAILSCALE__DISCOVERY_ENABLED=${SERVERBEE_TAILSCALE__DISCOVERY_ENABLED:-true}
+      - SERVERBEE_TAILSCALE__KNOCK_LISTEN=${SERVERBEE_TAILSCALE__KNOCK_LISTEN:-0.0.0.0:9528}
       - SERVERBEE_TAILSCALE__AUTH_ENABLED=${SERVERBEE_TAILSCALE__AUTH_ENABLED:-false}
-      # Optional: set to `member` to auto-create Member accounts on first Tailscale
-      # Serve login (`""` disables auto-provisioning; `admin` is never auto-provisioned).
       - SERVERBEE_TAILSCALE__AUTO_PROVISION_ROLE=${SERVERBEE_TAILSCALE__AUTO_PROVISION_ROLE:-}
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:9527/healthz"]

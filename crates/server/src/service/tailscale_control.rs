@@ -3,8 +3,8 @@
 //! device fetching with short-lived caching, device-to-server auto-linking, and
 //! local `tailscaled` Unix socket discovery.
 
-use std::collections::HashSet;
-use std::net::{IpAddr, SocketAddr};
+use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -22,7 +22,7 @@ use crate::service::auth::{AuthInvalidationEvent, notify_auth_invalidated};
 use crate::service::config::ConfigService;
 use crate::service::server::ServerService;
 use serverbee_common::ssrf;
-use serverbee_common::tailscale_types::is_cgnat_ipv4;
+use serverbee_common::tailscale_types::{is_cgnat_ipv4, is_tailscale_ipv6};
 
 pub const CONFIG_KEY_TAILSCALE: &str = "tailscale_config";
 const DEVICE_CACHE_TTL: Duration = Duration::from_secs(30);
@@ -43,6 +43,8 @@ pub struct StoredTailscaleConfig {
     pub preferred_server_url: Option<String>,
     pub auth_enabled: Option<bool>,
     pub auto_provision_role: Option<String>,
+    #[serde(default)]
+    pub discovery_enabled: Option<bool>,
 }
 
 impl std::fmt::Debug for StoredTailscaleConfig {
@@ -62,6 +64,7 @@ impl std::fmt::Debug for StoredTailscaleConfig {
             .field("preferred_server_url", &self.preferred_server_url)
             .field("auth_enabled", &self.auth_enabled)
             .field("auto_provision_role", &self.auto_provision_role)
+            .field("discovery_enabled", &self.discovery_enabled)
             .finish()
     }
 }
@@ -77,6 +80,10 @@ pub struct EffectiveTailscaleConfig {
     pub socket_path: String,
     pub auth_enabled: bool,
     pub auto_provision_role: String,
+    pub discovery_enabled: bool,
+    pub knock_listen: String,
+    pub knock_ttl_secs: u64,
+    pub knock_max_pending: usize,
 }
 
 impl std::fmt::Debug for EffectiveTailscaleConfig {
@@ -98,12 +105,20 @@ impl std::fmt::Debug for EffectiveTailscaleConfig {
             .field("socket_path", &self.socket_path)
             .field("auth_enabled", &self.auth_enabled)
             .field("auto_provision_role", &self.auto_provision_role)
+            .field("discovery_enabled", &self.discovery_enabled)
+            .field("knock_listen", &self.knock_listen)
+            .field("knock_ttl_secs", &self.knock_ttl_secs)
+            .field("knock_max_pending", &self.knock_max_pending)
             .finish()
     }
 }
 
 impl EffectiveTailscaleConfig {
     pub fn from_layers(base: &TailscaleConfig, stored: Option<&StoredTailscaleConfig>) -> Self {
+        let knock_listen = base.knock_listen.trim().to_string();
+        let knock_ttl_secs = base.knock_ttl_secs.clamp(60, 3600);
+        let knock_max_pending = base.knock_max_pending.clamp(1, 500);
+
         let Some(stored) = stored else {
             return Self {
                 enabled: base.enabled,
@@ -115,6 +130,10 @@ impl EffectiveTailscaleConfig {
                 socket_path: base.socket_path.trim().to_string(),
                 auth_enabled: base.auth_enabled,
                 auto_provision_role: base.auto_provision_role.trim().to_string(),
+                discovery_enabled: base.discovery_enabled,
+                knock_listen,
+                knock_ttl_secs,
+                knock_max_pending,
             };
         };
 
@@ -150,6 +169,10 @@ impl EffectiveTailscaleConfig {
                 .unwrap_or(&base.auto_provision_role)
                 .trim()
                 .to_string(),
+            discovery_enabled: stored.discovery_enabled.unwrap_or(base.discovery_enabled),
+            knock_listen,
+            knock_ttl_secs,
+            knock_max_pending,
         }
     }
 
@@ -167,13 +190,10 @@ impl EffectiveTailscaleConfig {
             preferred_server_url: self.preferred_server_url.clone(),
             auth_enabled: self.auth_enabled,
             auto_provision_role: self.auto_provision_role.clone(),
+            discovery_enabled: self.discovery_enabled,
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Public API DTOs
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
 pub struct TailnetDeviceItem {
@@ -191,6 +211,12 @@ pub struct TailnetDeviceItem {
     pub tags: Vec<String>,
     pub matched_server_id: Option<String>,
     pub matched_server_name: Option<String>,
+    #[serde(default)]
+    pub stable_id: Option<String>,
+    #[serde(default)]
+    pub ssh_ready: bool,
+    #[serde(default)]
+    pub pending_knock_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
@@ -206,6 +232,14 @@ pub struct TailnetOverviewResponse {
     pub fetched_at: Option<String>,
     pub error: Option<String>,
     pub devices: Vec<TailnetDeviceItem>,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub local_socket_detected: bool,
+    #[serde(default)]
+    pub local_backend_state: Option<String>,
+    #[serde(default)]
+    pub pending_knocks_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
@@ -218,6 +252,7 @@ pub struct TailscaleAdminConfigResponse {
     pub preferred_server_url: String,
     pub auth_enabled: bool,
     pub auto_provision_role: String,
+    pub discovery_enabled: bool,
 }
 
 fn default_tailnet_field() -> String {
@@ -239,6 +274,8 @@ pub struct UpdateTailscaleConfigRequest {
     pub auth_enabled: Option<bool>,
     #[serde(default)]
     pub auto_provision_role: Option<String>,
+    #[serde(default)]
+    pub discovery_enabled: Option<bool>,
 }
 
 impl std::fmt::Debug for UpdateTailscaleConfigRequest {
@@ -258,6 +295,7 @@ impl std::fmt::Debug for UpdateTailscaleConfigRequest {
             .field("preferred_server_url", &self.preferred_server_url)
             .field("auth_enabled", &self.auth_enabled)
             .field("auto_provision_role", &self.auto_provision_role)
+            .field("discovery_enabled", &self.discovery_enabled)
             .finish()
     }
 }
@@ -527,6 +565,11 @@ impl TailscaleControlService {
             None => existing.auto_provision_role,
         };
 
+        let discovery_enabled = match req.discovery_enabled {
+            Some(flag) => Some(flag),
+            None => existing.discovery_enabled,
+        };
+
         let updated_stored = StoredTailscaleConfig {
             enabled: Some(req.enabled),
             provider: Some(provider),
@@ -536,6 +579,7 @@ impl TailscaleControlService {
             preferred_server_url,
             auth_enabled,
             auto_provision_role,
+            discovery_enabled,
         };
 
         ConfigService::set_typed(db, CONFIG_KEY_TAILSCALE, &updated_stored).await?;
@@ -634,10 +678,74 @@ impl TailscaleControlService {
         &self,
         db: &DatabaseConnection,
     ) -> Result<TailnetOverviewResponse, AppError> {
+        self.get_overview_with_pending(db, 0, &HashMap::new(), &HashMap::new())
+            .await
+    }
+
+    pub async fn get_overview_with_pending(
+        &self,
+        db: &DatabaseConnection,
+        pending_knocks_count: usize,
+        pending_by_stable_id: &HashMap<String, String>,
+        pending_by_ip: &HashMap<String, String>,
+    ) -> Result<TailnetOverviewResponse, AppError> {
         let effective = self.effective_config(db).await?;
-        let server_tailnet_url = self.resolve_server_tailnet_url(&effective).await;
+        let local_probe = probe_local_tailscaled_full(&effective.socket_path).await;
+        let local_socket_detected = local_probe.socket_path.is_some();
+        let local_backend_state = local_probe
+            .status
+            .as_ref()
+            .map(|s| s.backend_state.clone())
+            .filter(|s| !s.is_empty());
+
+        let server_tailnet_url = self
+            .resolve_server_tailnet_url_with_local(&effective, local_probe.status.as_ref())
+            .await;
 
         if !effective.is_control_configured() {
+            if effective.discovery_enabled
+                && let Some(ref status) = local_probe.status
+                && status.backend_state == "Running"
+            {
+                let mut raw_devices = build_devices_from_local_status(status);
+                apply_pending_knocks(&mut raw_devices, pending_by_stable_id, pending_by_ip);
+                let servers = ServerService::list_servers(db).await?;
+                let devices = link_devices_to_servers(raw_devices, &servers);
+
+                let now = Utc::now();
+                let total_devices = devices.len();
+                let online_devices = devices.iter().filter(|d| d.online).count();
+                let linked_servers = devices
+                    .iter()
+                    .filter_map(|d| d.matched_server_id.as_deref())
+                    .collect::<HashSet<_>>()
+                    .len();
+                let expiring_keys_count = devices
+                    .iter()
+                    .filter(|d| is_key_expiring_soon(d, now))
+                    .count();
+                let tailnet = resolve_local_tailnet_name(status)
+                    .unwrap_or_else(|| "tailnet".to_string());
+
+                return Ok(TailnetOverviewResponse {
+                    configured: true,
+                    provider: "local".to_string(),
+                    tailnet,
+                    server_tailnet_url,
+                    total_devices,
+                    online_devices,
+                    linked_servers,
+                    expiring_keys_count,
+                    fetched_at: Some(now.to_rfc3339()),
+                    error: None,
+                    devices,
+                    source: "localapi".to_string(),
+                    local_socket_detected,
+                    local_backend_state,
+                    pending_knocks_count,
+                });
+            }
+
             return Ok(TailnetOverviewResponse {
                 configured: false,
                 provider: effective.provider,
@@ -648,8 +756,12 @@ impl TailscaleControlService {
                 linked_servers: 0,
                 expiring_keys_count: 0,
                 fetched_at: None,
-                error: None,
+                error: local_probe.error,
                 devices: Vec::new(),
+                source: "none".to_string(),
+                local_socket_detected,
+                local_backend_state,
+                pending_knocks_count,
             });
         }
 
@@ -668,6 +780,10 @@ impl TailscaleControlService {
                     fetched_at: None,
                     error: Some(err.to_string()),
                     devices: Vec::new(),
+                    source: "control_api".to_string(),
+                    local_socket_detected,
+                    local_backend_state,
+                    pending_knocks_count,
                 });
             }
         };
@@ -687,6 +803,10 @@ impl TailscaleControlService {
                     fetched_at: None,
                     error: Some(err.to_string()),
                     devices: Vec::new(),
+                    source: "control_api".to_string(),
+                    local_socket_detected,
+                    local_backend_state,
+                    pending_knocks_count,
                 });
             }
         };
@@ -700,7 +820,7 @@ impl TailscaleControlService {
             })
         };
 
-        let (raw_devices, fetched_at) = match cached {
+        let (mut raw_devices, fetched_at) = match cached {
             Some(hit) => hit,
             None => {
                 let query = UpstreamQuery {
@@ -733,11 +853,22 @@ impl TailscaleControlService {
                             fetched_at: None,
                             error: Some(err),
                             devices: Vec::new(),
+                            source: "control_api".to_string(),
+                            local_socket_detected,
+                            local_backend_state,
+                            pending_knocks_count,
                         });
                     }
                 }
             }
         };
+
+        if let Some(ref status) = local_probe.status
+            && status.backend_state == "Running"
+        {
+            enrich_devices_from_local_status(&mut raw_devices, status);
+        }
+        apply_pending_knocks(&mut raw_devices, pending_by_stable_id, pending_by_ip);
 
         let servers = ServerService::list_servers(db).await?;
         let devices = link_devices_to_servers(raw_devices, &servers);
@@ -767,7 +898,15 @@ impl TailscaleControlService {
             fetched_at: Some(fetched_at.to_rfc3339()),
             error: None,
             devices,
+            source: "control_api".to_string(),
+            local_socket_detected,
+            local_backend_state,
+            pending_knocks_count,
         })
+    }
+
+    pub fn listen_addr(&self) -> &str {
+        &self.listen_addr
     }
 
     pub async fn resolve_server_tailnet_url(
@@ -791,6 +930,25 @@ impl TailscaleControlService {
         let hint = probe_local_tailscaled_url_hint(&effective.socket_path, &self.listen_addr).await;
         *self.local_hint_cache.write().await = Some((Instant::now(), hint.clone()));
         hint
+    }
+
+    pub(crate) async fn resolve_server_tailnet_url_with_local(
+        &self,
+        effective: &EffectiveTailscaleConfig,
+        local_status: Option<&LocalFullStatus>,
+    ) -> Option<String> {
+        let preferred = effective.preferred_server_url.trim();
+        if !preferred.is_empty() {
+            return Some(preferred.trim_end_matches('/').to_string());
+        }
+        if let Some(status) = local_status {
+            let port = extract_listen_port(&self.listen_addr);
+            if let Some(url) = derive_url_from_local_status(status, port) {
+                *self.local_hint_cache.write().await = Some((Instant::now(), Some(url.clone())));
+                return Some(url);
+            }
+        }
+        self.resolve_server_tailnet_url(effective).await
     }
 }
 
@@ -954,6 +1112,7 @@ pub fn parse_tailscale_devices_json(body: &str) -> Result<Vec<TailnetDeviceItem>
         .devices
         .into_iter()
         .map(|d| {
+            let stable_id = d.node_id.clone().or_else(|| d.id.clone());
             let id = d.id.or(d.node_id).unwrap_or_else(|| d.name.clone());
             let clean_name = d.name.trim().trim_end_matches('.').to_string();
             let hostname = if d.hostname.trim().is_empty() {
@@ -980,6 +1139,9 @@ pub fn parse_tailscale_devices_json(body: &str) -> Result<Vec<TailnetDeviceItem>
                 tags: d.tags,
                 matched_server_id: None,
                 matched_server_name: None,
+                stable_id,
+                ssh_ready: false,
+                pending_knock_id: None,
             }
         })
         .collect())
@@ -1078,6 +1240,7 @@ pub fn parse_headscale_devices_json(body: &str) -> Result<Vec<TailnetDeviceItem>
                 }
             }
 
+            let stable_id = Some(node.id.clone());
             TailnetDeviceItem {
                 id: node.id,
                 name: display_name,
@@ -1093,6 +1256,9 @@ pub fn parse_headscale_devices_json(body: &str) -> Result<Vec<TailnetDeviceItem>
                 tags,
                 matched_server_id: None,
                 matched_server_name: None,
+                stable_id,
+                ssh_ready: false,
+                pending_knock_id: None,
             }
         })
         .collect())
@@ -1149,6 +1315,42 @@ pub fn link_devices_to_servers(
         }
     }
     devices
+}
+
+pub fn find_matching_server_by_identity<'a>(
+    tailscale_ipv4: Option<&str>,
+    tailscale_ipv6: Option<&str>,
+    dns_name: Option<&str>,
+    hostname: &str,
+    servers: &'a [server::Model],
+) -> Option<&'a server::Model> {
+    let mut addresses = Vec::new();
+    if let Some(v4) = tailscale_ipv4 {
+        addresses.push(v4.to_string());
+    }
+    if let Some(v6) = tailscale_ipv6 {
+        addresses.push(v6.to_string());
+    }
+    let synthetic = TailnetDeviceItem {
+        id: String::new(),
+        name: dns_name.unwrap_or_default().to_string(),
+        hostname: hostname.to_string(),
+        os: None,
+        addresses,
+        authorized: true,
+        online: true,
+        last_seen: None,
+        key_expiry_disabled: true,
+        expires: None,
+        client_version: None,
+        tags: Vec::new(),
+        matched_server_id: None,
+        matched_server_name: None,
+        stable_id: None,
+        ssh_ready: false,
+        pending_knock_id: None,
+    };
+    find_matching_server(&synthetic, servers)
 }
 
 fn find_matching_server<'a>(
@@ -1234,22 +1436,69 @@ const DEFAULT_TAILSCALED_SOCKETS: &[&str] = &[
     "/var/run/tailscaled.socket",
 ];
 
-fn extract_listen_port(listen_addr: &str) -> u16 {
+pub(crate) fn extract_listen_port(listen_addr: &str) -> u16 {
     listen_addr
         .rsplit_once(':')
         .and_then(|(_, p)| p.parse::<u16>().ok())
         .unwrap_or(9527)
 }
 
+pub(crate) fn is_loopback_listen_addr(listen_addr: &str) -> bool {
+    let trimmed = listen_addr.trim();
+    if let Ok(sock) = trimmed.parse::<SocketAddr>() {
+        return sock.ip().is_loopback();
+    }
+    if let Some((host, _)) = trimmed.rsplit_once(':') {
+        let clean = host.trim_start_matches('[').trim_end_matches(']');
+        if clean.eq_ignore_ascii_case("localhost") {
+            return true;
+        }
+        if let Ok(ip) = clean.parse::<IpAddr>() {
+            return ip.is_loopback();
+        }
+    }
+    false
+}
+
+pub(crate) fn detect_local_socket(configured_socket: &str) -> Option<String> {
+    let trimmed = configured_socket.trim();
+    if !trimmed.is_empty() {
+        return std::path::Path::new(trimmed)
+            .exists()
+            .then(|| trimmed.to_string());
+    }
+    for sock in DEFAULT_TAILSCALED_SOCKETS {
+        if std::path::Path::new(sock).exists() {
+            return Some((*sock).to_string());
+        }
+    }
+    None
+}
+
 #[cfg(unix)]
-async fn localapi_get(socket_path: &str, path_and_query: &str) -> Option<(u16, String)> {
+pub(crate) async fn localapi_request(
+    socket_path: &str,
+    method: &str,
+    path_and_query: &str,
+    body: Option<&str>,
+    timeout: Duration,
+) -> Option<(u16, String)> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let fut = async {
         let mut stream = tokio::net::UnixStream::connect(socket_path).await.ok()?;
-        let req = format!(
-            "GET {path_and_query} HTTP/1.1\r\nHost: local-tailscaled.sock\r\nConnection: close\r\n\r\n"
-        );
+        let req = match body {
+            Some(payload) => format!(
+                "{method} {path_and_query} HTTP/1.1\r\nHost: local-tailscaled.sock\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            ),
+            None if matches!(method, "POST" | "PATCH" | "PUT") => format!(
+                "{method} {path_and_query} HTTP/1.1\r\nHost: local-tailscaled.sock\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            ),
+            None => format!(
+                "{method} {path_and_query} HTTP/1.1\r\nHost: local-tailscaled.sock\r\nConnection: close\r\n\r\n"
+            ),
+        };
         stream.write_all(req.as_bytes()).await.ok()?;
 
         let mut buf = Vec::with_capacity(8192);
@@ -1257,15 +1506,528 @@ async fn localapi_get(socket_path: &str, path_and_query: &str) -> Option<(u16, S
         parse_raw_http_response(&buf)
     };
 
-    tokio::time::timeout(Duration::from_millis(800), fut)
-        .await
-        .ok()
-        .flatten()
+    tokio::time::timeout(timeout, fut).await.ok().flatten()
 }
 
 #[cfg(not(unix))]
-async fn localapi_get(_socket_path: &str, _path_and_query: &str) -> Option<(u16, String)> {
+pub(crate) async fn localapi_request(
+    _socket_path: &str,
+    _method: &str,
+    _path_and_query: &str,
+    _body: Option<&str>,
+    _timeout: Duration,
+) -> Option<(u16, String)> {
     None
+}
+
+async fn localapi_get(socket_path: &str, path_and_query: &str) -> Option<(u16, String)> {
+    localapi_request(
+        socket_path,
+        "GET",
+        path_and_query,
+        None,
+        Duration::from_millis(800),
+    )
+    .await
+}
+
+fn deserialize_optional_string_or_int<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OptStringOrInt {
+        Str(String),
+        Uint(u64),
+        Int(i64),
+    }
+    match Option::<OptStringOrInt>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(OptStringOrInt::Str(s)) => {
+            let trimmed = s.trim();
+            Ok((!trimmed.is_empty()).then(|| trimmed.to_string()))
+        }
+        Some(OptStringOrInt::Uint(n)) => Ok(Some(n.to_string())),
+        Some(OptStringOrInt::Int(n)) => Ok(Some(n.to_string())),
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub(crate) struct LocalFullStatus {
+    #[serde(default, rename = "BackendState", deserialize_with = "null_to_default")]
+    pub backend_state: String,
+    #[serde(default, rename = "AuthURL", deserialize_with = "null_to_default")]
+    pub auth_url: String,
+    #[serde(default, rename = "TailscaleIPs", deserialize_with = "null_to_default")]
+    pub tailscale_ips: Vec<String>,
+    #[serde(default, rename = "CertDomains", deserialize_with = "null_to_default")]
+    pub cert_domains: Vec<String>,
+    #[serde(default, rename = "MagicDNSSuffix", deserialize_with = "null_to_default")]
+    pub magic_dns_suffix: String,
+    #[serde(default, rename = "CurrentTailnet")]
+    pub current_tailnet: Option<LocalCurrentTailnet>,
+    #[serde(default, rename = "Self")]
+    pub self_node: Option<LocalPeerStatus>,
+    #[serde(default, rename = "Peer", deserialize_with = "null_to_default")]
+    pub peer: HashMap<String, LocalPeerStatus>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub(crate) struct LocalCurrentTailnet {
+    #[serde(default, rename = "Name", deserialize_with = "null_to_default")]
+    pub name: String,
+    #[serde(default, rename = "MagicDNSSuffix", deserialize_with = "null_to_default")]
+    pub magic_dns_suffix: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub(crate) struct LocalPeerStatus {
+    #[serde(default, rename = "ID", deserialize_with = "null_to_default")]
+    pub id: String,
+    #[serde(default, rename = "PublicKey", deserialize_with = "null_to_default")]
+    pub public_key: String,
+    #[serde(default, rename = "HostName", deserialize_with = "null_to_default")]
+    pub host_name: String,
+    #[serde(default, rename = "DNSName", deserialize_with = "null_to_default")]
+    pub dns_name: String,
+    #[serde(default, rename = "OS", deserialize_with = "null_to_default")]
+    pub os: String,
+    #[serde(default, rename = "TailscaleIPs", deserialize_with = "null_to_default")]
+    pub tailscale_ips: Vec<String>,
+    #[serde(default, rename = "Tags", deserialize_with = "null_to_default")]
+    pub tags: Vec<String>,
+    #[serde(default, rename = "Online", deserialize_with = "null_to_default")]
+    pub online: bool,
+    #[serde(default, rename = "LastSeen")]
+    pub last_seen: Option<String>,
+    #[serde(default, rename = "KeyExpiry")]
+    pub key_expiry: Option<String>,
+    #[serde(default, rename = "SSH_HostKeys", deserialize_with = "null_to_default")]
+    pub ssh_host_keys: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct LocalTailscaledProbe {
+    pub socket_path: Option<String>,
+    pub status: Option<LocalFullStatus>,
+    pub error: Option<String>,
+}
+
+pub(crate) async fn probe_local_tailscaled_full(configured_socket: &str) -> LocalTailscaledProbe {
+    let Some(socket_path) = detect_local_socket(configured_socket) else {
+        return LocalTailscaledProbe {
+            socket_path: None,
+            status: None,
+            error: None,
+        };
+    };
+
+    match localapi_request(
+        &socket_path,
+        "GET",
+        "/localapi/v0/status",
+        None,
+        Duration::from_millis(1200),
+    )
+    .await
+    {
+        Some((200, body)) => match serde_json::from_str::<LocalFullStatus>(&body) {
+            Ok(status) => LocalTailscaledProbe {
+                socket_path: Some(socket_path),
+                status: Some(status),
+                error: None,
+            },
+            Err(err) => LocalTailscaledProbe {
+                socket_path: Some(socket_path),
+                status: None,
+                error: Some(format!("Failed to parse local tailscaled status: {err}")),
+            },
+        },
+        Some((code, _)) => LocalTailscaledProbe {
+            socket_path: Some(socket_path),
+            status: None,
+            error: Some(format!("tailscaled LocalAPI returned HTTP {code}")),
+        },
+        None => LocalTailscaledProbe {
+            socket_path: Some(socket_path),
+            status: None,
+            error: Some("Unable to connect to local tailscaled socket".to_string()),
+        },
+    }
+}
+
+pub(crate) async fn probe_local_socket_writable(socket_path: &str) -> bool {
+    matches!(
+        localapi_request(
+            socket_path,
+            "GET",
+            "/localapi/v0/prefs",
+            None,
+            Duration::from_millis(1000),
+        )
+        .await,
+        Some((200, _))
+    )
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct LocalWhoIsFull {
+    #[serde(default, rename = "Node")]
+    pub node: Option<LocalWhoIsNode>,
+    #[serde(default, rename = "UserProfile")]
+    pub user_profile: Option<LocalWhoIsUserProfile>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub(crate) struct LocalWhoIsNode {
+    #[serde(
+        default,
+        rename = "ID",
+        deserialize_with = "deserialize_optional_string_or_int"
+    )]
+    pub id: Option<String>,
+    #[serde(default, rename = "StableID", deserialize_with = "null_to_default")]
+    pub stable_id: String,
+    #[serde(default, rename = "Name", deserialize_with = "null_to_default")]
+    pub name: String,
+    #[serde(default, rename = "Key", deserialize_with = "null_to_default")]
+    pub key: String,
+    #[serde(default, rename = "Addresses", deserialize_with = "null_to_default")]
+    pub addresses: Vec<String>,
+    #[serde(default, rename = "ComputedName", deserialize_with = "null_to_default")]
+    pub computed_name: String,
+    #[serde(default, rename = "Hostinfo")]
+    pub hostinfo: Option<LocalWhoIsHostinfo>,
+    #[serde(default, rename = "Tags", deserialize_with = "null_to_default")]
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub(crate) struct LocalWhoIsHostinfo {
+    #[serde(default, rename = "Hostname", deserialize_with = "null_to_default")]
+    pub hostname: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub(crate) struct LocalWhoIsUserProfile {
+    #[serde(default, rename = "LoginName", deserialize_with = "null_to_default")]
+    pub login_name: String,
+    #[serde(default, rename = "DisplayName", deserialize_with = "null_to_default")]
+    pub display_name: String,
+}
+
+pub(crate) enum LocalWhoIsError {
+    SocketUnavailable(String),
+    VerificationFailed(String),
+}
+
+pub(crate) async fn fetch_local_whois(
+    configured_socket: &str,
+    peer_addr: SocketAddr,
+) -> Result<LocalWhoIsFull, LocalWhoIsError> {
+    let Some(socket_path) = detect_local_socket(configured_socket) else {
+        return Err(LocalWhoIsError::SocketUnavailable(
+            "Local tailscaled socket not found".to_string(),
+        ));
+    };
+
+    let path = if peer_addr.is_ipv4() {
+        format!("/localapi/v0/whois?addr={peer_addr}")
+    } else {
+        let mut ser = url::form_urlencoded::Serializer::new(String::new());
+        ser.append_pair("addr", &peer_addr.to_string());
+        format!("/localapi/v0/whois?{}", ser.finish())
+    };
+
+    let Some((status, body)) = localapi_request(
+        &socket_path,
+        "GET",
+        &path,
+        None,
+        Duration::from_secs(2),
+    )
+    .await
+    else {
+        return Err(LocalWhoIsError::SocketUnavailable(
+            "Local tailscaled socket is unreachable".to_string(),
+        ));
+    };
+
+    if status != 200 {
+        return Err(LocalWhoIsError::VerificationFailed(
+            "Tailscale WhoIs verification failed".to_string(),
+        ));
+    }
+
+    let parsed = serde_json::from_str::<LocalWhoIsFull>(&body).map_err(|_| {
+        LocalWhoIsError::VerificationFailed("Tailscale WhoIs verification failed".to_string())
+    })?;
+
+    if parsed.node.is_none() {
+        return Err(LocalWhoIsError::VerificationFailed(
+            "Tailscale WhoIs verification failed".to_string(),
+        ));
+    }
+
+    Ok(parsed)
+}
+
+pub(crate) fn resolve_local_tailnet_name(status: &LocalFullStatus) -> Option<String> {
+    if let Some(ref ct) = status.current_tailnet {
+        let name = ct.name.trim();
+        if !name.is_empty() {
+            return Some(name.to_string());
+        }
+        let suffix = ct.magic_dns_suffix.trim().trim_end_matches('.');
+        if !suffix.is_empty() {
+            return Some(suffix.to_string());
+        }
+    }
+    let suffix = status.magic_dns_suffix.trim().trim_end_matches('.');
+    if !suffix.is_empty() {
+        return Some(suffix.to_string());
+    }
+    None
+}
+
+pub(crate) fn self_https_ready(status: &LocalFullStatus) -> bool {
+    let Some(dns) = status
+        .self_node
+        .as_ref()
+        .map(|s| s.dns_name.trim().trim_end_matches('.'))
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    status
+        .cert_domains
+        .iter()
+        .any(|d| d.trim().trim_end_matches('.').eq_ignore_ascii_case(dns))
+}
+
+pub(crate) fn derive_url_from_local_status(status: &LocalFullStatus, port: u16) -> Option<String> {
+    if !status.backend_state.is_empty() && status.backend_state != "Running" {
+        return None;
+    }
+    if let Some(dns) = status
+        .self_node
+        .as_ref()
+        .map(|s| s.dns_name.trim().trim_end_matches('.'))
+        .filter(|s| !s.is_empty())
+    {
+        if self_https_ready(status) {
+            return Some(format!("https://{dns}"));
+        }
+        return Some(format!("http://{dns}:{port}"));
+    }
+    let ip_candidates = if !status.tailscale_ips.is_empty() {
+        &status.tailscale_ips
+    } else if let Some(ref me) = status.self_node {
+        &me.tailscale_ips
+    } else {
+        &status.tailscale_ips
+    };
+    if let Some(ip) = ip_candidates
+        .iter()
+        .filter_map(|s| s.trim().parse::<Ipv4Addr>().ok())
+        .find(|v4| is_cgnat_ipv4(*v4))
+    {
+        return Some(format!("http://{ip}:{port}"));
+    }
+    if let Some(ip) = ip_candidates
+        .iter()
+        .filter_map(|s| s.trim().parse::<Ipv6Addr>().ok())
+        .find(|v6| is_tailscale_ipv6(*v6))
+    {
+        return Some(format!("http://[{ip}]:{port}"));
+    }
+    None
+}
+
+pub(crate) fn derive_knock_url(
+    status: Option<&LocalFullStatus>,
+    listen_addr: &str,
+    knock_listen: &str,
+    fallback_server_url: Option<&str>,
+) -> Option<String> {
+    let ips: &[String] = match status {
+        Some(s) if s.backend_state.is_empty() || s.backend_state == "Running" => {
+            if !s.tailscale_ips.is_empty() {
+                &s.tailscale_ips
+            } else if let Some(ref me) = s.self_node {
+                &me.tailscale_ips
+            } else {
+                &[]
+            }
+        }
+        _ => &[],
+    };
+
+    let self_v4 = ips
+        .iter()
+        .filter_map(|s| s.trim().split('/').next()?.parse::<Ipv4Addr>().ok())
+        .find(|v4| is_cgnat_ipv4(*v4));
+    let self_v6 = ips
+        .iter()
+        .filter_map(|s| s.trim().split('/').next()?.parse::<Ipv6Addr>().ok())
+        .find(|v6| is_tailscale_ipv6(*v6));
+
+    let knock_listen = knock_listen.trim();
+    if !knock_listen.is_empty() {
+        let port = extract_listen_port(knock_listen);
+        if let Some(v4) = self_v4 {
+            return Some(format!("http://{v4}:{port}"));
+        }
+        if let Some(v6) = self_v6 {
+            return Some(format!("http://[{v6}]:{port}"));
+        }
+    } else if !is_loopback_listen_addr(listen_addr) {
+        let port = extract_listen_port(listen_addr);
+        if let Some(v4) = self_v4 {
+            return Some(format!("http://{v4}:{port}"));
+        }
+        if let Some(v6) = self_v6 {
+            return Some(format!("http://[{v6}]:{port}"));
+        }
+    }
+
+    fallback_server_url.map(str::to_string)
+}
+
+fn build_devices_from_local_status(status: &LocalFullStatus) -> Vec<TailnetDeviceItem> {
+    let mut devices: Vec<TailnetDeviceItem> = status
+        .peer
+        .values()
+        .map(|peer| {
+            let clean_dns = peer.dns_name.trim().trim_end_matches('.').to_string();
+            let raw_host = peer.host_name.trim().to_string();
+            let name = if !clean_dns.is_empty() {
+                clean_dns.clone()
+            } else {
+                raw_host.clone()
+            };
+            let hostname = if !raw_host.is_empty() {
+                raw_host
+            } else {
+                first_dns_label(&clean_dns).to_string()
+            };
+            let stable_id = if !peer.id.trim().is_empty() {
+                Some(peer.id.trim().to_string())
+            } else if !peer.public_key.trim().is_empty() {
+                Some(peer.public_key.trim().to_string())
+            } else {
+                None
+            };
+            let id = stable_id.clone().unwrap_or_else(|| name.clone());
+            let is_zero_expiry = peer
+                .key_expiry
+                .as_deref()
+                .is_none_or(|exp| exp.trim().is_empty() || exp.starts_with("0001-01-01"));
+            let (key_expiry_disabled, expires) = if is_zero_expiry {
+                (true, None)
+            } else {
+                (false, normalize_go_timestamp(peer.key_expiry.clone()))
+            };
+            let os = {
+                let trimmed = peer.os.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_string())
+            };
+            TailnetDeviceItem {
+                id,
+                name,
+                hostname,
+                os,
+                addresses: peer.tailscale_ips.clone(),
+                authorized: true,
+                online: peer.online,
+                last_seen: normalize_go_timestamp(peer.last_seen.clone()),
+                key_expiry_disabled,
+                expires,
+                client_version: None,
+                tags: peer.tags.clone(),
+                matched_server_id: None,
+                matched_server_name: None,
+                stable_id,
+                ssh_ready: !peer.ssh_host_keys.is_empty(),
+                pending_knock_id: None,
+            }
+        })
+        .collect();
+
+    devices.sort_by(|a, b| {
+        b.online
+            .cmp(&a.online)
+            .then_with(|| a.hostname.to_ascii_lowercase().cmp(&b.hostname.to_ascii_lowercase()))
+    });
+    devices
+}
+
+fn enrich_devices_from_local_status(devices: &mut [TailnetDeviceItem], status: &LocalFullStatus) {
+    let peers: Vec<&LocalPeerStatus> = status.peer.values().collect();
+    for device in devices.iter_mut() {
+        let dev_dns = normalize_dns(&device.name);
+        let dev_ips: Vec<IpAddr> = device
+            .addresses
+            .iter()
+            .filter_map(|a| a.trim().split('/').next()?.parse::<IpAddr>().ok())
+            .collect();
+
+        let matched = peers.iter().copied().find(|peer| {
+            if let Some(ref sid) = device.stable_id
+                && !peer.id.is_empty()
+                && peer.id == *sid
+            {
+                return true;
+            }
+            if !dev_ips.is_empty() {
+                for addr in &peer.tailscale_ips {
+                    if let Some(ip_str) = addr.trim().split('/').next()
+                        && let Ok(ip) = ip_str.parse::<IpAddr>()
+                        && dev_ips.contains(&ip)
+                    {
+                        return true;
+                    }
+                }
+            }
+            let peer_dns = normalize_dns(&peer.dns_name);
+            !dev_dns.is_empty() && !peer_dns.is_empty() && peer_dns == dev_dns
+        });
+
+        if let Some(peer) = matched {
+            if !peer.ssh_host_keys.is_empty() {
+                device.ssh_ready = true;
+            }
+            if !peer.id.trim().is_empty() {
+                device.stable_id = Some(peer.id.trim().to_string());
+            }
+        }
+    }
+}
+
+fn apply_pending_knocks(
+    devices: &mut [TailnetDeviceItem],
+    pending_by_stable_id: &HashMap<String, String>,
+    pending_by_ip: &HashMap<String, String>,
+) {
+    if pending_by_stable_id.is_empty() && pending_by_ip.is_empty() {
+        return;
+    }
+    for device in devices.iter_mut() {
+        if let Some(ref sid) = device.stable_id
+            && let Some(knock_id) = pending_by_stable_id.get(sid)
+        {
+            device.pending_knock_id = Some(knock_id.clone());
+            continue;
+        }
+        for addr in &device.addresses {
+            let clean = addr.trim().split('/').next().unwrap_or("").to_ascii_lowercase();
+            if let Some(knock_id) = pending_by_ip.get(&clean) {
+                device.pending_knock_id = Some(knock_id.clone());
+                break;
+            }
+        }
+    }
 }
 
 fn parse_raw_http_response(raw: &[u8]) -> Option<(u16, String)> {
@@ -1747,6 +2509,9 @@ mod tests {
             tags: vec![],
             matched_server_id: None,
             matched_server_name: None,
+            stable_id: None,
+            ssh_ready: false,
+            pending_knock_id: None,
         };
         assert!(is_key_expiring_soon(&dev, now));
 
@@ -1770,6 +2535,10 @@ mod tests {
             socket_path: String::new(),
             auth_enabled: false,
             auto_provision_role: String::new(),
+            discovery_enabled: true,
+            knock_listen: String::new(),
+            knock_ttl_secs: 600,
+            knock_max_pending: 100,
         };
         let formatted = format!("{eff:?}");
         assert!(!formatted.contains("SUPERSECRET"));
@@ -1797,7 +2566,6 @@ mod tests {
         let initial = svc.get_admin_config(&db).await.unwrap();
         assert!(initial.has_api_key);
 
-        // PUT with api_key: None preserves existing key.
         let (after_none, modified) = svc
             .update_config(
                 &db,
@@ -1810,6 +2578,7 @@ mod tests {
                     preferred_server_url: Some("https://bee.tail.ts.net".into()),
                     auth_enabled: Some(true),
                     auto_provision_role: Some("member".into()),
+                    discovery_enabled: None,
                 },
             )
             .await
@@ -1821,7 +2590,6 @@ mod tests {
             "tskey-from-env"
         );
 
-        // PUT with Some("tskey-new") updates it.
         let (after_set, modified) = svc
             .update_config(
                 &db,
@@ -1834,6 +2602,7 @@ mod tests {
                     preferred_server_url: None,
                     auth_enabled: None,
                     auto_provision_role: None,
+                    discovery_enabled: None,
                 },
             )
             .await
@@ -1845,7 +2614,6 @@ mod tests {
             "tskey-new"
         );
 
-        // PUT with Some("") clears even over env default.
         let (after_clear, modified) = svc
             .update_config(
                 &db,
@@ -1858,6 +2626,7 @@ mod tests {
                     preferred_server_url: None,
                     auth_enabled: None,
                     auto_provision_role: None,
+                    discovery_enabled: None,
                 },
             )
             .await
@@ -1866,7 +2635,6 @@ mod tests {
         assert!(!after_clear.has_api_key);
         assert_eq!(svc.effective_config(&db).await.unwrap().api_key, "");
 
-        // Rejects auto_provision_role = "admin".
         let bad_role = svc
             .update_config(
                 &db,
@@ -1879,6 +2647,7 @@ mod tests {
                     preferred_server_url: None,
                     auth_enabled: Some(true),
                     auto_provision_role: Some("admin".into()),
+                    discovery_enabled: None,
                 },
             )
             .await;

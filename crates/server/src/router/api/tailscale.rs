@@ -18,6 +18,13 @@ use crate::service::tailscale_control::{
     TailnetOverviewResponse, TailscaleAdminConfigResponse, TailscaleConnectionTestResponse,
     TestTailscaleConfigRequest, UpdateTailscaleConfigRequest,
 };
+use crate::service::tailscale_discovery::{
+    ApproveTailscaleKnockRequest, ApproveTailscaleKnockResponse,
+    BatchApproveTailscaleKnocksRequest, BatchApproveTailscaleKnocksResponse,
+    LocalTailscaleLoginRequest, LocalTailscaleLoginResponse, LocalTailscaleStatusResponse,
+    RejectTailscaleKnockRequest, RejectTailscaleKnockResponse, TailscaleDiscoveryListResponse,
+    WellKnownServerBeeResponse,
+};
 use crate::state::AppState;
 use serverbee_common::constants::CAP_TAILSCALE;
 use serverbee_common::protocol::{AgentMessage, ServerMessage};
@@ -35,7 +42,6 @@ pub struct ServerTailscaleStatusResponse {
     pub status: Option<TailscaleStatusReport>,
 }
 
-/// Read endpoints accessible to all authenticated users (`admin` + `member`).
 pub fn read_router() -> Router<Arc<AppState>> {
     Router::new()
         .route(
@@ -43,9 +49,9 @@ pub fn read_router() -> Router<Arc<AppState>> {
             get(get_server_tailscale_status),
         )
         .route("/tailscale/overview", get(get_tailnet_overview))
+        .route("/tailscale/local/status", get(get_local_tailscale_status))
 }
 
-/// Admin-only endpoints for global Tailscale / Headscale control-plane config.
 pub fn write_router() -> Router<Arc<AppState>> {
     Router::new()
         .route(
@@ -53,6 +59,20 @@ pub fn write_router() -> Router<Arc<AppState>> {
             get(get_tailscale_config).put(update_tailscale_config),
         )
         .route("/tailscale/test", post(test_tailscale_config))
+        .route("/tailscale/local/login", post(start_local_tailscale_login))
+        .route("/tailscale/discoveries", get(list_tailscale_discoveries))
+        .route(
+            "/tailscale/discoveries/batch-approve",
+            post(batch_approve_tailscale_discoveries),
+        )
+        .route(
+            "/tailscale/discoveries/{knock_id}/approve",
+            post(approve_tailscale_discovery),
+        )
+        .route(
+            "/tailscale/discoveries/{knock_id}/reject",
+            post(reject_tailscale_discovery),
+        )
 }
 
 #[utoipa::path(
@@ -164,7 +184,11 @@ pub async fn get_server_tailscale_status(
 pub async fn get_tailnet_overview(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ApiResponse<TailnetOverviewResponse>>, AppError> {
-    let overview = state.tailscale_control.get_overview(&state.db).await?;
+    let (pending_count, by_stable, by_ip) = state.tailscale_discovery.pending_knock_maps().await;
+    let overview = state
+        .tailscale_control
+        .get_overview_with_pending(&state.db, pending_count, &by_stable, &by_ip)
+        .await?;
     ok(overview)
 }
 
@@ -226,6 +250,7 @@ pub async fn update_tailscale_config(
         "preferred_server_url": response.preferred_server_url,
         "auth_enabled": response.auth_enabled,
         "auto_provision_role": response.auto_provision_role,
+        "discovery_enabled": response.discovery_enabled,
     })
     .to_string();
     let _ = AuditService::log(
@@ -261,4 +286,260 @@ pub async fn test_tailscale_config(
         .test_connection(&state.db, body)
         .await?;
     ok(result)
+}
+
+pub async fn well_known_serverbee(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+) -> Result<Json<WellKnownServerBeeResponse>, AppError> {
+    let resp = state
+        .tailscale_discovery
+        .well_known(&state.db, &state.tailscale_control, addr)
+        .await?;
+    Ok(Json(resp))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/tailscale/local/status",
+    tag = "tailscale",
+    responses(
+        (status = 200, description = "Local tailscaled daemon status and socket permissions", body = LocalTailscaleStatusResponse),
+    ),
+    security(("session_cookie" = []), ("api_key" = []), ("bearer_token" = []))
+)]
+pub async fn get_local_tailscale_status(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<ApiResponse<LocalTailscaleStatusResponse>>, AppError> {
+    let status = state
+        .tailscale_discovery
+        .local_status(&state.db, &state.tailscale_control)
+        .await?;
+    ok(status)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/tailscale/local/login",
+    tag = "tailscale",
+    request_body = LocalTailscaleLoginRequest,
+    responses(
+        (status = 200, description = "Interactive local tailscaled login status and AuthURL", body = LocalTailscaleLoginResponse),
+        (status = 400, description = "tailscaled socket not found"),
+        (status = 403, description = "Admin role or tailscaled operator permission required"),
+        (status = 422, description = "Invalid control_url or hostname"),
+    ),
+    security(("session_cookie" = []), ("api_key" = []), ("bearer_token" = []))
+)]
+pub async fn start_local_tailscale_login(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Extension(actor): Extension<CurrentUser>,
+    headers: HeaderMap,
+    Json(body): Json<LocalTailscaleLoginRequest>,
+) -> Result<Json<ApiResponse<LocalTailscaleLoginResponse>>, AppError> {
+    let ip = extract_client_ip(
+        &ConnectInfo(addr),
+        &headers,
+        &state.config.server.trusted_proxies,
+    )
+    .to_string();
+
+    let control_url_audit = body.control_url.clone();
+    let hostname_audit = body.hostname.clone();
+    let resp = state
+        .tailscale_discovery
+        .start_local_login(&state.db, &state.tailscale_control, body)
+        .await?;
+
+    let detail = serde_json::json!({
+        "control_url": control_url_audit,
+        "hostname": hostname_audit,
+        "backend_state": resp.backend_state,
+        "already_running": resp.already_running,
+        "has_auth_url": resp.auth_url.is_some(),
+    })
+    .to_string();
+    let _ = AuditService::log(
+        &state.db,
+        &actor.user_id,
+        "tailscale.local.login",
+        Some(&detail),
+        &ip,
+    )
+    .await;
+
+    ok(resp)
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/tailscale/discoveries",
+    tag = "tailscale",
+    responses(
+        (status = 200, description = "Pending Tailscale agent knock discovery inbox", body = TailscaleDiscoveryListResponse),
+        (status = 403, description = "Admin role required"),
+    ),
+    security(("session_cookie" = []), ("api_key" = []), ("bearer_token" = []))
+)]
+pub async fn list_tailscale_discoveries(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<ApiResponse<TailscaleDiscoveryListResponse>>, AppError> {
+    let resp = state.tailscale_discovery.list_discoveries(&state).await?;
+    ok(resp)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/tailscale/discoveries/{knock_id}/approve",
+    tag = "tailscale",
+    params(("knock_id" = String, Path, description = "Tailscale knock ID")),
+    request_body = ApproveTailscaleKnockRequest,
+    responses(
+        (status = 200, description = "Tailscale discovery approved and server admitted", body = ApproveTailscaleKnockResponse),
+        (status = 403, description = "Admin role required"),
+        (status = 404, description = "Knock or target server not found"),
+        (status = 409, description = "Server limit reached or knock in progress"),
+        (status = 410, description = "Knock expired or already decided"),
+        (status = 422, description = "Validation error"),
+    ),
+    security(("session_cookie" = []), ("api_key" = []), ("bearer_token" = []))
+)]
+pub async fn approve_tailscale_discovery(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Extension(actor): Extension<CurrentUser>,
+    headers: HeaderMap,
+    Path(knock_id): Path<String>,
+    Json(body): Json<ApproveTailscaleKnockRequest>,
+) -> Result<Json<ApiResponse<ApproveTailscaleKnockResponse>>, AppError> {
+    let ip = extract_client_ip(
+        &ConnectInfo(addr),
+        &headers,
+        &state.config.server.trusted_proxies,
+    )
+    .to_string();
+
+    let resp = state
+        .tailscale_discovery
+        .approve_knock(&state, &actor.user_id, &knock_id, body, false)
+        .await?;
+
+    let detail = serde_json::json!({
+        "knock_id": resp.knock_id,
+        "server_id": resp.server_id,
+        "server_name": resp.server_name,
+        "mode": resp.mode,
+    })
+    .to_string();
+    let _ = AuditService::log(
+        &state.db,
+        &actor.user_id,
+        "tailscale.discovery.approve",
+        Some(&detail),
+        &ip,
+    )
+    .await;
+
+    ok(resp)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/tailscale/discoveries/batch-approve",
+    tag = "tailscale",
+    request_body = BatchApproveTailscaleKnocksRequest,
+    responses(
+        (status = 200, description = "Batch approval results (conflicting nodes are skipped)", body = BatchApproveTailscaleKnocksResponse),
+        (status = 403, description = "Admin role required"),
+    ),
+    security(("session_cookie" = []), ("api_key" = []), ("bearer_token" = []))
+)]
+pub async fn batch_approve_tailscale_discoveries(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Extension(actor): Extension<CurrentUser>,
+    headers: HeaderMap,
+    Json(body): Json<BatchApproveTailscaleKnocksRequest>,
+) -> Result<Json<ApiResponse<BatchApproveTailscaleKnocksResponse>>, AppError> {
+    let ip = extract_client_ip(
+        &ConnectInfo(addr),
+        &headers,
+        &state.config.server.trusted_proxies,
+    )
+    .to_string();
+
+    let resp = state
+        .tailscale_discovery
+        .batch_approve_knocks(&state, &actor.user_id, body)
+        .await?;
+
+    let detail = serde_json::json!({
+        "approved_count": resp.approved.len(),
+        "failed_count": resp.failed.len(),
+        "approved_server_ids": resp.approved.iter().map(|a| a.server_id.as_str()).collect::<Vec<_>>(),
+    })
+    .to_string();
+    let _ = AuditService::log(
+        &state.db,
+        &actor.user_id,
+        "tailscale.discovery.batch_approve",
+        Some(&detail),
+        &ip,
+    )
+    .await;
+
+    ok(resp)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/tailscale/discoveries/{knock_id}/reject",
+    tag = "tailscale",
+    params(("knock_id" = String, Path, description = "Tailscale knock ID")),
+    request_body = RejectTailscaleKnockRequest,
+    responses(
+        (status = 200, description = "Tailscale discovery rejected", body = RejectTailscaleKnockResponse),
+        (status = 403, description = "Admin role required"),
+        (status = 404, description = "Knock not found"),
+        (status = 410, description = "Knock expired or already decided"),
+    ),
+    security(("session_cookie" = []), ("api_key" = []), ("bearer_token" = []))
+)]
+pub async fn reject_tailscale_discovery(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Extension(actor): Extension<CurrentUser>,
+    headers: HeaderMap,
+    Path(knock_id): Path<String>,
+    Json(body): Json<RejectTailscaleKnockRequest>,
+) -> Result<Json<ApiResponse<RejectTailscaleKnockResponse>>, AppError> {
+    let ip = extract_client_ip(
+        &ConnectInfo(addr),
+        &headers,
+        &state.config.server.trusted_proxies,
+    )
+    .to_string();
+
+    let reason_audit = body.reason.clone();
+    let resp = state
+        .tailscale_discovery
+        .reject_knock(&state, &knock_id, body)
+        .await?;
+
+    let detail = serde_json::json!({
+        "knock_id": resp.knock_id,
+        "reason": reason_audit,
+    })
+    .to_string();
+    let _ = AuditService::log(
+        &state.db,
+        &actor.user_id,
+        "tailscale.discovery.reject",
+        Some(&detail),
+        &ip,
+    )
+    .await;
+
+    ok(resp)
 }

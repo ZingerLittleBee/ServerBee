@@ -625,6 +625,9 @@ pub enum BrowserMessage {
         server_id: String,
         agent_authority: crate::types::AgentAuthorityStateSummary,
     },
+    TailscaleDiscoveryChanged {
+        pending_count: usize,
+    },
     CapabilitiesChanged {
         server_id: String,
         capabilities: u32,

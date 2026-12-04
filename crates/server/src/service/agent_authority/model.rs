@@ -359,6 +359,32 @@ pub struct ClaimReceipt {
     pub server_id: ServerId,
 }
 
+#[derive(Clone, Debug)]
+pub struct PreHashedRunToken {
+    pub token_hash: String,
+    pub token_prefix: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct TailscaleServerMetadata {
+    pub tailscale_ipv4: Option<String>,
+    pub tailscale_ipv6: Option<String>,
+    pub tailscale_dns_name: Option<String>,
+    pub tailscale_tailnet: Option<String>,
+    pub remote_addr: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct AdmitTailscaleKnock {
+    pub server_id: ServerId,
+    pub pre_hashed_token: PreHashedRunToken,
+    pub metadata: TailscaleServerMetadata,
+    pub actor: Actor,
+    pub source: RequestSource,
+    pub knock_id: String,
+    pub expires_at: DateTime<Utc>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IssueOfferForUnclaimed {
     pub server_id: ServerId,

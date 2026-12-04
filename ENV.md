@@ -115,6 +115,10 @@ Configures the global Tailscale / self-hosted Headscale control-plane integratio
 | `SERVERBEE_TAILSCALE__SOCKET_PATH` | `tailscale.socket_path` | string | `""` | Custom Unix socket path for a local `tailscaled` daemon on the Server host. Empty probes standard `/var/run/tailscale/tailscaled.sock`, `/run/tailscale/tailscaled.sock`, and `/var/run/tailscaled.socket` paths |
 | `SERVERBEE_TAILSCALE__AUTH_ENABLED` | `tailscale.auth_enabled` | bool | `false` | Accept `Tailscale-User-Login` injected by `tailscale serve`. Strictly rejected unless the TCP peer is loopback (`127.0.0.1` / `::1`) and no `X-Forwarded-For` / `Forwarded` headers are present |
 | `SERVERBEE_TAILSCALE__AUTO_PROVISION_ROLE` | `tailscale.auto_provision_role` | string | `""` | Auto-provision role on first Tailscale Serve login: `""` (disabled) or `"member"`. Never auto-provisions `"admin"` |
+| `SERVERBEE_TAILSCALE__DISCOVERY_ENABLED` | `tailscale.discovery_enabled` | bool | `true` | Enable zero-key LocalAPI peer discovery and Tailnet agent auto-knock admission |
+| `SERVERBEE_TAILSCALE__KNOCK_LISTEN` | `tailscale.knock_listen` | string | `""` | Optional dedicated listener address (e.g. `0.0.0.0:9528`) for direct Tailnet agent knocks behind `tailscale serve` loopback proxying so real Tailnet peer addresses are preserved for WhoIs verification. Empty reuses `server.listen` |
+| `SERVERBEE_TAILSCALE__KNOCK_TTL_SECS` | `tailscale.knock_ttl_secs` | u64 | `600` | Pending knock lifetime in seconds in the Discovery Inbox (range `60` to `3600`) |
+| `SERVERBEE_TAILSCALE__KNOCK_MAX_PENDING` | `tailscale.knock_max_pending` | usize | `100` | Maximum concurrent pending knocks in the Discovery Inbox (range `1` to `500`) |
 
 ### Firewall (Optional)
 

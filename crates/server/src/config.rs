@@ -543,6 +543,14 @@ pub struct TailscaleConfig {
     pub auth_enabled: bool,
     #[serde(default)]
     pub auto_provision_role: String,
+    #[serde(default = "default_true")]
+    pub discovery_enabled: bool,
+    #[serde(default)]
+    pub knock_listen: String,
+    #[serde(default = "default_tailscale_knock_ttl_secs")]
+    pub knock_ttl_secs: u64,
+    #[serde(default = "default_tailscale_knock_max_pending")]
+    pub knock_max_pending: usize,
 }
 
 impl std::fmt::Debug for TailscaleConfig {
@@ -564,6 +572,10 @@ impl std::fmt::Debug for TailscaleConfig {
             .field("socket_path", &self.socket_path)
             .field("auth_enabled", &self.auth_enabled)
             .field("auto_provision_role", &self.auto_provision_role)
+            .field("discovery_enabled", &self.discovery_enabled)
+            .field("knock_listen", &self.knock_listen)
+            .field("knock_ttl_secs", &self.knock_ttl_secs)
+            .field("knock_max_pending", &self.knock_max_pending)
             .finish()
     }
 }
@@ -580,8 +592,20 @@ impl Default for TailscaleConfig {
             socket_path: String::new(),
             auth_enabled: false,
             auto_provision_role: String::new(),
+            discovery_enabled: true,
+            knock_listen: String::new(),
+            knock_ttl_secs: default_tailscale_knock_ttl_secs(),
+            knock_max_pending: default_tailscale_knock_max_pending(),
         }
     }
+}
+
+fn default_tailscale_knock_ttl_secs() -> u64 {
+    600
+}
+
+fn default_tailscale_knock_max_pending() -> usize {
+    100
 }
 
 fn default_tailscale_provider() -> String {

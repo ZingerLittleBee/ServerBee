@@ -593,6 +593,156 @@ impl AgentAuthority {
         Ok(issued)
     }
 
+    pub(crate) async fn admit_verified_tailscale_knock_tx(
+        &self,
+        tx: &DatabaseTransaction,
+        server: &server::Model,
+        input: &AdmitTailscaleKnock,
+    ) -> Result<(), AppError> {
+        let now = Utc::now();
+        let mut active_server: server::ActiveModel = server.clone().into();
+        active_server.token_hash = Set(Some(input.pre_hashed_token.token_hash.clone()));
+        active_server.token_prefix = Set(Some(input.pre_hashed_token.token_prefix.clone()));
+        active_server.tailscale_ipv4 = Set(input.metadata.tailscale_ipv4.clone());
+        active_server.tailscale_ipv6 = Set(input.metadata.tailscale_ipv6.clone());
+        active_server.tailscale_dns_name = Set(input.metadata.tailscale_dns_name.clone());
+        active_server.tailscale_tailnet = Set(input.metadata.tailscale_tailnet.clone());
+        active_server.last_remote_addr = Set(input.metadata.remote_addr.clone());
+        active_server.updated_at = Set(now);
+        active_server.update(tx).await.map_err(AppError::from)?;
+
+        let offer_id = Uuid::new_v4().to_string();
+        enrollment_offer::ActiveModel {
+            id: Set(offer_id.clone()),
+            code_hash: Set(format!("ts-knock:{}", input.knock_id)),
+            code_prefix: Set("ts-knock".to_string()),
+            target_server_id: Set(server.id.clone()),
+            created_by: Set(input.actor.offer_creator()),
+            expires_at: Set(input.expires_at),
+            outcome: Set(Some(OfferOutcome::Consumed.as_str().to_string())),
+            terminal_at: Set(Some(now)),
+            successor_offer_id: Set(None),
+            created_at: Set(now),
+        }
+        .insert(tx)
+        .await
+        .map_err(AppError::from)?;
+
+        insert_event(
+            tx,
+            EventInput {
+                server,
+                actor: &input.actor,
+                source: &input.source,
+                offer_id: Some(&offer_id),
+                transition: AuthorityTransition::OfferConsumed,
+                mode: None,
+                offer_outcome: Some(OfferOutcome::Consumed),
+                authority_before: AuthorityStatus::Unclaimed,
+                authority_after: AuthorityStatus::Claimed,
+            },
+        )
+        .await
+    }
+
+    pub async fn admit_verified_tailscale_knock_reenroll(
+        &self,
+        input: AdmitTailscaleKnock,
+    ) -> Result<ClaimReceipt, ClaimError> {
+        let server_lock = self
+            .agent_manager
+            .server_lifecycle_lock(input.server_id.as_str());
+        let _guard = server_lock.lock().await;
+        let tx = self.begin_write(input.server_id.as_str()).await?;
+        let server = server::Entity::find_by_id(input.server_id.as_str())
+            .one(&tx)
+            .await
+            .map_err(AppError::from)?
+            .ok_or_else(|| ClaimError::Store(AppError::NotFound("server not found".to_string())))?;
+
+        let before = authority_status(&server);
+        if let Some(open_offer) = find_open_offer(&tx, &server.id).await? {
+            let outcome = if open_offer.expires_at <= Utc::now() {
+                OfferOutcome::Expired
+            } else {
+                OfferOutcome::Revoked
+            };
+            terminalize_offer(
+                &tx,
+                open_offer,
+                outcome,
+                None,
+                &server,
+                &input.actor,
+                &input.source,
+                before,
+                before,
+            )
+            .await?;
+        }
+
+        let server_id = server.id.clone();
+        self.agent_manager.remove_connection(&server_id);
+        let now = Utc::now();
+
+        let mut active_server: server::ActiveModel = server.clone().into();
+        active_server.token_hash = Set(Some(input.pre_hashed_token.token_hash.clone()));
+        active_server.token_prefix = Set(Some(input.pre_hashed_token.token_prefix.clone()));
+        active_server.tailscale_ipv4 = Set(input.metadata.tailscale_ipv4.clone());
+        active_server.tailscale_ipv6 = Set(input.metadata.tailscale_ipv6.clone());
+        active_server.tailscale_dns_name = Set(input.metadata.tailscale_dns_name.clone());
+        active_server.tailscale_tailnet = Set(input
+            .metadata
+            .tailscale_tailnet
+            .clone()
+            .or_else(|| server.tailscale_tailnet.clone()));
+        active_server.last_remote_addr = Set(input.metadata.remote_addr.clone());
+        active_server.updated_at = Set(now);
+        active_server.update(&tx).await.map_err(AppError::from)?;
+
+        let offer_id = Uuid::new_v4().to_string();
+        enrollment_offer::ActiveModel {
+            id: Set(offer_id.clone()),
+            code_hash: Set(format!("ts-knock:{}", input.knock_id)),
+            code_prefix: Set("ts-knock".to_string()),
+            target_server_id: Set(server_id.clone()),
+            created_by: Set(input.actor.offer_creator()),
+            expires_at: Set(input.expires_at),
+            outcome: Set(Some(OfferOutcome::Consumed.as_str().to_string())),
+            terminal_at: Set(Some(now)),
+            successor_offer_id: Set(None),
+            created_at: Set(now),
+        }
+        .insert(&tx)
+        .await
+        .map_err(AppError::from)?;
+
+        insert_event(
+            &tx,
+            EventInput {
+                server: &server,
+                actor: &input.actor,
+                source: &input.source,
+                offer_id: Some(&offer_id),
+                transition: AuthorityTransition::OfferConsumed,
+                mode: (before == AuthorityStatus::Claimed).then_some(ReenrollmentMode::Graceful),
+                offer_outcome: Some(OfferOutcome::Consumed),
+                authority_before: before,
+                authority_after: AuthorityStatus::Claimed,
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(AppError::from)?;
+        self.broadcast_authority_state(&server_id, AuthorityStatus::Claimed, None);
+
+        Ok(ClaimReceipt {
+            server_id: ServerId::parse(server_id).map_err(|error| {
+                AppError::Internal(format!("invalid stored server id: {error}"))
+            })?,
+        })
+    }
+
     pub(crate) fn broadcast_issued_offer_state(
         &self,
         server_id: &str,
@@ -611,7 +761,7 @@ impl AgentAuthority {
         );
     }
 
-    fn broadcast_authority_state(
+    pub(crate) fn broadcast_authority_state(
         &self,
         server_id: &str,
         status: AuthorityStatus,

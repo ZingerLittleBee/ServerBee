@@ -15,8 +15,9 @@ use uuid::Uuid;
 use crate::entity::{server, server_onboarding_request, server_tag};
 use crate::error::AppError;
 use crate::service::agent_authority::{
-    Actor, AgentAuthority, IssuedOffer, OfferTtl, OutstandingOffer, RequestSource, ServerId,
-    StateError,
+    Actor, AdmitTailscaleKnock, AgentAuthority, AuthorityStatus, IssuedOffer, OfferTtl,
+    OutstandingOffer, PreHashedRunToken, RequestSource, ServerId, StateError,
+    TailscaleServerMetadata,
 };
 use crate::service::network_probe::NetworkProbeService;
 use crate::service::server_tag as server_tag_service;
@@ -64,6 +65,17 @@ pub struct OnboardServer {
     pub source: RequestSource,
     pub profile: ServerProfile,
     pub offer_ttl: OfferTtl,
+}
+
+#[derive(Clone, Debug)]
+pub struct OnboardFromTailscaleKnock {
+    pub actor_id: String,
+    pub source: RequestSource,
+    pub profile: ServerProfile,
+    pub pre_hashed_token: PreHashedRunToken,
+    pub metadata: TailscaleServerMetadata,
+    pub knock_id: String,
+    pub expires_at: DateTime<Utc>,
 }
 
 #[derive(Clone, Debug)]
@@ -301,6 +313,109 @@ impl ServerOnboarding {
             server_id,
             enrollment,
         })
+    }
+
+    pub async fn onboard_from_tailscale_knock(
+        &self,
+        input: OnboardFromTailscaleKnock,
+    ) -> Result<(ServerId, String), OnboardingError> {
+        if input.actor_id.trim().is_empty() {
+            return Err(OnboardingError::Invalid(
+                "actor id must not be empty".to_string(),
+            ));
+        }
+        let normalized = NormalizedProfile::from_input(input.profile)?;
+        let default_target_ids = NetworkProbeService::get_setting(&self.db)
+            .await?
+            .default_target_ids;
+        let tx = self.db.begin().await.map_err(AppError::from)?;
+        if self.max_servers > 0 {
+            let count = server::Entity::find().count(&tx).await?;
+            if count >= u64::from(self.max_servers) {
+                tx.rollback().await.map_err(AppError::from)?;
+                return Err(OnboardingError::LimitReached(self.max_servers));
+            }
+        }
+
+        let server_id = ServerId::parse(Uuid::new_v4().to_string())
+            .map_err(|error| AppError::Internal(format!("generated invalid server id: {error}")))?;
+        let now = self.renewal_clock.now();
+        let row = server::ActiveModel {
+            id: Set(server_id.as_str().to_string()),
+            token_hash: Set(None),
+            token_prefix: Set(None),
+            name: Set(normalized.name.clone()),
+            cpu_name: Set(None),
+            cpu_cores: Set(None),
+            cpu_arch: Set(None),
+            os: Set(None),
+            kernel_version: Set(None),
+            mem_total: Set(None),
+            swap_total: Set(None),
+            disk_total: Set(None),
+            ipv4: Set(None),
+            ipv6: Set(None),
+            region: Set(None),
+            country_code: Set(None),
+            geo_manual: Set(false),
+            virtualization: Set(None),
+            agent_version: Set(None),
+            group_id: Set(normalized.group_id.clone()),
+            weight: Set(0),
+            hidden: Set(false),
+            remark: Set(normalized.remark.clone()),
+            public_remark: Set(normalized.public_remark.clone()),
+            price: Set(normalized.price),
+            billing_cycle: Set(normalized.billing_cycle.clone()),
+            currency: Set(normalized.currency.clone()),
+            renewal_state: Set(None),
+            expired_at: Set(normalized.expired_at),
+            traffic_limit: Set(normalized.traffic_limit),
+            traffic_limit_type: Set(normalized.traffic_limit_type.clone()),
+            billing_start_day: Set(normalized.billing_start_day),
+            capabilities: Set(serverbee_common::constants::CAP_DEFAULT as i32),
+            protocol_version: Set(1),
+            features: Set("[]".to_string()),
+            last_remote_addr: Set(None),
+            tailscale_ipv4: Set(None),
+            tailscale_ipv6: Set(None),
+            tailscale_dns_name: Set(None),
+            tailscale_tailnet: Set(None),
+            created_at: Set(now),
+            updated_at: Set(now),
+        }
+        .insert(&tx)
+        .await?;
+
+        for tag in &normalized.tags {
+            server_tag::ActiveModel {
+                server_id: Set(server_id.as_str().to_string()),
+                tag: Set(tag.clone()),
+            }
+            .insert(&tx)
+            .await?;
+        }
+        NetworkProbeService::apply_defaults_tx(&tx, server_id.as_str(), &default_target_ids)
+            .await?;
+
+        let admit = AdmitTailscaleKnock {
+            server_id: server_id.clone(),
+            pre_hashed_token: input.pre_hashed_token,
+            metadata: input.metadata,
+            actor: Actor::User { id: input.actor_id },
+            source: input.source,
+            knock_id: input.knock_id,
+            expires_at: input.expires_at,
+        };
+        self.authority
+            .admit_verified_tailscale_knock_tx(&tx, &row, &admit)
+            .await?;
+
+        tx.commit().await.map_err(AppError::from)?;
+        self.authority
+            .broadcast_authority_state(server_id.as_str(), AuthorityStatus::Claimed, None);
+
+        Ok((server_id, normalized.name))
     }
 
     async fn find_request(
