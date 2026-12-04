@@ -602,10 +602,17 @@ impl TailscaleDiscoveryService {
         let validated_control_url = match req.control_url.as_deref().map(str::trim) {
             Some(raw) if !raw.is_empty() => {
                 let parsed = validate_api_base_url(raw)?;
-                Some(parsed.as_str().trim_end_matches('/').to_string())
+                Some(parsed)
             }
             _ => None,
         };
+        let control_url_str = validated_control_url
+            .as_ref()
+            .map(|u| u.as_str().trim_end_matches('/').to_string());
+        let expected_control_host = validated_control_url.as_ref().and_then(|u| {
+            u.host_str()
+                .map(|h| h.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase())
+        });
 
         let validated_hostname = match req.hostname.as_deref().map(str::trim) {
             Some(raw) if !raw.is_empty() => {
@@ -626,7 +633,7 @@ impl TailscaleDiscoveryService {
         let initial_probe = probe_local_tailscaled_full(&socket_path).await;
         if let Some(ref st) = initial_probe.status
             && st.backend_state == "Running"
-            && validated_control_url.is_none()
+            && control_url_str.is_none()
         {
             return Ok(LocalTailscaleLoginResponse {
                 backend_state: "Running".to_string(),
@@ -641,51 +648,124 @@ impl TailscaleDiscoveryService {
             .map(|s| s.auth_url.trim().to_string())
             .unwrap_or_default();
 
-        let mut prefs = serde_json::Map::new();
-        prefs.insert("WantRunning".to_string(), serde_json::Value::Bool(true));
-        prefs.insert("WantRunningSet".to_string(), serde_json::Value::Bool(true));
-        if let Some(ref url) = validated_control_url {
-            prefs.insert(
+        if let Some(ref url) = control_url_str {
+            let current_prefs_body = match localapi_request(
+                &socket_path,
+                "GET",
+                "/localapi/v0/prefs",
+                None,
+                Duration::from_secs(3),
+            )
+            .await
+            {
+                Some((code, body)) if (200..300).contains(&code) => body,
+                Some((401 | 403, _)) => {
+                    return Err(AppError::Forbidden(
+                        "Insufficient permissions on tailscaled.sock; remove ':ro' from Docker volume mount or run 'sudo tailscale set --operator=<user>'"
+                            .to_string(),
+                    ));
+                }
+                Some((code, body)) => {
+                    return Err(AppError::BadGateway(format!(
+                        "tailscaled prefs read failed (HTTP {code}): {}",
+                        body.trim()
+                    )));
+                }
+                None => {
+                    return Err(AppError::BadGateway(
+                        "Unable to communicate with local tailscaled socket".to_string(),
+                    ));
+                }
+            };
+
+            let mut merged_prefs = serde_json::from_str::<serde_json::Value>(&current_prefs_body)
+                .ok()
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
+            merged_prefs.insert("WantRunning".to_string(), serde_json::Value::Bool(true));
+            merged_prefs.insert(
                 "ControlURL".to_string(),
                 serde_json::Value::String(url.clone()),
             );
-            prefs.insert("ControlURLSet".to_string(), serde_json::Value::Bool(true));
-        }
-        if let Some(ref host) = validated_hostname {
-            prefs.insert(
-                "Hostname".to_string(),
-                serde_json::Value::String(host.clone()),
-            );
-            prefs.insert("HostnameSet".to_string(), serde_json::Value::Bool(true));
-        }
-        let prefs_body = serde_json::Value::Object(prefs).to_string();
+            if let Some(ref host) = validated_hostname {
+                merged_prefs.insert(
+                    "Hostname".to_string(),
+                    serde_json::Value::String(host.clone()),
+                );
+            }
+            let start_body = serde_json::json!({
+                "UpdatePrefs": serde_json::Value::Object(merged_prefs),
+            })
+            .to_string();
 
-        match localapi_request(
-            &socket_path,
-            "PATCH",
-            "/localapi/v0/prefs",
-            Some(&prefs_body),
-            Duration::from_secs(3),
-        )
-        .await
-        {
-            Some((code, _)) if (200..300).contains(&code) => {}
-            Some((401 | 403, _)) => {
-                return Err(AppError::Forbidden(
-                    "Insufficient permissions on tailscaled.sock; remove ':ro' from Docker volume mount or run 'sudo tailscale set --operator=<user>'"
-                        .to_string(),
-                ));
+            match localapi_request(
+                &socket_path,
+                "POST",
+                "/localapi/v0/start",
+                Some(&start_body),
+                Duration::from_secs(5),
+            )
+            .await
+            {
+                Some((code, _)) if (200..300).contains(&code) => {}
+                Some((401 | 403, _)) => {
+                    return Err(AppError::Forbidden(
+                        "Insufficient permissions on tailscaled.sock; remove ':ro' from Docker volume mount or run 'sudo tailscale set --operator=<user>'"
+                            .to_string(),
+                    ));
+                }
+                Some((code, body)) => {
+                    return Err(AppError::BadGateway(format!(
+                        "tailscaled start failed (HTTP {code}): {}",
+                        body.trim()
+                    )));
+                }
+                None => {
+                    return Err(AppError::BadGateway(
+                        "Unable to communicate with local tailscaled socket".to_string(),
+                    ));
+                }
             }
-            Some((code, body)) => {
-                return Err(AppError::BadGateway(format!(
-                    "tailscaled prefs update failed (HTTP {code}): {}",
-                    body.trim()
-                )));
+        } else {
+            let mut prefs = serde_json::Map::new();
+            prefs.insert("WantRunning".to_string(), serde_json::Value::Bool(true));
+            prefs.insert("WantRunningSet".to_string(), serde_json::Value::Bool(true));
+            if let Some(ref host) = validated_hostname {
+                prefs.insert(
+                    "Hostname".to_string(),
+                    serde_json::Value::String(host.clone()),
+                );
+                prefs.insert("HostnameSet".to_string(), serde_json::Value::Bool(true));
             }
-            None => {
-                return Err(AppError::BadGateway(
-                    "Unable to communicate with local tailscaled socket".to_string(),
-                ));
+            let prefs_body = serde_json::Value::Object(prefs).to_string();
+
+            match localapi_request(
+                &socket_path,
+                "PATCH",
+                "/localapi/v0/prefs",
+                Some(&prefs_body),
+                Duration::from_secs(3),
+            )
+            .await
+            {
+                Some((code, _)) if (200..300).contains(&code) => {}
+                Some((401 | 403, _)) => {
+                    return Err(AppError::Forbidden(
+                        "Insufficient permissions on tailscaled.sock; remove ':ro' from Docker volume mount or run 'sudo tailscale set --operator=<user>'"
+                            .to_string(),
+                    ));
+                }
+                Some((code, body)) => {
+                    return Err(AppError::BadGateway(format!(
+                        "tailscaled prefs update failed (HTTP {code}): {}",
+                        body.trim()
+                    )));
+                }
+                None => {
+                    return Err(AppError::BadGateway(
+                        "Unable to communicate with local tailscaled socket".to_string(),
+                    ));
+                }
             }
         }
 
@@ -721,7 +801,7 @@ impl TailscaleDiscoveryService {
         control.invalidate_cache().await;
 
         let mut last_state = "NeedsLogin".to_string();
-        for attempt in 0..16 {
+        for attempt in 0..24 {
             let poll = probe_local_tailscaled_full(&socket_path).await;
             if let Some(st) = poll.status {
                 if !st.backend_state.trim().is_empty() {
@@ -736,17 +816,36 @@ impl TailscaleDiscoveryService {
                     });
                 }
                 let url = st.auth_url.trim();
-                let stale_same_url = validated_control_url.is_some()
-                    && !prev_auth_url.is_empty()
-                    && url == prev_auth_url
-                    && attempt < 4;
-                if !url.is_empty() && !stale_same_url {
-                    return Ok(LocalTailscaleLoginResponse {
-                        backend_state: last_state,
-                        auth_url: Some(url.to_string()),
-                        already_running: false,
-                        message: None,
-                    });
+                if !url.is_empty() {
+                    if let Some(ref expected_host) = expected_control_host {
+                        let is_tailscale_default = expected_host == "controlplane.tailscale.com"
+                            || expected_host == "login.tailscale.com";
+                        if !is_tailscale_default {
+                            let actual_host = url::Url::parse(url).ok().and_then(|u| {
+                                u.host_str().map(|h| {
+                                    h.trim_start_matches('[')
+                                        .trim_end_matches(']')
+                                        .to_ascii_lowercase()
+                                })
+                            });
+                            if actual_host.as_deref() != Some(expected_host.as_str()) {
+                                tokio::time::sleep(Duration::from_millis(250)).await;
+                                continue;
+                            }
+                        }
+                    }
+                    let stale_same_url = control_url_str.is_some()
+                        && !prev_auth_url.is_empty()
+                        && url == prev_auth_url
+                        && attempt < 4;
+                    if !stale_same_url {
+                        return Ok(LocalTailscaleLoginResponse {
+                            backend_state: last_state,
+                            auth_url: Some(url.to_string()),
+                            already_running: false,
+                            message: None,
+                        });
+                    }
                 }
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
