@@ -9,7 +9,7 @@ use tracing_subscriber::EnvFilter;
 use serverbee_server::config::AppConfig;
 use serverbee_server::dev_demo;
 use serverbee_server::migration::Migrator;
-use serverbee_server::router::create_router;
+use serverbee_server::router::{create_router, create_tailscale_knock_router};
 use serverbee_server::service::auth::AuthService;
 use serverbee_server::service::task_scheduler;
 use serverbee_server::state::AppState;
@@ -133,10 +133,19 @@ async fn main() -> anyhow::Result<()> {
     let push_worker = serverbee_server::service::mobile_push_outbox::start(state.clone());
     let security_recovery = state.security_service.start_recovery();
 
-    // Build router
-    let app = create_router(state);
+    let app = create_router(state.clone());
+    let knock_listen = config.tailscale.knock_listen.trim().to_string();
+    let knock_server = if !knock_listen.is_empty() {
+        let knock_listener = tokio::net::TcpListener::bind(&knock_listen).await?;
+        tracing::info!(
+            "Tailscale knock listener bound on {}",
+            knock_listener.local_addr()?
+        );
+        Some((knock_listener, create_tailscale_knock_router(state.clone())))
+    } else {
+        None
+    };
 
-    // Start server
     let listener = tokio::net::TcpListener::bind(&config.server.listen).await?;
 
     // Print startup info
@@ -172,12 +181,32 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!("{}", banner);
     }
 
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown_signal())
-    .await?;
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        let _ = shutdown_tx.send(true);
+    });
+
+    if let Some((knock_listener, knock_app)) = knock_server {
+        let main_fut = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .with_graceful_shutdown(wait_for_shutdown(shutdown_rx.clone()));
+        let knock_fut = axum::serve(
+            knock_listener,
+            knock_app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .with_graceful_shutdown(wait_for_shutdown(shutdown_rx));
+        tokio::try_join!(main_fut, knock_fut)?;
+    } else {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .with_graceful_shutdown(wait_for_shutdown(shutdown_rx))
+        .await?;
+    }
 
     push_worker.abort();
     let _ = push_worker.await;
@@ -211,4 +240,12 @@ async fn shutdown_signal() {
     }
 
     tracing::info!("Shutdown signal received");
+}
+
+async fn wait_for_shutdown(mut rx: tokio::sync::watch::Receiver<bool>) {
+    while !*rx.borrow_and_update() {
+        if rx.changed().await.is_err() {
+            break;
+        }
+    }
 }

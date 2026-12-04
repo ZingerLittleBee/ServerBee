@@ -182,12 +182,20 @@ describe('TailscaleSettingsPage', () => {
     expect(mockPut).toHaveBeenCalledWith('/api/tailscale/config', {
       enabled: true,
       provider: 'tailscale',
+      auth_mode: 'api_key',
       api_base_url: 'https://api.tailscale.com',
       tailnet: 'example.ts.net',
       api_key: undefined,
+      oauth_client_id: '',
+      oauth_client_secret: undefined,
+      headscale_user: '',
+      bare_metal_default_tags: [],
       preferred_server_url: 'https://serverbee.example.ts.net',
+      discovery_enabled: true,
       auth_enabled: true,
-      auto_provision_role: 'member'
+      auto_provision_role: 'member',
+      ssh_deploy_enabled: undefined,
+      ssh_default_user: undefined
     })
   })
 

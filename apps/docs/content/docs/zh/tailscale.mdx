@@ -1,28 +1,85 @@
 ---
 title: Tailscale 集成
-description: 通过私有 Tailnet 接入 Agent、宿主机 tailscaled 状态观测、Tailscale 与 Headscale 控制面全局视图、回环身份认证以及 HTTPS Sidecar 部署。
+description: LocalAPI 零密钥设备发现、Web 交互式登录、WhoIs 验身自动敲门收件箱、Opt-in Tailscale SSH 远程部署、OAuth 裸机二合一接入、一键 LocalAPI HTTPS Serve 与 iOS Tailnet 扫码直连。
 icon: Network
 ---
 
-ServerBee 在 Agent、Server、Web 控制台与 iOS 客户端中原生支持 [Tailscale](https://tailscale.com) 与自建 [Headscale](https://headscale.net) 网络。你可以让监控通信完全不暴露在公网之上，观测每台主机的 WireGuard 对端路径（`Direct` 直连与 `DERP` 中继），将 Tailnet 设备清单与已接入服务器自动关联，并通过 `*.ts.net` HTTPS 私密发布监控面板。
+ServerBee 在 Agent、Server、Web 控制台与 iOS 客户端中原生支持 [Tailscale](https://tailscale.com) 与自建 [Headscale](https://headscale.net) 网络。你可以让监控通信完全不暴露在公网之上，免 API Key 自动发现同网设备，通过可复用的无码 `--tailscale` 命令配合 WhoIs 与 6 位 SAS 核对码一键审批接入，经 Tailscale SSH 或全新裸机二合一命令快速装机，观测每台主机的 WireGuard 对端路径（`Direct` 直连与 `DERP` 中继），并通过 `*.ts.net` HTTPS 私密发布监控面板。
 
-## 通过 Tailnet 连接 Agent
+## 选择适合你的 Tailnet 接入方式
 
-Agent 可以直接通过 Tailscale IPv4（`100.64.0.0/10`）、Tailscale IPv6（`fd7a:115c:a1e0::/48`）或 MagicDNS 域名（如 `https://serverbee.tailnet-name.ts.net`）完成首次注册并保持持久 WebSocket 连接，无需在公网暴露 `9527` 端口。
+ServerBee 提供四套 Tailnet 接入路径，可按目标主机是否已安装 Tailscale 与自动化程度灵活选择：
 
-### 内置 CGNAT 与虚拟网卡保护机制
+| 接入方式 | 目标主机现状 | 是否需要控制面密钥 | 工作方式 | 适用场景 |
+| --- | --- | --- | --- | --- |
+| **自动敲门收件箱**（`agent --tailscale`） | 已运行 Tailscale | 不需要（LocalAPI 零密钥） | 执行同一条永久无码命令；Server 完成 WhoIs + 6 位 SAS 核对后支持单条或批量审批 | Cloud-init、Ansible 与存量 Tailnet 批量接入 |
+| **LocalAPI 设备点选**（手动预填） | 已运行 Tailscale | 不需要（LocalAPI 零密钥） | 点击任意在线设备的 **预填生成命令**，自动填充名称、标签与 Tailnet 地址并生成 10 分钟一次性注册命令 | 单台存量设备的快速按需接入 |
+| **Tailscale SSH 远程部署**（Opt-in） | 已启用 `tailscale up --ssh` 的 Linux | 不需要（LocalAPI 零密钥） | 直接在控制台经 WireGuard 推送安装并注册 Agent，强制 `Peer.SSH_HostKeys` 公钥锁定并展示实时脱敏 SSE 日志 | 零终端复制粘贴，配合 SSH Check Mode 审批部署 |
+| **全新裸机二合一**（+ iOS 扫码直连） | 全新主机（未装 Tailscale 与 Agent） | 需要（Tailscale OAuth / API Key 或 Headscale API Key） | 动态签发 10 分钟单次 Pre-Auth Key 与单行 POSIX 命令（支持 `knock` / `offer` 模式），内置三阶段实时追踪 | 全新 VPS 或裸机从零一步入网并上线监控 |
 
-当主机同时运行 Tailscale 与 ServerBee 时，多项内置保护确保监控指标、GeoIP 和防火墙规则准确无误：
+## 第一步：将 ServerBee Server 接入 Tailnet
 
-- **公网 IP 隔离**：Agent 与 Server 均将 RFC 6598 CGNAT（`100.64.0.0/10`）及 Tailscale ULA（`fd7a:115c:a1e0::/48`）视为非公网地址，`tailscale0` 地址不会覆盖服务器真实的公网 IPv4，也不会触发无效的 GeoIP 查询。
-- **避免流量重复统计**：默认启用 `collector.exclude_tailscale_traffic = true`（`SERVERBEE_COLLECTOR__EXCLUDE_TAILSCALE_TRAFFIC=true`），在汇总主机实时速率与累计流量时跳过虚拟 `tailscale*` TUN 网卡，避免加密后的 WireGuard 流量与底层物理网卡重复计数。
-- **防自锁护栏**：`100.64.0.0/10` 已纳入硬编码的 Tier-1 [防火墙黑名单](/zh/docs/firewall)保留段（`PROTECTED_CIDRS`）以及默认的 `server.trusted_proxies`，防止手动或自动封禁误断 Tailnet 管理连接。
+### 零密钥 LocalAPI 连接与 Web 交互式登录
 
-### 「添加服务器」Tailnet URL 切换开关
+只要 Server 宿主机运行了 `tailscaled`（或在 Docker 中通过共享 Unix Socket 挂载给 `serverbee-server`），打开 **设置 → Tailscale**，顶部的 **本机 Tailscale 节点连接** 卡片就会查询 `GET /api/tailscale/local/status` 并实时展示守护进程状态。
 
-当 Server 配置了 `preferred_server_url`（`SERVERBEE_TAILSCALE__PREFERRED_SERVER_URL`），或通过本地 `tailscaled` Unix Socket 自动识别出自身的 MagicDNS 域名 / `100.x` 地址时，`GET /api/tailscale/overview` 会返回 `server_tailnet_url`。
+当 `tailscaled` 处于 `NeedsLogin` 或 `Stopped` 且 Socket 可写时，管理员可直接点击 **登录 Tailscale**（`POST /api/tailscale/local/login`），并按需展开高级项填写自建 Headscale 的 `control_url` 与自定义主机名 `hostname`。页面会内联展示授权链接与可扫描二维码，在浏览器完成授权后自动切换为已连接状态：
 
-在 **服务器 → 添加服务器** 弹窗中，只要 `server_tailnet_url` 与当前浏览器访问地址不同，界面就会自动提供 **使用 Tailnet 地址** 切换开关，一键将一键安装命令中的 `--server-url` 切换为 Server 的 Tailnet 地址——即使你当前是通过公网域名或本地端口转发打开控制台，新接入的 Agent 也能直接走 Tailnet 私网连接：
+![Web 交互式登录 Tailscale 与 Headscale：支持自定义 ControlURL、主机名、授权链接与扫码授权](/images/tailscale/local-login-qr.webp)
+
+连接成功后，无需配置任何控制面 API Key，ServerBee 即可解锁完整的零密钥能力：
+
+- **已连接（LocalAPI）**：展示 Tailnet 名称、本机 MagicDNS、Tailscale IP、在线对端数量、自动推导的 `server_tailnet_url` 与直连敲门地址 `knock_url`，并提供 **允许同 Tailnet 自动发现与 Agent 自动敲门** 快捷开关。
+- **零密钥设备目录**：未配置控制面 API 密钥时，`GET /api/tailscale/overview` 自动降级读取本机 `tailscaled` 对端列表（`source: "localapi"`），所有同网设备均会直接呈现在 **设置 → Tailscale** 和 **服务器 → 添加服务器 → Tailscale 自动发现** 中。
+- **只读 Socket 排查指引**：若 `tailscaled.sock` 以只读（`:ro`）挂载或当前系统用户缺少 operator 权限，界面会禁用交互式登录按钮并直接给出修复命令（Linux 宿主机执行 `sudo tailscale set --operator=$USER`，或移除 Docker Compose 中 `tailscale-sock:/var/run/tailscale` 的 `:ro`）。
+
+![已通过 LocalAPI 连接的本机状态卡片与零密钥全局 Tailnet 设备概览](/images/tailscale/localapi-overview.webp)
+
+### 免预配 Docker Compose Sidecar（`deploy/docker-compose.tailscale.yml`）
+
+仓库内置的 `deploy/docker-compose.tailscale.yml` 将 `tailscale/tailscale:latest` 与 `serverbee-server` 组合在同一网络命名空间中，支持免预配启动，**无需提前填写 `TS_AUTHKEY` 或手工创建 `./config/ts-serve.json`**：
+
+1. 直接启动容器（默认通过 `SERVERBEE_BOOTSTRAP_BIND` 在 `127.0.0.1:9527` 暴露首次引导端口）并查看初始管理员密码：
+
+```bash
+docker compose -f deploy/docker-compose.tailscale.yml up -d
+docker compose -f deploy/docker-compose.tailscale.yml logs serverbee-server
+```
+
+2. 打开 `http://127.0.0.1:9527` 登录控制台，进入 **设置 → Tailscale**。
+3. 点击 **登录 Tailscale**（`POST /api/tailscale/local/login`），通过授权链接或二维码完成 Sidecar 节点登录。
+4. 在 Tailscale 管理后台 → **DNS** 开启 **MagicDNS** 与 **HTTPS Certificates**，然后点击 **Tailscale HTTPS Serve 与 iOS 伴生端配对** 卡片中的 **一键启用 Tailscale HTTPS Serve**（详见[第五步](#第五步发布私密-tsnet-https-与-ios-扫码直连)）。
+5. 切换至 `https://serverbee.<tailnet>.ts.net` 访问控制台，按需收紧 `SERVERBEE_BOOTSTRAP_BIND` 并将 `SERVERBEE_AUTH__SECURE_COOKIE` 设为 `true`，随后即可生成 iOS 配对二维码。
+
+<Callout type="info">
+**Docker `tailscale serve` + 自动敲门提示：** 由于 `tailscale serve` 通过 `127.0.0.1` 代理 Web 流量，同时使用 `tailscale serve` 与自动敲门时，请设置 `SERVERBEE_TAILSCALE__KNOCK_LISTEN=0.0.0.0:9528`（`tailscale.knock_listen`），让 Agent 直连 Server 的 Tailnet IP 完成 `/localapi/v0/whois` 身份校验。若 `tailscaled.sock` 只读挂载或偏好声明式配置，`deploy/docker-compose.tailscale.yml` 仍保留注释形式的 `TS_SERVE_CONFIG` / `./config/ts-serve.json` 兼容示例。
+</Callout>
+
+## 第二步：接入存量 Tailnet 主机（自动敲门与设备点选）
+
+### 自动敲门待批准收件箱（`agent --tailscale`）
+
+无需为每台机器反复生成 10 分钟过期注册码，你可以用同一条永久固定、不含任何敏感码的通用命令批量部署 Agent（可直接写入 cloud-init、Terraform 或装机脚本）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ZingerLittleBee/ServerBee/main/deploy/install.sh | sudo bash -s -- agent --tailscale
+```
+
+WhoIs 验身自动敲门的完整流程：
+
+1. **自动发现 Server**：启用 `--tailscale`（`tailscale.discover = true`）后，Agent 会读取本机 `tailscaled` 在线对端并探测 `GET /.well-known/serverbee`（优先探测带 `tag:serverbee-server` 标签或主机名匹配 `serverbee*` 的节点）。
+2. **ADR-0004 凭证暂存与直连 WhoIs 验身**：敲门前，Agent 先生成并将 `proposed_run_token` 原子写入本地 `agent.toml`，再直连 Server 的 Tailnet IP（`knock_url`）向 `POST /api/agent/tailscale-knock` 发起敲门。Server 直接读取底层 TCP 源 IP（严格忽略 `X-Forwarded-For` / `Forwarded`）调用本机 `/localapi/v0/whois` 核验真实节点身份，立即计算哈希并丢弃明文。
+3. **6 位 SAS 核对码与批量审批**：Agent 终端与 **服务器 → 添加服务器 → Tailscale 自动发现** 收件箱会基于 `(tailscale_ip, proposed_run_token)` 独立计算出一致的 6 位 Crockford Base32 核对码（`XXX-XXX`）。新敲门会经 WebSocket（`tailscale_discovery_changed`）实时推送并在侧边栏与服务器列表工具栏亮起待批准角标。管理员可单条 **批准接入**（支持自定义名称、分组、标签与备注）、**拒绝**，或勾选多台无冲突节点执行 **批量批准**：
+
+![添加服务器 Tailscale 自动发现收件箱：展示 WhoIs 身份、6 位 SAS 核对码、批量批准操作与永久固定无码命令](/images/tailscale/discovery-inbox-batch.webp)
+
+4. **重装与重复节点冲突保护**：当敲门节点与已有服务器匹配同一 Tailnet IP、MagicDNS 或主机名时，收件箱会以琥珀色高亮警示、自动将其排除在批量批准之外，并弹出显式二选一确认框——**平滑重新注册原服务器**（完整保留历史指标、告警规则与计费信息，并安全下线旧连接）或 **作为全新服务器创建**：
+
+![重复或重装节点冲突保护弹窗：强制管理员在平滑重新注册原服务器与新建服务器之间显式选择](/images/tailscale/reinstall-conflict-dialog.webp)
+
+### 设备点选预填（Tailnet 专属一次性注册码）
+
+你也可以在 **添加服务器 → Tailscale 自动发现** 中点击任意在线未关联设备的 **预填生成命令**（或在 **设置 → Tailscale** 的设备表中点击 **添加为服务器**）。系统会自动预填主机名与清洗后的 ACL 标签、自动开启 **使用 Tailnet 地址** 切换开关并生成标准一次性注册命令，同时在命令下方展示实时连接状态条，Agent 上线后即刻切换为绿色提示：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ZingerLittleBee/ServerBee/main/deploy/install.sh | sudo sh -s -- agent \
@@ -30,9 +87,107 @@ curl -fsSL https://raw.githubusercontent.com/ZingerLittleBee/ServerBee/main/depl
   --enrollment-code YOUR_ONE_TIME_CODE
 ```
 
-### 在 Docker 中运行 Agent
+## 第三步：零终端复制粘贴（Opt-in Tailscale SSH 远程部署）
 
-通过二进制 + systemd 安装的 Agent 可直接访问宿主机的 `tailscaled` Unix Socket。若采用 [Docker 方式运行 Agent](/zh/docs/agent#docker不推荐)，请将宿主机的 `tailscaled.sock` 以只读方式挂载进容器，以便 Agent 直接查询 LocalAPI 状态：
+对于已运行 `tailscale up --ssh` 的 Linux 主机，ServerBee 提供严格 Opt-in 的 **Tailscale SSH 远程一键部署** 能力，管理员无需打开目标机终端或复制粘贴命令，即可直接在控制台推送并注册 Agent。
+
+<Callout type="warn">
+**高权限 Opt-in 安全边界：** 远程 SSH 部署**默认关闭**（`tailscale.ssh_deploy_enabled = false`）。开启后，`serverbee-server` 将可沿 Tailnet 向 ACL 放行的 Linux 节点发起出站 SSH 会话。强烈建议在 Tailnet SSH ACL 中配置 `"action": "check"`（Check Mode），让每次部署都在浏览器中经管理员二次确认，避免监控服务端成为静默横向移动跳板。
+</Callout>
+
+1. **配置最小权限 Tailnet SSH ACL**（推荐启用 Check Mode）：
+
+```json
+{
+  "ssh": [
+    {
+      "action": "check",
+      "src": ["tag:serverbee-server"],
+      "dst": ["tag:serverbee-agent"],
+      "users": ["root", "autogroup:nonroot"]
+    }
+  ]
+}
+```
+
+2. **在「设置 → Tailscale」显式开启 Opt-in**：打开 **Tailscale SSH 远程一键部署** 开关，并按需设置 **默认 SSH 登录用户**（`tailscale.ssh_default_user`，默认 `"root"`）。设置卡片内置可一键复制的 Check Mode ACL 策略模板与强制 `Peer.SSH_HostKeys` 公钥校验说明：
+
+![Tailscale SSH 远程一键部署设置卡片：包含高权限安全边界警示、默认 SSH 用户、HostKey 公钥校验说明与 Check Mode ACL 示例](/images/tailscale/ssh-deploy-settings.webp)
+
+3. **一键发起远程部署**：在线、已授权、未关联且通过 LocalAPI 公布 `Peer.SSH_HostKeys` 的 Linux 节点，会自动出现在 **添加服务器 → Tailscale 自动发现** 中的 **Tailscale SSH 就绪** 分组（同时在 **设置 → Tailscale** 的设备表中提供 **SSH 部署** 操作按钮）。确认 SSH 用户名、服务器名称、可选分组/标签/备注及 Agent 能力集合后，点击 **开始远程部署**（`POST /api/tailscale/ssh-deploy`）。
+4. **严格 HostKey 校验、Check Mode 与实时脱敏 SSE 终端**：
+   - ServerBee 通过内嵌纯 Rust SSH 客户端经 WireGuard 隧道直连 `<tailscale_ip>:22`，并严格比对本机 `tailscaled` 返回的 `Peer.SSH_HostKeys` 公钥（不匹配立即以 `host_key_mismatch` 中止握手）。
+   - 使用非 `root` 用户时，系统会**在创建服务器记录前**先执行 `sudo -n true` 探测，缺少免密提权权限时立即返回 `sudo_required` 且不产生孤儿记录。
+   - 若命中 ACL `"action": "check"`，终端自动暂停于 `awaiting_check` 并展示内联确认横幅与 Tailscale 验证链接，浏览器确认授权后自动恢复安装流。
+   - 实时日志通过 Server-Sent Events（`GET /api/tailscale/ssh-deploy/{job_id}/stream`，支持 `Last-Event-ID` / `since_seq` 断线续传）推送，所有一次性注册码均强制脱敏为 `[REDACTED]`。
+   - 点击 **取消部署**（`POST /api/tailscale/ssh-deploy/{job_id}/cancel`）或发生安装失败/超时时，服务端会自动吊销尚未消费的一次性 ADR-0004 注册码。失败告警卡片支持按错误码一键切换 `root` 重试、复制 ACL 示例，或一键改用永久固定无码命令（`--tailscale`）。
+
+![Tailscale SSH 远程部署实时 SSE 终端：展示 SSH_HostKeys 已锁定、注册码自动脱敏为 REDACTED 以及 ADR-0004 注册上线确认](/images/tailscale/ssh-deploy-terminal.webp)
+
+<Callout type="info">
+**离线 / 自托管镜像源：** 可通过服务端配置项 `tailscale.ssh_install_script_url`（`SERVERBEE_TAILSCALE__SSH_INSTALL_SCRIPT_URL`）自定义安装脚本 URL；出于安全边界考虑，该项仅支持通过 `server.toml` 或环境变量设置，绝不可经由 Web API 修改。
+</Callout>
+
+## 第四步：全新裸机一步入网（二合一接入）
+
+当你需要接入一台既未安装 Tailscale 也未安装 `serverbee-agent` 的全新裸机 / VPS 时，打开 **服务器 → 添加服务器 → 全新裸机（二合一）**（或在 **Tailscale 自动发现** 中点击 **全新裸机二合一接入**），一键签发单行 POSIX 命令（`POST /api/tailscale/bare-metal-script`）：
+
+1. **配置控制面凭据**：在 **设置 → Tailscale** 中配置 Tailscale **OAuth Client**（`auth_mode = "oauth"`，最小权限 `devices:core:read` + `auth_keys:write`）、Tailscale API Key，或自建 **Headscale** API Key（服务端自动经 `GET /api/v1/user` 解析数字用户 ID 并调用 `POST /api/v1/preauthkey`）。
+2. **Tailscale OAuth 模式配置 ACL 标签**：使用 Tailscale OAuth 签发裸机 Key 时，必须附加至少一个已授权给该 OAuth Client 的 ACL 标签（可在 `bare_metal_default_tags` 中预填 `tag:serverbee-agent`）：
+
+```json
+{
+  "tagOwners": {
+    "tag:serverbee-agent": ["autogroup:admin"]
+  }
+}
+```
+
+3. **选择 Agent 接入模式**：
+   - **自动敲门审批（`onboarding_mode = "knock"`，推荐）**：自动安装 Tailscale（已安装则跳过下载）、使用 10 分钟单次非临时 Pre-Auth Key（`reusable: false, ephemeral: false`）入网，并运行 `serverbee-agent --tailscale --server-url` 发起 WhoIs + 6 位 SAS 核对码敲门，在待批准收件箱一键批准上线。
+   - **立即建档直连（`onboarding_mode = "offer"`）**：在 Pre-Auth Key 签发成功后，按 ADR-0004 同步创建服务器并携带 10 分钟一次性注册码，裸机执行完毕后无需人工审批即可直接上线。
+4. **三阶段实时进度追踪与错误引导**：界面展示 10 分钟倒计时、三阶段实时进度条（`安装并加入 Tailnet` → `收件箱敲门到达 / 自动注册 Agent` → `审批并上线 / 加密连接上线`），针对 `control_api_not_configured`、`oauth_scope_missing`、`tag_owners_required`、`headscale_user_not_found` 与 `headscale_user_ambiguous` 均提供可操作的排查卡片：
+
+![全新裸机二合一接入弹窗：展示 10 分钟一次性命令提醒与全部绿灯完成的三阶段实时接入进度追踪](/images/tailscale/bare-metal-tracker.webp)
+
+<Callout type="info">
+**零明文落盘保证：** `POST /api/tailscale/bare-metal-script` 生成的 Pre-Auth Key 与一次性注册码仅在界面展示一次，服务端绝不存入数据库也不写入审计日志（审计日志仅记录非敏感的 `auth_key_id`、标签、主机名与接入模式）。
+</Callout>
+
+## 第五步：发布私密 `*.ts.net` HTTPS 与 iOS 扫码直连
+
+### 为什么 Web 与 iOS 客户端需要 `*.ts.net` HTTPS
+
+- **Web 控制台**：ServerBee 默认对会话 Cookie 启用 `HttpOnly` + `Secure`（`auth.secure_cookie = true`）。通过 `https://<hostname>.<tailnet>.ts.net` 访问可在保持 Cookie 安全属性的前提下满足浏览器安全上下文、剪贴板复制及 `wss://` WebSocket 要求。
+- **iOS 移动端客户端**：Apple App Transport Security（ATS）、二维码扫码配对、移动端 Access/Refresh Token 轮换以及[已验证移动推送注册](/zh/docs/mobile)均要求服务端具备受 iOS 系统信任的 HTTPS 证书。Tailscale HTTPS 为 `*.ts.net` MagicDNS 域名自动签发公开受信任的 **Let's Encrypt** 证书，只要 iPhone 开启 Tailscale VPN 连接至同一 Tailnet，iOS 客户端即可直接安全接入，无需安装自签名根证书。（注：原生 iOS 客户端通过 `https://<hostname>.<tailnet>.ts.net` 使用移动端令牌认证，不使用仅面向浏览器的 `Tailscale-User-Login` 请求头。）
+
+### 一键 LocalAPI HTTPS Serve 与 iOS 扫码直连
+
+在 **设置 → Tailscale** 中，**Tailscale HTTPS Serve** 与 **iOS 伴生端 Tailnet 扫码直连** 两张卡片并排协作：
+
+- **Tailscale HTTPS Serve（`POST /api/tailscale/local/serve`）**：在 Tailscale 管理后台 → **DNS** 开启 **MagicDNS** 与 **HTTPS Certificates** 后，点击 **一键启用 Tailscale HTTPS Serve**。服务端通过 LocalAPI `/localapi/v0/serve-config`（ETag Read-Modify-Write）仅配置 `https://<hostname>.<tailnet>.ts.net` → `http://127.0.0.1:9527` 私网反代规则，绝不覆盖其他既有 Serve 路由，并在目标域名开启 `AllowFunnel` 时主动拒绝。若 `tailscaled.sock` 为只读挂载，卡片会展示等价的手动 CLI 命令（`tailscale serve --bg http://127.0.0.1:9527`）。
+- **iOS 伴生端 Tailnet 扫码直连（`POST /api/tailscale/companion-pairing`）**：一键生成内嵌 `server_tailnet_url` 的 5 分钟一次性 `serverbee_pair` 配对二维码（复用标准移动端配对存储，iOS App 无需任何额外配置即可直接扫码直连）。若当前地址仍为明文 HTTP（`http_only_ats_blocked`），界面会展示琥珀色 Apple ATS 警告并引导先启用 HTTPS Serve：
+
+![Tailscale HTTPS Serve 与 iOS 伴生端 Tailnet 扫码直连卡片：展示 Apple ATS 提醒、私网安全说明与一次性配对二维码](/images/tailscale/https-serve-ios-pairing.webp)
+
+### 原生 iOS 客户端视图
+
+[iOS 移动客户端](/zh/docs/mobile)提供完整的原生 SwiftUI 视图，覆盖单机 Tailscale 诊断与全局 Tailnet 管理：
+
+- **服务器详情 → Tailscale（`ServerTailscaleView`）**：展示后端运行状态、支持一键复制的 Tailscale IPv4/IPv6 与 MagicDNS 行、DERP 主区域、密钥过期预警、Exit Node 与子网路由标签、ACL 标签、健康告警，以及带 `Direct`、`DERP`、`Peer Relay`、`Idle` 状态徽章的对端列表（含活跃端点、收发流量、最近握手时间及离线缓存快照提示）。
+- **设置 → 管理 → Tailscale（`TailscaleAdminView`）**：管理员可配置 Tailscale 或 Headscale 控制面凭据、运行 **测试连接**，并通过 `TailnetOverviewSection` 查看全局设备清单并直接跳转到已关联的服务器详情；只读成员亦可查看 Tailnet 概览与设备列表。
+- **隐私模式 IP 打码**：开启 **设置 → 隐私模式** 后，所有卡片与列表中的 Tailscale IPv4/IPv6 地址、对端 Endpoint、子网路由、含 IP 的主机名及 Tailnet URL 均会自动打码隐藏，而复制操作与编辑输入框仍保留真实完整地址。
+
+## 网络护栏、宿主机观测与控制面参考
+
+### 内置 CGNAT、虚拟网卡与 Docker 护栏
+
+当主机同时运行 Tailscale 与 ServerBee 时，多项内置护栏确保监控指标、GeoIP 和防火墙规则准确无误：
+
+- **公网 IP 隔离**：Agent 与 Server 均将 RFC 6598 CGNAT（`100.64.0.0/10`）及 Tailscale ULA（`fd7a:115c:a1e0::/48`）视为非公网地址，`tailscale0` 地址不会覆盖服务器真实公网 IPv4，也不会触发无效 GeoIP 查询。
+- **避免流量重复统计**：默认启用 `collector.exclude_tailscale_traffic = true`（`SERVERBEE_COLLECTOR__EXCLUDE_TAILSCALE_TRAFFIC=true`），在汇总主机实时速率与累计流量时跳过虚拟 `tailscale*` TUN 网卡，避免 WireGuard 隧道流量与底层物理网卡重复计数。
+- **防自锁护栏**：`100.64.0.0/10` 已纳入硬编码 Tier-1 [防火墙黑名单](/zh/docs/firewall)保留段（`PROTECTED_CIDRS`）以及默认 `server.trusted_proxies`，防止封禁规则误断 Tailnet 连接。
+- **在 Docker 中运行 Agent**：通过二进制 + systemd 安装的 Agent 可直接访问宿主机 `tailscaled` Unix Socket；若采用 [Docker 方式运行 Agent](/zh/docs/agent#docker不推荐)，请只读挂载 `tailscaled.sock`：
 
 ```bash
 docker run -d \
@@ -49,63 +204,33 @@ docker run -d \
   ghcr.io/zingerlittlebee/serverbee-agent:1.0.0-beta.8
 ```
 
-如果宿主机的 Socket 位于自定义路径，请挂载对应路径并设置 `SERVERBEE_TAILSCALE__SOCKET_PATH`（或在 `agent.toml` 中设置 `[tailscale] socket_path`）。
+如果宿主机 Socket 位于自定义路径，请挂载对应路径并设置 `SERVERBEE_TAILSCALE__SOCKET_PATH`（或在 `agent.toml` 中设置 `[tailscale] socket_path`）。
 
-## 宿主机 `tailscaled` 状态观测
+### 宿主机 `tailscaled` 状态观测（`CAP_TAILSCALE`）
 
-当 **`tailscale`** 能力（`CAP_TAILSCALE`，位 11 / `2048`）处于生效状态时，每台 Agent 会自动探测并上报本机 `tailscaled` 守护进程状态。
+当 **`tailscale`** 能力（`CAP_TAILSCALE`，位 11 / `2048`）生效时，每台 Agent 会自动探测并上报本机 `tailscaled` 状态：
 
-- **能力归属 Agent 主机**：`tailscale` 属于**低风险**能力，**默认开启**（`CAP_DEFAULT = 3900`）。与所有[功能开关](/zh/docs/capabilities)一致，该能力完全由 Agent 主机本地控制——如需在某台机器上关闭 Tailscale 状态上报，可在 `agent.toml` 的 `[capabilities].deny` 中加入 `"tailscale"`，或传入 `--deny-cap tailscale`。
-- **采集方式**：在 Unix 主机上，Agent 通过 Unix Domain Socket 请求 `tailscaled` LocalAPI 的 `GET /localapi/v0/status`（按顺序探测 `tailscale.socket_path`、`/var/run/tailscale/tailscaled.sock`、`/run/tailscale/tailscaled.sock`、`/var/run/tailscaled.socket`，超时时间 3 秒）。若 Socket 不可达、权限不足或运行在非 Unix 平台，则自动回退到执行 `tailscale status --json`。
-- **退避与去重**：宿主机上 `tailscaled` 不可用时，Agent 按 `30`、`60`、`120`、`300`、`900` 秒退避重试；状态快照上报前会基于 SHA-256 指纹去重，无变化时跳过重复发送。
+- **能力归属 Agent 主机**：`tailscale` 属于**低风险**能力，**默认开启**（`CAP_DEFAULT = 3900`）。与所有[功能开关](/zh/docs/capabilities)一致，完全由 Agent 主机本地控制——如需关闭某台机器的上报，请在 `agent.toml` 的 `[capabilities].deny` 中加入 `"tailscale"` 或传入 `--deny-cap tailscale`。
+- **采集方式与去重**：在 Unix 主机上，Agent 经 Unix Domain Socket 请求 `GET /localapi/v0/status`（按顺序探测 `tailscale.socket_path`、`/var/run/tailscale/tailscaled.sock`、`/run/tailscale/tailscaled.sock`、`/var/run/tailscaled.socket`，超时 3 秒），不可达时自动回退至 `tailscale status --json`。不可用时按 `30`、`60`、`120`、`300`、`900` 秒退避重试，状态快照基于 SHA-256 指纹去重上报。
+- **单机观测与对端路径诊断**：Web 控制台 **服务器详情 → Tailscale**（`/servers/{id}/tailscale`）与 iOS `ServerTailscaleView` 均展示后端运行状态、主 Tailscale IPv4/IPv6、MagicDNS、DERP 主区域、Exit Node、子网路由、ACL 标签、健康告警、密钥过期（Key Expiry）追踪，以及每个对端的实时连接路径（`Direct` 直连、`DERP` 中继、`Peer Relay` 对端中继、`Idle` 空闲）与 WireGuard 握手时间。Server 会持久化主 Tailnet 地址，Agent 离线时仍可展示与搜索（`cached: true`）。
 
-### 观测指标与对端路径诊断
+### 控制面 API 与仪表盘组件
 
-检测到可用的 `tailscaled` 后，Agent 会在 `SystemInfo.features` 中声明 `"tailscale"`，每 60 秒周期性同步快照，并响应 `GET /api/servers/{id}/tailscale/status` 的按需实时查询。Web 控制台的 **服务器详情 → Tailscale** 页面（`/servers/{id}/tailscale`）与 iOS 客户端的 **服务器详情 → Tailscale** 视图（`ServerTailscaleView`）均会展示：
+可选的控制面集成可直接查询 **Tailscale 官方控制面**（API v2，`/api/v2/tailnet/{tailnet}/devices`）或自建 **Headscale**（API v1，`/api/v1/node`，遇 `404` 自动回退旧版 `/api/v1/machine`，兼容 Headscale v0.26+ 标签结构）。可通过 `server.toml` / `SERVERBEE_TAILSCALE__*`（参见[配置参考](/zh/docs/configuration)）或在 **设置 → Tailscale** 动态配置：
 
-- **节点概览**：后端运行状态（`Running`、`NeedsLogin`、`Stopped`）、主 Tailscale IPv4 与 IPv6、MagicDNS 域名、Tailnet 名称、客户端版本、DERP 主区域、Exit Node 状态（`exit_node` / `exit_node_option`）、通告的子网路由（Advertised Routes）、ACL 标签（Tags）以及健康告警（Health Warnings）。
-- **密钥过期（Key Expiry）追踪**：展示节点密钥过期时间与剩余时长，便于在无人值守服务器因密钥过期掉线前及时续期或关闭密钥过期。
-- **对端连接模式（Connection Mode）**：展示每个 Peer 的操作系统、Tailscale IP、收发字节数、最近一次 WireGuard 握手时间，以及实时连接路径分类：
-  - **Direct（直连）** -- 已建立 UDP WireGuard 点对点直连隧道（存在活跃 `cur_addr`），具备最高吞吐与最低延迟。
-  - **DERP（中继）** -- 流量正通过 Tailscale DERP 中继节点转发（如 `DERP (tok)`、`DERP (sfo)`）。若高流量节点长期处于 `DERP` 模式，通常意味着严格 NAT 或防火墙拦截了 UDP 打洞。
-  - **Peer Relay（对端中继）** -- 通过对端中继节点转发。
-  - **Idle（空闲）** -- 已知对端节点，当前无活跃隧道流量。
+| 提供方 | `provider` | `auth_mode` | `api_base_url` | `tailnet` | 凭据配置 |
+| --- | --- | --- | --- | --- | --- |
+| **Tailscale（OAuth，推荐）** | `"tailscale"` | `"oauth"` | `"https://api.tailscale.com"` | `"-"` 或组织名 | `oauth_client_id` + 只写 `oauth_client_secret`（最小权限：`devices:core:read`、`auth_keys:write`） |
+| **Tailscale（API Key）** | `"tailscale"` | `"api_key"` | `"https://api.tailscale.com"` | `"-"` 或组织名 | API Access Token（`tskey-api-...`） |
+| **Headscale** | `"headscale"` | `"api_key"` | 自建 Headscale 地址（如 `"https://headscale.example.com"`） | `"-"`（可选） | Headscale API Key（`headscale apikeys create`）+ 可选 `headscale_user` |
 
-Server 同时会将每台主机的主 `tailscale_ipv4`、`tailscale_ipv6`、`tailscale_dns_name` 和 `tailscale_tailnet` 持久化在服务器记录中；即使 Agent 暂时离线，控制台依然可以展示并搜索最后已知的 Tailnet 地址（`cached: true`）。
+运行与安全说明：
 
-## 控制面 API 集成与仪表盘组件
-
-单机 `CAP_TAILSCALE` 反映每台 Agent 本地看到的 WireGuard 状态，而 Server 端可选的控制面集成则直接查询 **Tailscale 官方控制面**（API v2，`/api/v2/tailnet/{tailnet}/devices`）或自建 **Headscale**（API v1，`/api/v1/node`，遇到 `404` 时自动回退至旧版 `/api/v1/machine` 端点，兼容 Headscale v0.26+ 标签结构）的全局设备清单。
-
-### 配置 Tailscale 或 Headscale
-
-你可以通过 `server.toml` / `SERVERBEE_TAILSCALE__*` 环境变量静态配置（参见[配置参考](/zh/docs/configuration)），也可以在 Web 控制台的 **设置 → Tailscale**（或 iOS 客户端的 **设置 → 管理 → Tailscale**）中动态配置。UI 保存的运行时设置会覆盖配置文件与环境变量默认值。
-
-| 提供方 | `provider` | `api_base_url` | `tailnet` | 凭据（`api_key`） |
-| --- | --- | --- | --- | --- |
-| **Tailscale** | `"tailscale"` | `"https://api.tailscale.com"` | `"-"`（密钥所属默认 Tailnet）或组织名 | 只读 API Access Token（`tskey-api-...`） |
-| **Headscale** | `"headscale"` | 自建 Headscale 地址（如 `"https://headscale.example.com"`） | `"-"`（可选） | Headscale API Key（`headscale apikeys create`） |
-
-控制面配置的安全边界：
-
-- `api_key` 在管理接口中仅可写入不可读回：`GET /api/tailscale/config` 仅返回 `has_api_key: true | false`，绝不会在响应或日志中回显明文密钥。更新配置时将 API Key 留空即可保留已保存的密钥。
-- 自定义 `api_base_url` 会经过 ServerBee 的 SSRF 安全校验：严格拦截回环地址（`127.0.0.0/8`、`::1`）与云厂商元数据地址（`169.254.169.254`），同时允许部署在内网 LAN 或 Tailnet 上的自建 Headscale 实例。
-- 保存前可使用 **测试连接**（`POST /api/tailscale/test`）验证凭据有效性并查看发现的设备数量。
-
-### 自动关联服务器与 `com.serverbee.tailscale-overview` 组件
-
-`GET /api/tailscale/overview`（服务端内置 30 秒短期缓存，避免频繁请求上游 API）会按 Tailscale IPv4/IPv6、上报的 IPv4/IPv6、MagicDNS 域名或主机名将每台 Tailnet 设备与已接入的 ServerBee 服务器自动匹配：
-
-- **设置 → Tailscale** 汇总展示全局指标（**总设备数**、**在线设备**、**已关联 ServerBee 服务器**、**即将过期密钥**——即 `14` 天内过期的节点密钥），已匹配设备可直接跳转到对应的 `/servers/{id}` 详情页。
-- **内置仪表盘组件（`com.serverbee.tailscale-overview`）**：可在任意[自定义仪表盘](/zh/docs/dashboards)的组件选择器中添加 **Tailscale 概览（Tailscale Overview）** 组件，一屏查看 Tailnet 在线节点数、已关联监控主机数及临近过期的节点密钥数量。
-
-## 原生 iOS 客户端支持
-
-[iOS 移动客户端](/zh/docs/mobile)提供完整的原生 SwiftUI 视图，覆盖单机 Tailscale 诊断与全局 Tailnet 管理：
-
-- **服务器详情 → Tailscale（`ServerTailscaleView`）**：当服务器开启 `CAP_TAILSCALE` 并上报实时 `tailscaled` 状态或持久化 Tailnet 地址时，详情页会展示 Tailscale 导航卡片。点开可查看后端运行状态、支持一键复制的 Tailscale IPv4/IPv6 与 MagicDNS 行、DERP 主区域、密钥过期预警、Exit Node 与子网路由标签、ACL 标签、健康告警，以及带 `Direct`、`DERP`、`Peer Relay`、`Idle` 状态徽章的对端列表（含活跃端点、收发流量、最近握手时间及离线缓存快照提示）。
-- **设置 → 管理 → Tailscale（`TailscaleAdminView`）**：管理员可配置 Tailscale 或 Headscale 控制面凭据、已保存的 API Key、首选 Server 地址及 Tailscale Serve 回环认证，执行 **测试连接**，并通过 `TailnetOverviewSection` 查看全局设备清单并直接跳转到已关联的服务器详情；只读成员亦可查看 Tailnet 概览与设备列表。
-- **隐私模式 IP 打码**：开启 **设置 → 隐私模式** 后，所有卡片与列表中的 Tailscale IPv4/IPv6 地址、对端 Endpoint、子网路由、含 IP 的主机名及 Tailnet URL 均会自动隐藏后两段，而复制操作与编辑输入框仍保留真实完整地址。
+- `api_key` 与 `oauth_client_secret` 仅可写入不可读回：`GET /api/tailscale/config` 仅返回 `has_api_key` 与 `has_oauth_client_secret` 布尔值，更新配置时留空即可保留原密钥。
+- `oauth` 模式自动请求 `POST {api_base_url}/api/v2/oauth/token` 交换 1 小时短期 Bearer Token 并在内存中缓存，提前 5 分钟续期，凭据修改时自动失效缓存。
+- 自定义 `api_base_url` 经 SSRF 校验：拦截回环地址（`127.0.0.0/8`、`::1`）与云元数据地址（`169.254.169.254`），同时允许部署在内网 LAN 或 Tailnet 上的 Headscale。
+- 保存前可点击 **测试连接**（`POST /api/tailscale/test`）验证设备数、当前 `auth_mode`、`can_mint_auth_keys` 签发状态及 `resolved_headscale_user`。
+- `GET /api/tailscale/overview`（内置 30 秒缓存）自动关联 Tailnet 设备与 ServerBee 服务器，驱动 **设置 → Tailscale** 统计卡（含 `14` 天内即将过期密钥预警）与内置 **`com.serverbee.tailscale-overview`** [自定义仪表盘](/zh/docs/dashboards)组件。
 
 ## Tailscale Serve 回环身份认证 [#方案二tailscale-serve-回环身份认证]
 
@@ -127,105 +252,22 @@ Tailscale Serve 认证下的账号映射与权限控制：
 - 默认情况下（`auto_provision_role = ""`），未匹配的 Tailnet 用户会被拒绝访问，需由管理员预先创建账号。
 - 将 `auto_provision_role` 设为 `"member"`（`SERVERBEE_TAILSCALE__AUTO_PROVISION_ROLE=member`）可在新 Tailnet 用户首次访问时自动创建只读 **Member** 账号。**系统绝不会自动创建 `admin` 管理员账号。**
 
-## HTTPS Sidecar 部署（`*.ts.net`）
+## 安全加固与常见问题排查
 
-仓库内置的 `deploy/docker-compose.tailscale.yml` 提供了开箱即用的生产级 Docker Compose 模板，将 `tailscale/tailscale:latest` 与 `serverbee-server` 组合在共享网络命名空间中运行。
+### 内置安全加固机制
 
-### 为什么 Web 与 iOS 客户端需要 `*.ts.net` HTTPS
+- **非管理员 RBAC 脱敏**：只读成员（`member`）请求 `GET /api/tailscale/local/status` 时，服务端会自动隐藏敏感管理字段（`auth_url`、`socket_path`、`serve_can_configure` 与 `serve_fallback_command`）；交互式登录、SSH 远程部署、裸机密钥签发、HTTPS Serve 开关及配对二维码生成仅限管理员操作。
+- **`AllowFunnel` 防误暴露护栏**：启用 LocalAPI HTTPS Serve（`POST /api/tailscale/local/serve`）前，服务端会检查 `/localapi/v0/serve-config` 中的 `AllowFunnel` 字段；若目标域名已开启公网 Funnel，服务端直接返回 `409 Conflict` 拒绝启用，防止监控面板被意外暴露到公网。
+- **`/.well-known/serverbee` 回环代理头防护**：自动发现端点仅对直连 Tailnet CGNAT/ULA 节点或**不携带** `X-Forwarded-For` / `Forwarded` 请求头的直连回环请求响应，防止 Server 位于本机公网反向代理后时泄露发现元数据。
+- **SAS 核对码绑定与 Token 轮换刷新 `knock_id`**：当同一 Tailnet 节点使用新的 `proposed_run_token` 重新敲门时，服务端会生成全新的 `knock_id` 并替代旧待审条目；审批接口支持传入 `expected_sas_code`，确保批准的节点与管理员核对的 6 位 SAS 核对码严格一致，杜绝 TOCTOU 替换风险。
+- **Headscale `peer.os` 自动补全**：合并 Headscale 控制面设备列表与本机 `tailscaled` 对端信息时，服务端会自动用本地 `Peer.OS` 回填缺失的 `device.os`，确保 Headscale 环境下的 Linux SSH 就绪识别与系统筛选准确无误。
 
-- **Web 控制台**：ServerBee 默认对会话 Cookie 启用 `HttpOnly` + `Secure`（`auth.secure_cookie = true`）。通过 `https://<hostname>.<tailnet>.ts.net` 访问可在保持 Cookie 安全属性的前提下满足浏览器安全上下文、剪贴板复制及 `wss://` WebSocket 要求。
-- **iOS 移动端客户端**：Apple App Transport Security（ATS）、二维码扫码配对、移动端 Access/Refresh Token 轮换以及[已验证移动推送注册](/zh/docs/mobile)均要求服务端具备受 iOS 系统信任的 HTTPS 证书。由于 Tailscale HTTPS 为 `*.ts.net` MagicDNS 域名自动签发公开受信任的 **Let's Encrypt** 证书，只要 iPhone 开启 Tailscale VPN 连接至同一 Tailnet，iOS 客户端即可直接安全接入，无需手动安装自签名根证书。（注：原生 iOS 客户端通过 `https://<hostname>.<tailnet>.ts.net` 使用移动端令牌认证，不使用仅面向浏览器的 `Tailscale-User-Login` 请求头。）
+### 常见问题排查
 
-### 使用 `deploy/docker-compose.tailscale.yml` 快速部署
-
-1. 在 Tailscale 管理控制台的 **DNS** 页面同时开启 **MagicDNS** 与 **HTTPS Certificates**，然后在 **Settings → Keys** 中生成 Auth Key（`tskey-auth-...`）。
-2. 在部署目录创建 `config/ts-serve.json`，让 `tailscale serve` 将 `443` 端口 HTTPS 反向代理到容器共享回环上的 `http://127.0.0.1:9527`：
-
-```bash
-mkdir -p config
-cat > config/ts-serve.json <<'EOF'
-{
-  "TCP": {
-    "443": {
-      "HTTPS": true
-    }
-  },
-  "Web": {
-    "${TS_CERT_DOMAIN}:443": {
-      "Handlers": {
-        "/": {
-          "Proxy": "http://127.0.0.1:9527"
-        }
-      }
-    }
-  }
-}
-EOF
-```
-
-3. 使用 `deploy/docker-compose.tailscale.yml` 部署（仓库模板支持通过 `SERVERBEE_IMAGE_TAG` 覆盖镜像标签，下方示例展示当前默认发布版本）：
-
-```yaml
-services:
-  tailscale:
-    image: tailscale/tailscale:latest
-    container_name: serverbee-tailscale
-    hostname: ${TS_HOSTNAME:-serverbee}
-    restart: unless-stopped
-    environment:
-      - TS_AUTHKEY=${TS_AUTHKEY:-}
-      - TS_STATE_DIR=/var/lib/tailscale
-      - TS_SERVE_CONFIG=/config/ts-serve.json
-      - TS_USERSPACE=false
-    volumes:
-      - tailscale-state:/var/lib/tailscale
-      - tailscale-sock:/var/run/tailscale
-      - ./config/ts-serve.json:/config/ts-serve.json:ro
-    devices:
-      - /dev/net/tun:/dev/net/tun
-    cap_add:
-      - NET_ADMIN
-      - NET_RAW
-
-  serverbee-server:
-    # 在 deploy/docker-compose.tailscale.yml 中可通过 SERVERBEE_IMAGE_TAG 覆盖
-    image: ghcr.io/zingerlittlebee/serverbee-server:1.0.0-beta.8
-    container_name: serverbee-server
-    restart: unless-stopped
-    network_mode: service:tailscale
-    depends_on:
-      - tailscale
-    volumes:
-      - serverbee-data:/data
-      - tailscale-sock:/var/run/tailscale:ro
-    environment:
-      - SERVERBEE_SERVER__LISTEN=127.0.0.1:9527
-      - SERVERBEE_SERVER__DATA_DIR=/data
-      - SERVERBEE_AUTH__SECURE_COOKIE=true
-      - SERVERBEE_TAILSCALE__SOCKET_PATH=/var/run/tailscale/tailscaled.sock
-      - SERVERBEE_TAILSCALE__AUTH_ENABLED=${SERVERBEE_TAILSCALE__AUTH_ENABLED:-false}
-      - SERVERBEE_TAILSCALE__AUTO_PROVISION_ROLE=${SERVERBEE_TAILSCALE__AUTO_PROVISION_ROLE:-}
-    healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:9527/healthz"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-
-volumes:
-  tailscale-state:
-  tailscale-sock:
-  serverbee-data:
-```
-
-4. 启动容器并从 Server 日志中获取首次启动生成的管理员随机密码：
-
-```bash
-TS_AUTHKEY=tskey-auth-YOUR_KEY docker compose -f deploy/docker-compose.tailscale.yml up -d
-docker compose -f deploy/docker-compose.tailscale.yml logs serverbee-server
-```
-
-首次访问时 `tailscale` 会自动完成 Let's Encrypt 证书签发，随后即可在接入同一 Tailnet 的任意设备上打开 `https://serverbee.<tailnet>.ts.net`。
+- **交互式登录或 HTTPS Serve 按钮处于禁用状态**：确认运行 `serverbee-server` 的用户对 `tailscaled.sock` 拥有写权限。Linux 宿主机可执行 `sudo tailscale set --operator=$USER`；Docker Compose 部署需移除 `tailscale-sock:/var/run/tailscale` 挂载的 `:ro`。
+- **开启 `tailscale serve` 后自动敲门 WhoIs 校验失败**：`tailscale serve` 会经 `127.0.0.1` 代理流量从而遮盖 Agent 真实 Tailnet IP。请配置 `SERVERBEE_TAILSCALE__KNOCK_LISTEN=0.0.0.0:9528`，让 Agent 直连 Tailnet IP 完成敲门。
+- **Tailscale SSH 部署提示 `sudo_required` 或 `host_key_mismatch`**：使用非 `root` 用户时请配置免密 sudo（`NOPASSWD`），或直接点击失败卡片中的 **改用 root 重试**；若出现 `host_key_mismatch`，请检查目标机 `tailscale status` 并确认端口 `22` 未被非 Tailscale SSH 守护进程占用。
+- **iOS 扫码配对提示 `http_only_ats_blocked`**：请在 Tailscale 管理后台 → **DNS** 开启 **MagicDNS** 与 **HTTPS Certificates**，再点击 **一键启用 Tailscale HTTPS Serve**，使二维码内嵌受 iOS 信任的 `https://*.ts.net` 地址。
 
 <Cards>
   <Card title="配置参考" href="/zh/docs/configuration" />

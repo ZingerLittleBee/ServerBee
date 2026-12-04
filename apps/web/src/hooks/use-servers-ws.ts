@@ -13,6 +13,7 @@ import type {
   DockerContainerStats,
   DockerEventInfo
 } from '@/routes/_authed/servers/$serverId/docker/types'
+import { useTailscaleDiscoveryStore } from '@/stores/tailscale-discovery-store'
 import { type UpgradeJob, useUpgradeJobsStore } from '@/stores/upgrade-jobs-store'
 
 const MAX_DOCKER_EVENTS = 100
@@ -83,6 +84,10 @@ type WsMessage =
       unlock_results: WsUnlockResult[]
       ip_quality: IpQualitySnapshotData | null
     }
+  | {
+      type: 'tailscale_discovery_changed'
+      pending_count: number
+    }
 
 /** Unlock result as carried by the `ip_quality_update` WS message — the
  *  protocol's `UnlockResultData`, which is leaner than the REST `UnlockResultDto`. */
@@ -133,6 +138,9 @@ function handleServerMetricsMessage(raw: { type: string } & Record<string, unkno
     const online = raw.type === 'server_online'
     const server_id = raw.server_id as string
     projectServerCatalog(queryClient, { kind: 'online_changed', serverId: server_id, online })
+    if (online) {
+      dispatchToSubscribers('server_online', raw)
+    }
     return
   }
   if (raw.type === 'agent_authority_changed') {
@@ -145,6 +153,7 @@ function handleServerMetricsMessage(raw: { type: string } & Record<string, unkno
       kind: 'agent_authority_changed',
       serverId: msg.server_id
     })
+    dispatchToSubscribers('agent_authority_changed', raw)
   }
 }
 
@@ -397,6 +406,16 @@ function dispatchToSubscribers(type: string, msg: Record<string, unknown>): void
   }
 }
 
+function handleTailscaleDiscoveryMessage(raw: Record<string, unknown>, queryClient: QueryClient): void {
+  if (typeof raw.pending_count === 'number') {
+    useTailscaleDiscoveryStore.getState().setPendingCount(raw.pending_count)
+  }
+  dispatchToSubscribers('tailscale_discovery_changed', raw)
+  queryClient.invalidateQueries({ queryKey: ['tailscale', 'discoveries'] }).catch(() => undefined)
+  queryClient.invalidateQueries({ queryKey: ['tailscale', 'overview'] }).catch(() => undefined)
+  queryClient.invalidateQueries({ queryKey: ['tailscale', 'local-status'] }).catch(() => undefined)
+}
+
 export function handleWsMessage(raw: unknown, queryClient: QueryClient): void {
   if (!isWsMessageLike(raw)) {
     console.warn('WS: unexpected message shape', raw)
@@ -447,6 +466,9 @@ export function handleWsMessage(raw: unknown, queryClient: QueryClient): void {
       break
     case 'ip_quality_update':
       handleIpQualityMessage(raw, queryClient)
+      break
+    case 'tailscale_discovery_changed':
+      handleTailscaleDiscoveryMessage(raw, queryClient)
       break
     case 'blocklist_changed':
     case 'firewall_apply_state_changed':

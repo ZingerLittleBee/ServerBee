@@ -40,6 +40,8 @@ pub mod server_tag;
 pub mod service_monitor;
 pub mod status_page;
 pub mod tailscale_control;
+pub mod tailscale_discovery;
+pub mod tailscale_ssh_deploy;
 pub mod task_scheduler;
 pub mod traceroute;
 pub mod traceroute_enrich;

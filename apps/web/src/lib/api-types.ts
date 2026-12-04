@@ -100,6 +100,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/tailscale-knock": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["tailscale_knock"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/tailscale-knock/{knock_id}/wait": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["tailscale_knock_wait"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/alert-events": {
         parameters: {
             query?: never;
@@ -2153,6 +2185,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tailscale/bare-metal-script": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["generate_tailscale_bare_metal_script"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tailscale/companion-pairing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["create_tailscale_companion_pairing"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tailscale/config": {
         parameters: {
             query?: never;
@@ -2169,6 +2233,118 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tailscale/discoveries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_tailscale_discoveries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tailscale/discoveries/batch-approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["batch_approve_tailscale_discoveries"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tailscale/discoveries/{knock_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["approve_tailscale_discovery"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tailscale/discoveries/{knock_id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["reject_tailscale_discovery"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tailscale/local/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["start_local_tailscale_login"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tailscale/local/serve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["configure_local_tailscale_serve"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tailscale/local/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_local_tailscale_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tailscale/overview": {
         parameters: {
             query?: never;
@@ -2177,6 +2353,70 @@ export interface paths {
             cookie?: never;
         };
         get: operations["get_tailnet_overview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tailscale/ssh-deploy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["start_tailscale_ssh_deploy"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tailscale/ssh-deploy/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_tailscale_ssh_deploy"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tailscale/ssh-deploy/{job_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["cancel_tailscale_ssh_deploy"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tailscale/ssh-deploy/{job_id}/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["stream_tailscale_ssh_deploy"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2650,6 +2890,21 @@ export interface components {
                 total_minutes: number;
             }[];
         };
+        ApproveTailscaleKnockRequest: {
+            expected_sas_code?: string | null;
+            group_id?: string | null;
+            mode?: string;
+            name?: string | null;
+            remark?: string | null;
+            tags?: string[];
+            target_server_id?: string | null;
+        };
+        ApproveTailscaleKnockResponse: {
+            knock_id: string;
+            mode: string;
+            server_id: string;
+            server_name: string;
+        };
         AsnDownloadResponse: {
             message: string;
             success: boolean;
@@ -2703,6 +2958,19 @@ export interface components {
             server_name: string;
             transition: string;
         };
+        BatchApproveFailure: {
+            knock_id: string;
+            reason: string;
+        };
+        BatchApproveTailscaleKnocksRequest: {
+            group_id?: string | null;
+            knock_ids: string[];
+            tags?: string[];
+        };
+        BatchApproveTailscaleKnocksResponse: {
+            approved: components["schemas"]["ApproveTailscaleKnockResponse"][];
+            failed: components["schemas"]["BatchApproveFailure"][];
+        };
         BatchDeleteRequest: {
             ids: string[];
         };
@@ -2730,6 +2998,11 @@ export interface components {
             logo_path?: string | null;
             site_title?: string | null;
         };
+        CancelTailscaleSshDeployResponse: {
+            cancelled: boolean;
+            job_id: string;
+            status: string;
+        };
         ChangePasswordRequest: {
             new_password: string;
             old_password: string;
@@ -2741,6 +3014,16 @@ export interface components {
         ClearedResponse: {
             /** Format: int64 */
             deleted: number;
+        };
+        ConfigureLocalTailscaleServeRequest: {
+            enable: boolean;
+        };
+        ConfigureLocalTailscaleServeResponse: {
+            cert_domain?: string | null;
+            fallback_command: string;
+            message: string;
+            serve_https_active: boolean;
+            server_tailnet_url?: string | null;
         };
         /**
          * @description A cost advisory: an objective, per-server warning surfaced alongside the cost
@@ -2995,6 +3278,26 @@ export interface components {
         };
         /** @enum {string} */
         FileType: "File" | "Directory" | "Symlink";
+        GenerateBareMetalScriptRequest: {
+            capabilities?: string[] | null;
+            group_id?: string | null;
+            hostname?: string | null;
+            onboarding_mode?: string;
+            remark?: string | null;
+            server_name?: string | null;
+            server_tags?: string[];
+            tags?: string[];
+        };
+        GenerateBareMetalScriptResponse: {
+            auth_key_id?: string | null;
+            command: string;
+            expires_at: string;
+            onboarding_mode: string;
+            provider: string;
+            server_id?: string | null;
+            tags: string[];
+            tailnet_server_url: string;
+        };
         GeoIpDownloadResponse: {
             message: string;
             success: boolean;
@@ -3099,6 +3402,46 @@ export interface components {
         ListResp: {
             items: components["schemas"]["BlockListItem"][];
             next_cursor?: string | null;
+        };
+        LocalTailscaleLoginRequest: {
+            control_url?: string | null;
+            hostname?: string | null;
+        };
+        LocalTailscaleLoginResponse: {
+            already_running: boolean;
+            auth_url?: string | null;
+            backend_state: string;
+            message?: string | null;
+        };
+        LocalTailscaleSelfNode: {
+            dns_name?: string | null;
+            hostname: string;
+            https_ready: boolean;
+            online: boolean;
+            stable_id?: string | null;
+            tags: string[];
+            tailnet_name?: string | null;
+            tailscale_ips: string[];
+        };
+        LocalTailscaleStatusResponse: {
+            auth_url?: string | null;
+            backend_state: string;
+            cert_domains?: string[];
+            discovery_enabled: boolean;
+            error?: string | null;
+            knock_url?: string | null;
+            online_peer_count: number;
+            peer_count: number;
+            pending_knocks_count: number;
+            self_node?: null | components["schemas"]["LocalTailscaleSelfNode"];
+            serve_can_configure?: boolean;
+            serve_fallback_command?: string | null;
+            serve_https_active?: boolean;
+            server_tailnet_url?: string | null;
+            socket_detected: boolean;
+            socket_path?: string | null;
+            socket_writable: boolean;
+            ssh_deploy_enabled?: boolean;
         };
         LoginRequest: {
             password: string;
@@ -3661,6 +4004,13 @@ export interface components {
         RegisterResponse: {
             server_id: string;
         };
+        RejectTailscaleKnockRequest: {
+            reason?: string | null;
+        };
+        RejectTailscaleKnockResponse: {
+            knock_id: string;
+            rejected: boolean;
+        };
         RenewalInput: {
             billing_timezone?: string | null;
             enabled?: boolean | null;
@@ -4048,6 +4398,30 @@ export interface components {
             /** Format: date-time */
             time: string;
         };
+        SshDeployLogLine: {
+            /** Format: int64 */
+            seq: number;
+            stream: string;
+            text: string;
+            timestamp: string;
+        };
+        StartTailscaleSshDeployRequest: {
+            capabilities?: string[] | null;
+            device_id: string;
+            group_id?: string | null;
+            name?: string | null;
+            remark?: string | null;
+            ssh_user?: string | null;
+            tags?: string[];
+        };
+        StartTailscaleSshDeployResponse: {
+            job_id: string;
+            server_id?: string | null;
+            ssh_user: string;
+            status: string;
+            target_hostname: string;
+            target_ip: string;
+        };
         StatRequest: {
             path: string;
         };
@@ -4116,6 +4490,10 @@ export interface components {
             name: string;
             online: boolean;
             os?: string | null;
+            pending_knock_id?: string | null;
+            ssh_host_keys_count?: number;
+            ssh_ready?: boolean;
+            stable_id?: string | null;
             tags: string[];
         };
         TailnetOverviewResponse: {
@@ -4125,26 +4503,107 @@ export interface components {
             expiring_keys_count: number;
             fetched_at?: string | null;
             linked_servers: number;
+            local_backend_state?: string | null;
+            local_socket_detected?: boolean;
             online_devices: number;
+            pending_knocks_count?: number;
             provider: string;
             server_tailnet_url?: string | null;
+            source?: string;
+            ssh_deploy_enabled?: boolean;
             tailnet: string;
             total_devices: number;
         };
         TailscaleAdminConfigResponse: {
             api_base_url: string;
             auth_enabled: boolean;
+            auth_mode: string;
             auto_provision_role: string;
+            bare_metal_default_tags: string[];
+            discovery_enabled: boolean;
             enabled: boolean;
             has_api_key: boolean;
+            has_oauth_client_secret: boolean;
+            headscale_user: string;
+            oauth_client_id: string;
             preferred_server_url: string;
             provider: string;
+            ssh_default_user: string;
+            ssh_deploy_enabled: boolean;
+            ssh_install_script_custom: boolean;
             tailnet: string;
         };
+        TailscaleCompanionPairingResponse: {
+            ats_warning?: string | null;
+            code: string;
+            /** Format: int64 */
+            expires_in_secs: number;
+            https_ready: boolean;
+            qr_payload: string;
+            server_url: string;
+            tailnet_name?: string | null;
+        };
         TailscaleConnectionTestResponse: {
+            auth_mode?: string;
+            can_mint_auth_keys?: boolean;
             device_count: number;
             message: string;
+            resolved_headscale_user?: string | null;
             success: boolean;
+        };
+        TailscaleDiscoveryItem: {
+            agent_version?: string | null;
+            arch?: string | null;
+            /** Format: int32 */
+            capabilities?: number | null;
+            conflict_server_id?: string | null;
+            conflict_server_name?: string | null;
+            conflict_server_online: boolean;
+            created_at: string;
+            dns_name?: string | null;
+            expires_at: string;
+            hostname: string;
+            knock_id: string;
+            os?: string | null;
+            remote_addr: string;
+            sas_code: string;
+            stable_id: string;
+            tags: string[];
+            tailscale_ipv4?: string | null;
+            tailscale_ipv6?: string | null;
+            user_display_name?: string | null;
+            user_login?: string | null;
+        };
+        TailscaleDiscoveryListResponse: {
+            discovery_enabled: boolean;
+            items: components["schemas"]["TailscaleDiscoveryItem"][];
+        };
+        TailscaleKnockRequest: {
+            agent_version?: string | null;
+            arch?: string | null;
+            /** Format: int32 */
+            capabilities?: number | null;
+            os?: string | null;
+            proposed_run_token: string;
+        };
+        TailscaleKnockResponse: {
+            already_approved?: boolean;
+            expires_at: string;
+            knock_id: string;
+            knock_secret: string;
+            /** Format: int64 */
+            poll_interval_secs: number;
+            sas_code: string;
+            server_id?: string | null;
+            server_url?: string | null;
+            verified_ip: string;
+        };
+        TailscaleKnockWaitResponse: {
+            expires_at?: string | null;
+            reason?: string | null;
+            server_id?: string | null;
+            server_url?: string | null;
+            status: string;
         };
         TailscaleNodeSummary: {
             backend_state: string;
@@ -4179,6 +4638,25 @@ export interface components {
             tailscale_ips: string[];
             /** Format: int64 */
             tx_bytes: number;
+        };
+        TailscaleSshDeployJobResponse: {
+            check_url?: string | null;
+            created_at: string;
+            device_id: string;
+            error_code?: string | null;
+            error_message?: string | null;
+            /** Format: int32 */
+            exit_code?: number | null;
+            finished_at?: string | null;
+            job_id: string;
+            logs: components["schemas"]["SshDeployLogLine"][];
+            server_id?: string | null;
+            server_name: string;
+            ssh_user: string;
+            status: string;
+            target_hostname: string;
+            target_ip: string;
+            updated_at: string;
         };
         TailscaleStatusReport: {
             advertised_routes: string[];
@@ -4274,6 +4752,10 @@ export interface components {
         TestTailscaleConfigRequest: {
             api_base_url?: string | null;
             api_key?: string | null;
+            auth_mode?: string | null;
+            headscale_user?: string | null;
+            oauth_client_id?: string | null;
+            oauth_client_secret?: string | null;
             provider?: string | null;
             tailnet?: string | null;
         };
@@ -4610,10 +5092,18 @@ export interface components {
             api_base_url: string;
             api_key?: string | null;
             auth_enabled?: boolean | null;
+            auth_mode?: string | null;
             auto_provision_role?: string | null;
+            bare_metal_default_tags?: string[] | null;
+            discovery_enabled?: boolean | null;
             enabled: boolean;
+            headscale_user?: string | null;
+            oauth_client_id?: string | null;
+            oauth_client_secret?: string | null;
             preferred_server_url?: string | null;
             provider: string;
+            ssh_default_user?: string | null;
+            ssh_deploy_enabled?: boolean | null;
             tailnet?: string;
         };
         UpdateTaskRequest: {
@@ -4851,6 +5341,118 @@ export interface operations {
             };
             /** @description Enrollment claim rejected */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    tailscale_knock: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TailscaleKnockRequest"];
+            };
+        };
+        responses: {
+            /** @description Tailscale knock verified via LocalAPI WhoIs and queued */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TailscaleKnockResponse"];
+                };
+            };
+            /** @description Invalid proposed_run_token */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Direct Tailnet connection or WhoIs verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Tailscale discovery is disabled */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Rate limit exceeded or discovery inbox full */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Local tailscaled socket unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    tailscale_knock_wait: {
+        parameters: {
+            query?: {
+                timeout_secs?: number | null;
+            };
+            header?: never;
+            path: {
+                /** @description Tailscale knock ID */
+                knock_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current knock decision state */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TailscaleKnockWaitResponse"];
+                };
+            };
+            /** @description Missing or invalid knock secret */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Direct Tailnet connection or WhoIs identity mismatch */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Knock not found or discovery disabled */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Local tailscaled socket unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10093,6 +10695,85 @@ export interface operations {
             };
         };
     };
+    generate_tailscale_bare_metal_script: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GenerateBareMetalScriptRequest"];
+            };
+        };
+        responses: {
+            /** @description One-time bare-metal Tailscale + Agent installer command issued */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GenerateBareMetalScriptResponse"];
+                };
+            };
+            /** @description Admin role required or OAuth scope missing */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Server limit reached */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Control API not configured, invalid parameters, missing tagOwners, or unresolved Headscale user */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_tailscale_companion_pairing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description iOS-compatible Tailnet QR pairing payload generated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TailscaleCompanionPairingResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No Tailnet server URL available */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     get_tailscale_config: {
         parameters: {
             query?: never;
@@ -10158,6 +10839,291 @@ export interface operations {
             };
         };
     };
+    list_tailscale_discoveries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Pending Tailscale agent knock discovery inbox */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TailscaleDiscoveryListResponse"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    batch_approve_tailscale_discoveries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BatchApproveTailscaleKnocksRequest"];
+            };
+        };
+        responses: {
+            /** @description Batch approval results (conflicting nodes are skipped) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchApproveTailscaleKnocksResponse"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    approve_tailscale_discovery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Tailscale knock ID */
+                knock_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApproveTailscaleKnockRequest"];
+            };
+        };
+        responses: {
+            /** @description Tailscale discovery approved and server admitted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApproveTailscaleKnockResponse"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Knock or target server not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Server limit reached or knock in progress */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Knock expired or already decided */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    reject_tailscale_discovery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Tailscale knock ID */
+                knock_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RejectTailscaleKnockRequest"];
+            };
+        };
+        responses: {
+            /** @description Tailscale discovery rejected */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RejectTailscaleKnockResponse"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Knock not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Knock expired or already decided */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    start_local_tailscale_login: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LocalTailscaleLoginRequest"];
+            };
+        };
+        responses: {
+            /** @description Interactive local tailscaled login status and AuthURL */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LocalTailscaleLoginResponse"];
+                };
+            };
+            /** @description tailscaled socket not found */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Admin role or tailscaled operator permission required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid control_url or hostname */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    configure_local_tailscale_serve: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfigureLocalTailscaleServeRequest"];
+            };
+        };
+        responses: {
+            /** @description Local tailscaled HTTPS Serve configuration updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigureLocalTailscaleServeResponse"];
+                };
+            };
+            /** @description tailscaled socket not found */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Admin role or writable tailscaled socket required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Concurrent serve-config ETag conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description HTTPS certificates unavailable or tailscaled not running */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_local_tailscale_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Local tailscaled daemon status and socket permissions */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LocalTailscaleStatusResponse"];
+                };
+            };
+        };
+    };
     get_tailnet_overview: {
         parameters: {
             query?: never;
@@ -10175,6 +11141,164 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["TailnetOverviewResponse"];
                 };
+            };
+        };
+    };
+    start_tailscale_ssh_deploy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartTailscaleSshDeployRequest"];
+            };
+        };
+        responses: {
+            /** @description Tailscale SSH remote agent deployment started */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StartTailscaleSshDeployResponse"];
+                };
+            };
+            /** @description Admin role required or ssh_deploy_disabled */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Deployment already running for this device or server limit reached */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Device not ready or invalid parameters */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_tailscale_ssh_deploy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description SSH deploy job ID */
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Tailscale SSH deployment job status and redacted log snapshot */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TailscaleSshDeployJobResponse"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Job not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    cancel_tailscale_ssh_deploy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description SSH deploy job ID */
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Tailscale SSH deployment cancelled and unconsumed enrollment offer revoked */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CancelTailscaleSshDeployResponse"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Job not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    stream_tailscale_ssh_deploy: {
+        parameters: {
+            query?: {
+                since_seq?: number | null;
+            };
+            header?: never;
+            path: {
+                /** @description SSH deploy job ID */
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Server-Sent Events stream of SSH deployment status, redacted logs, and completion */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": unknown;
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Job not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

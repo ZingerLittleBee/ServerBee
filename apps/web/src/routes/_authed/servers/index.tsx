@@ -24,6 +24,7 @@ import { withMockServers } from '@/lib/dev-mock-servers'
 import { countCleanupCandidates } from '@/lib/orphan-server-utils'
 import { projectServerCatalog, refreshServerCatalog, type ServerMetrics, useLiveServers } from '@/lib/server-catalog'
 import { cn } from '@/lib/utils'
+import { useTailscaleDiscoveryStore } from '@/stores/tailscale-discovery-store'
 import { getInitialServersView } from './components/mobile-view'
 import { buildServerColumns } from './components/server-columns'
 import { ServersEmptyState, ServersNoResults } from './components/servers-empty-state'
@@ -75,7 +76,9 @@ function ServersListPage() {
   const { user } = useAuth()
   const isAdmin = user?.role === 'admin'
   const [addOpen, setAddOpen] = useState(false)
+  const [addInitialTab, setAddInitialTab] = useState<'manual' | 'tailscale' | undefined>(undefined)
   const [selectMode, setSelectMode] = useState(false)
+  const pendingDiscoveriesCount = useTailscaleDiscoveryStore((s) => s.pendingCount)
   const navigate = Route.useNavigate()
   const { q: search, view: viewParam } = Route.useSearch()
   const { ref: fillRef, height: viewportHeight } = useScrollViewportHeight<HTMLDivElement>()
@@ -270,13 +273,21 @@ function ServersListPage() {
           batchDeletePending={batchDeleteMutation.isPending}
           cleanupPending={cleanupMutation.isPending}
           isAdmin={isAdmin}
-          onAddServer={() => setAddOpen(true)}
+          onAddServer={() => {
+            setAddInitialTab(undefined)
+            setAddOpen(true)
+          }}
           onBatchDelete={handleBatchDelete}
           onCleanup={() => cleanupMutation.mutate()}
+          onOpenDiscoveries={() => {
+            setAddInitialTab('tailscale')
+            setAddOpen(true)
+          }}
           onSearchChange={setSearch}
           onToggleSelectMode={toggleSelectMode}
           onViewModeChange={setViewMode}
           orphanCount={orphanCount}
+          pendingDiscoveriesCount={pendingDiscoveriesCount}
           search={search}
           selectedCount={selectedCount}
           selectMode={selectMode}
@@ -323,7 +334,16 @@ function ServersListPage() {
         )}
 
         {editingId !== null && <EditWrapper onClose={() => setEditingId(null)} serverId={editingId} />}
-        {isAdmin && <AddServerDialog onClose={() => setAddOpen(false)} open={addOpen} />}
+        {isAdmin && (
+          <AddServerDialog
+            initialTab={addInitialTab}
+            onClose={() => {
+              setAddOpen(false)
+              setAddInitialTab(undefined)
+            }}
+            open={addOpen}
+          />
+        )}
       </div>
     </PageBody>
   )

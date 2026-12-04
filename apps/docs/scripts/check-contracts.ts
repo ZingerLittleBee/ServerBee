@@ -521,7 +521,7 @@ invariant(
   'Tailscale Compose image default differs from the workspace package version'
 )
 invariant(
-  tailscaleCompose.includes('SERVERBEE_SERVER__LISTEN=127.0.0.1:9527') &&
+  tailscaleCompose.includes('SERVERBEE_BOOTSTRAP_BIND:-127.0.0.1:9527}:9527') &&
     tailscaleCompose.includes('http://127.0.0.1:9527/healthz'),
   'Tailscale Compose template does not bind and check ServerBee on IPv4 loopback'
 )

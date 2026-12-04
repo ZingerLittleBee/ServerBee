@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query'
 import { createFileRoute, Link, Outlet, useLocation, useNavigate } from '@tanstack/react-router'
 import type { CSSProperties } from 'react'
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
@@ -18,8 +19,11 @@ import { ServersWsContext } from '@/contexts/servers-ws-context'
 import { useAuth } from '@/hooks/use-auth'
 import { useServersWs } from '@/hooks/use-servers-ws'
 import { useWidgetModuleBootstrap } from '@/hooks/use-widget-module-bootstrap'
+import { api } from '@/lib/api-client'
+import type { TailscaleDiscoveryListResponse } from '@/lib/api-schema'
 import { useServerDetail } from '@/lib/server-catalog'
 import type { ConnectionState } from '@/lib/ws-client'
+import { useTailscaleDiscoveryStore } from '@/stores/tailscale-discovery-store'
 import { type BreadcrumbEntry, buildBreadcrumbs, getServerDetailId } from './_authed/components/breadcrumbs'
 
 function useBreadcrumbs(enabled: boolean): BreadcrumbEntry[] {
@@ -96,6 +100,25 @@ function AuthedLayout() {
   const shouldConnectWs = isAuthenticated && !isLoading && user?.must_change_password !== true
   const wsRef = useServersWs(shouldConnectWs)
   const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected')
+  const isAdmin = user?.role === 'admin'
+
+  const { data: tailscaleDiscoveries } = useQuery<TailscaleDiscoveryListResponse>({
+    queryKey: ['tailscale', 'discoveries'],
+    queryFn: () => api.get<TailscaleDiscoveryListResponse>('/api/tailscale/discoveries'),
+    enabled: shouldConnectWs && isAdmin,
+    retry: false,
+    staleTime: 60_000
+  })
+
+  useEffect(() => {
+    if (!isAdmin) {
+      useTailscaleDiscoveryStore.getState().setPendingCount(0)
+      return
+    }
+    if (tailscaleDiscoveries && Array.isArray(tailscaleDiscoveries.items)) {
+      useTailscaleDiscoveryStore.getState().setPendingCount(tailscaleDiscoveries.items.length)
+    }
+  }, [isAdmin, tailscaleDiscoveries])
 
   useWidgetModuleBootstrap(shouldConnectWs)
 

@@ -11,4 +11,5 @@ uuid.workspace = true
 anyhow.workspace = true
 tokio = { version = "1", features = ["net"] }
 url = "2"
+sha2 = "0.10"
 utoipa = { version = "5", features = ["chrono"], optional = true }

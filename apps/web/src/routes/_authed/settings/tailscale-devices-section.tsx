@@ -1,14 +1,16 @@
 import { Link } from '@tanstack/react-router'
-import { AlertTriangle, ExternalLink, KeyRound, Laptop, Link2, Search, Wifi } from 'lucide-react'
+import { AlertTriangle, Bell, ExternalLink, KeyRound, Laptop, Link2, Plus, Search, Wifi, Zap } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import {
   evaluateKeyExpiry,
+  isSshDeployEligibleDevice,
   isZeroTimestamp,
   type TailnetDeviceItem,
   type TailnetOverviewResponse
@@ -17,7 +19,11 @@ import {
 interface TailscaleDevicesSectionProps {
   isAdmin: boolean
   isLoading: boolean
+  onAddDevice?: (device: TailnetDeviceItem) => void
+  onReviewKnock?: (device: TailnetDeviceItem) => void
+  onSshDeploy?: (device: TailnetDeviceItem) => void
   overview: TailnetOverviewResponse | undefined
+  sshDeployEnabled?: boolean
 }
 
 type TranslateFn = (key: string, opts?: Record<string, unknown>) => string
@@ -49,9 +55,82 @@ function formatDeviceLastSeen(
   return t('peers.daysAgo', { count: days })
 }
 
-function TailnetDeviceRow({ device, t }: { device: TailnetDeviceItem; t: TranslateFn }) {
+function TailnetDeviceActionsCell({
+  device,
+  onAddDevice,
+  onReviewKnock,
+  onSshDeploy,
+  sshDeployEnabled,
+  sshEligible,
+  t
+}: {
+  device: TailnetDeviceItem
+  onAddDevice?: (device: TailnetDeviceItem) => void
+  onReviewKnock?: (device: TailnetDeviceItem) => void
+  onSshDeploy?: (device: TailnetDeviceItem) => void
+  sshDeployEnabled: boolean
+  sshEligible: boolean
+  t: TranslateFn
+}) {
+  if (device.matched_server_id) {
+    return <TableCell className="text-right" />
+  }
+
+  if (device.pending_knock_id) {
+    return (
+      <TableCell className="text-right">
+        <Button
+          className="border-amber-500/40 bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 dark:text-amber-400"
+          onClick={() => onReviewKnock?.(device)}
+          size="xs"
+          type="button"
+          variant="outline"
+        >
+          <Bell aria-hidden="true" className="size-3" />
+          {t('settings.devices.approveAction')}
+        </Button>
+      </TableCell>
+    )
+  }
+
+  return (
+    <TableCell className="text-right">
+      <div className="flex items-center justify-end gap-1.5">
+        {sshEligible && sshDeployEnabled && onSshDeploy && (
+          <Button onClick={() => onSshDeploy(device)} size="xs" type="button">
+            <Zap aria-hidden="true" className="size-3" />
+            {t('settings.devices.sshDeployAction')}
+          </Button>
+        )}
+        <Button onClick={() => onAddDevice?.(device)} size="xs" type="button" variant="outline">
+          <Plus aria-hidden="true" className="size-3" />
+          {t('settings.devices.addAsServer')}
+        </Button>
+      </div>
+    </TableCell>
+  )
+}
+
+function TailnetDeviceRow({
+  device,
+  isAdmin,
+  onAddDevice,
+  onReviewKnock,
+  onSshDeploy,
+  sshDeployEnabled = false,
+  t
+}: {
+  device: TailnetDeviceItem
+  isAdmin: boolean
+  onAddDevice?: (device: TailnetDeviceItem) => void
+  onReviewKnock?: (device: TailnetDeviceItem) => void
+  onSshDeploy?: (device: TailnetDeviceItem) => void
+  sshDeployEnabled?: boolean
+  t: TranslateFn
+}) {
   const keyInfo = evaluateKeyExpiry(device.expires, device.key_expiry_disabled)
   const showHostname = Boolean(device.hostname && device.hostname !== device.name)
+  const sshEligible = isSshDeployEligibleDevice(device)
 
   return (
     <TableRow>
@@ -65,6 +144,20 @@ function TailnetDeviceRow({ device, t }: { device: TailnetDeviceItem; t: Transla
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="font-medium">{device.name}</span>
               {!device.authorized && <Badge variant="destructive">{t('settings.devices.unauthorized')}</Badge>}
+              {device.pending_knock_id && (
+                <Badge
+                  className="border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                  variant="outline"
+                >
+                  {t('settings.devices.knockingBadge')}
+                </Badge>
+              )}
+              {sshEligible && (
+                <Badge className="border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-400" variant="outline">
+                  <Zap aria-hidden="true" className="size-3" />
+                  {t('settings.devices.sshReadyBadge')}
+                </Badge>
+              )}
             </div>
             {showHostname && <div className="truncate font-mono text-muted-foreground text-xs">{device.hostname}</div>}
             {device.tags.length > 0 && (
@@ -131,11 +224,31 @@ function TailnetDeviceRow({ device, t }: { device: TailnetDeviceItem; t: Transla
       <TableCell className="text-right text-muted-foreground text-xs tabular-nums">
         {formatDeviceLastSeen(device.last_seen, device.online, t)}
       </TableCell>
+
+      {isAdmin && (
+        <TailnetDeviceActionsCell
+          device={device}
+          onAddDevice={onAddDevice}
+          onReviewKnock={onReviewKnock}
+          onSshDeploy={onSshDeploy}
+          sshDeployEnabled={sshDeployEnabled}
+          sshEligible={sshEligible}
+          t={t}
+        />
+      )}
     </TableRow>
   )
 }
 
-export function TailscaleDevicesSection({ isAdmin, isLoading, overview }: TailscaleDevicesSectionProps) {
+export function TailscaleDevicesSection({
+  isAdmin,
+  isLoading,
+  onAddDevice,
+  onReviewKnock,
+  onSshDeploy,
+  overview,
+  sshDeployEnabled = false
+}: TailscaleDevicesSectionProps) {
   const { t } = useTranslation('tailscale')
   const [search, setSearch] = useState('')
 
@@ -187,7 +300,18 @@ export function TailscaleDevicesSection({ isAdmin, isLoading, overview }: Tailsc
     <div className="space-y-4">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h2 className="font-semibold text-lg">{t('settings.overviewTitle')}</h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="font-semibold text-lg">{t('settings.overviewTitle')}</h2>
+            {overview.source === 'localapi' && (
+              <Badge
+                className="border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                variant="outline"
+              >
+                {t('settings.sourceLocalApi')}
+              </Badge>
+            )}
+            {overview.source === 'control_api' && <Badge variant="secondary">{t('settings.sourceControlApi')}</Badge>}
+          </div>
           <p className="text-muted-foreground text-xs">
             {t('settings.overviewSubtitle', {
               tailnet: overview.tailnet || '—',
@@ -287,17 +411,29 @@ export function TailscaleDevicesSection({ isAdmin, isLoading, overview }: Tailsc
             <TableHead>{t('settings.devices.table.osVersion')}</TableHead>
             <TableHead>{t('settings.devices.table.keyExpiry')}</TableHead>
             <TableHead className="text-right">{t('settings.devices.table.lastSeen')}</TableHead>
+            {isAdmin && <TableHead className="text-right">{t('settings.devices.table.actions')}</TableHead>}
           </TableRow>
         </TableHeader>
         <TableBody>
           {filteredDevices.length === 0 ? (
             <TableRow>
-              <TableCell className="py-8 text-center text-muted-foreground" colSpan={6}>
+              <TableCell className="py-8 text-center text-muted-foreground" colSpan={isAdmin ? 7 : 6}>
                 {search ? t('settings.devices.noFilterMatch') : t('settings.devices.empty')}
               </TableCell>
             </TableRow>
           ) : (
-            filteredDevices.map((device) => <TailnetDeviceRow device={device} key={device.id} t={t} />)
+            filteredDevices.map((device) => (
+              <TailnetDeviceRow
+                device={device}
+                isAdmin={isAdmin}
+                key={device.id}
+                onAddDevice={onAddDevice}
+                onReviewKnock={onReviewKnock}
+                onSshDeploy={onSshDeploy}
+                sshDeployEnabled={sshDeployEnabled}
+                t={t}
+              />
+            ))
           )}
         </TableBody>
       </Table>

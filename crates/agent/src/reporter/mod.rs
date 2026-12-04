@@ -1487,6 +1487,7 @@ mod tests {
                     .join("no-tailscale.sock")
                     .to_string_lossy()
                     .to_string(),
+                discover: false,
                 disable_cli_fallback_for_test: true,
             },
         }

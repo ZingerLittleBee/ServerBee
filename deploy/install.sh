@@ -56,6 +56,8 @@ YES=false
 PURGE=false
 SKIP_DNS_CHECK=false
 NO_WAIT=false
+TAILSCALE_DISCOVER=false
+AGENT_TAILSCALE_SAS=""
 CONFIG_KEY=""
 CONFIG_VALUE=""
 POSITIONAL_COUNT=0
@@ -535,6 +537,10 @@ tr_text() {
         email_label)    [ "$_z" ] && echo "邮箱: " || echo "Email: " ;;
         result_server_ok) [ "$_z" ] && echo "ServerBee Server 安装成功！" || echo "ServerBee Server installed successfully!" ;;
         result_agent_ok)  [ "$_z" ] && echo "ServerBee Agent 安装成功！" || echo "ServerBee Agent installed successfully!" ;;
+        result_agent_tailscale_pending) [ "$_z" ] && echo "ServerBee Agent 已安装，正在等待 Tailscale 审批接入！" || echo "ServerBee Agent installed and awaiting Tailscale approval!" ;;
+        plan_tailscale_auto) [ "$_z" ] && echo "Tailscale 自动发现" || echo "Tailscale auto-discovery" ;;
+        tailscale_sas_lbl) [ "$_z" ] && echo "  SAS 核对码:" || echo "  Verification Code (SAS):" ;;
+        tailscale_approve_hint) [ "$_z" ] && echo "  请在 ServerBee 控制台 → 添加服务器 → Tailscale 自动发现 中核对并点击「批准接入」。" || echo "  Open ServerBee -> Add Server -> Tailscale Discovery to verify and approve this node." ;;
         result_server_unverified) [ "$_z" ] && echo "ServerBee Server 已安装，但未验证健康状态。" || echo "ServerBee Server installed, but health was not verified." ;;
         result_agent_unverified) [ "$_z" ] && echo "ServerBee Agent 已安装，但未验证 Server 连接。" || echo "ServerBee Agent installed, but its Server connection was not verified." ;;
         lbl_dashboard)  [ "$_z" ] && echo "  控制台:" || echo "  Dashboard:" ;;
@@ -835,6 +841,7 @@ parse_args() {
             --channel)       [ $# -ge 2 ] || option_requires_value "$1"; RELEASE_CHANNEL="$2"; RELEASE_CHANNEL_USER_SPECIFIED=true; shift 2 ;;
             --skip-dns-check) SKIP_DNS_CHECK=true; shift ;;
             --caps)          [ $# -ge 2 ] || option_requires_value "$1"; set_caps_from_cli "$2"; shift 2 ;;
+            --tailscale)     TAILSCALE_DISCOVER=true; shift ;;
             --no-wait)       NO_WAIT=true; shift ;;
             --purge)         PURGE=true; shift ;;
             --yes|-y)        YES=true; shift ;;
@@ -879,6 +886,7 @@ print_usage() {
             echo "       serverbee <server|agent> [options]"
             echo "Options: --version <release> --channel <auto|stable|beta> --lang <en|zh> -y"
             echo "Agent:  --server-url <url> --enrollment-code <code> [--caps <list>] [--no-wait]"
+            echo "        --tailscale [--server-url <url>] [--caps <list>] [--no-wait]"
             echo "Server: --domain <name> [--email <address>] [--skip-dns-check] [--no-wait]"
             echo "Verification exits: 0=verified/skipped, 1=Server unhealthy, 75=Agent temporarily unverified, 78=Agent authentication rejected"
             ;;
@@ -1950,11 +1958,12 @@ agent_connection_established() {
 }
 
 wait_for_agent_install() {
-    local attempt logs exit_status connection_stable connection_id current_connection
+    local attempt logs exit_status connection_stable connection_id current_connection sas_line
     attempt=0
     connection_stable=0
     connection_id=""
     AGENT_INSTALL_PROOF=""
+    AGENT_TAILSCALE_SAS=""
     while [ "$attempt" -lt "$INSTALL_AGENT_ATTEMPTS" ]; do
         logs=$(agent_install_logs)
         if printf '%s\n' "$logs" | grep -Fq 'Welcome from server '; then
@@ -1964,9 +1973,17 @@ wait_for_agent_install() {
         if printf '%s\n' "$logs" | grep -Fq 'Permanent registration failure:'; then
             return 78
         fi
+        if [ "$TAILSCALE_DISCOVER" = true ]; then
+            sas_line=$(printf '%s\n' "$logs" | grep -F '[TAILSCALE DISCOVERY] Verification Code (SAS):' | tail -n 1 || true)
+            if [ -n "$sas_line" ]; then
+                AGENT_TAILSCALE_SAS=$(printf '%s' "$sas_line" | sed 's/.*Verification Code (SAS):[[:space:]]*//' | awk '{print $1}')
+                AGENT_INSTALL_PROOF=tailscale_sas
+                return 0
+            fi
+        fi
         exit_status=$(agent_install_exit_status)
         [ "$exit_status" != 78 ] || return 78
-        if current_connection=$(agent_connection_established); then
+        if [ "$TAILSCALE_DISCOVER" != true ] && current_connection=$(agent_connection_established); then
             if [ "$current_connection" = "$connection_id" ]; then
                 connection_stable=$((connection_stable + 1))
             else
@@ -2027,6 +2044,12 @@ verify_agent_install_or_exit() {
     if wait_for_agent_install; then
         if [ "$AGENT_INSTALL_PROOF" = welcome ]; then
             info "Agent connected and received the Server welcome message."
+        elif [ "$AGENT_INSTALL_PROOF" = tailscale_sas ]; then
+            info "Agent sent a Tailscale discovery knock and is awaiting approval."
+            echo ""
+            cecho "$(tr_text tailscale_sas_lbl) ${BOLD}${GREEN}${AGENT_TAILSCALE_SAS}${NC}"
+            echo "$(tr_text tailscale_approve_hint)"
+            echo ""
         else
             info "Agent established a persistent connection to the Server endpoint."
         fi
@@ -2353,7 +2376,19 @@ install_binary_agent() {
     # Generate agent.toml, or refresh enrollment fields if it already exists so
     # the recover flow (paste a fresh --enrollment-code) re-registers cleanly.
     if [ ! -f "${CONFIG_DIR}/agent.toml" ]; then
-        (umask 077; cat > "${CONFIG_DIR}/agent.toml") << TOML
+        if [ "$TAILSCALE_DISCOVER" = true ]; then
+            (umask 077; cat > "${CONFIG_DIR}/agent.toml") << TOML
+server_url = "${SERVER_URL}"
+
+[collector]
+interval = 3
+enable_temperature = true
+
+[tailscale]
+discover = true
+TOML
+        else
+            (umask 077; cat > "${CONFIG_DIR}/agent.toml") << TOML
 server_url = "${SERVER_URL}"
 enrollment_code = "${ENROLLMENT_CODE}"
 
@@ -2361,12 +2396,21 @@ enrollment_code = "${ENROLLMENT_CODE}"
 interval = 3
 enable_temperature = true
 TOML
+        fi
         info "Created ${CONFIG_DIR}/agent.toml"
     else
-        info "${CONFIG_DIR}/agent.toml exists — refreshing server_url, enrollment_code, clearing token"
-        toml_set "${CONFIG_DIR}/agent.toml" "server_url" "${SERVER_URL}"
-        toml_set "${CONFIG_DIR}/agent.toml" "enrollment_code" "${ENROLLMENT_CODE}"
-        toml_set "${CONFIG_DIR}/agent.toml" "token" ""
+        if [ "$TAILSCALE_DISCOVER" = true ]; then
+            info "${CONFIG_DIR}/agent.toml exists — enabling Tailscale discovery, refreshing server_url, clearing token"
+            toml_set "${CONFIG_DIR}/agent.toml" "server_url" "${SERVER_URL}"
+            toml_set "${CONFIG_DIR}/agent.toml" "enrollment_code" ""
+            toml_set "${CONFIG_DIR}/agent.toml" "token" ""
+            toml_set "${CONFIG_DIR}/agent.toml" "tailscale.discover" "true"
+        else
+            info "${CONFIG_DIR}/agent.toml exists — refreshing server_url, enrollment_code, clearing token"
+            toml_set "${CONFIG_DIR}/agent.toml" "server_url" "${SERVER_URL}"
+            toml_set "${CONFIG_DIR}/agent.toml" "enrollment_code" "${ENROLLMENT_CODE}"
+            toml_set "${CONFIG_DIR}/agent.toml" "token" ""
+        fi
     fi
     chmod 600 "${CONFIG_DIR}/agent.toml" \
         || error "Could not secure ${CONFIG_DIR}/agent.toml"
@@ -2481,7 +2525,7 @@ rollback_docker_agent_install() {
 }
 
 install_docker_agent() {
-    local version image_tag conf_dir cap_command_block config_created
+    local version image_tag conf_dir cap_command_block config_created tailscale_volume_line
     local compose_file compose_backup config_file config_backup
     check_docker
     check_unmanaged_container "agent"
@@ -2519,7 +2563,24 @@ install_docker_agent() {
 
     if [ ! -f "$config_file" ]; then
         config_created=true
-        if ! (umask 077; cat > "$config_file") << TOML
+        if [ "$TAILSCALE_DISCOVER" = true ]; then
+            if ! (umask 077; cat > "$config_file") << TOML
+server_url = "${SERVER_URL}"
+
+[collector]
+interval = 3
+enable_temperature = true
+
+[tailscale]
+discover = true
+TOML
+            then
+                rollback_docker_agent_install \
+                    "$compose_file" "$compose_backup" "$config_file" "$config_backup" "$config_created"
+                error "Could not create ${config_file}"
+            fi
+        else
+            if ! (umask 077; cat > "$config_file") << TOML
 server_url = "${SERVER_URL}"
 enrollment_code = "${ENROLLMENT_CODE}"
 
@@ -2527,20 +2588,33 @@ enrollment_code = "${ENROLLMENT_CODE}"
 interval = 3
 enable_temperature = true
 TOML
-        then
-            rollback_docker_agent_install \
-                "$compose_file" "$compose_backup" "$config_file" "$config_backup" "$config_created"
-            error "Could not create ${config_file}"
+            then
+                rollback_docker_agent_install \
+                    "$compose_file" "$compose_backup" "$config_file" "$config_backup" "$config_created"
+                error "Could not create ${config_file}"
+            fi
         fi
         info "Created ${config_file}"
     else
-        info "${config_file} exists — refreshing server_url, enrollment_code, clearing token"
-        if ! toml_set "$config_file" "server_url" "$SERVER_URL" \
-            || ! toml_set "$config_file" "enrollment_code" "$ENROLLMENT_CODE" \
-            || ! toml_set "$config_file" "token" ""; then
-            rollback_docker_agent_install \
-                "$compose_file" "$compose_backup" "$config_file" "$config_backup" "$config_created"
-            error "Could not refresh ${config_file}"
+        if [ "$TAILSCALE_DISCOVER" = true ]; then
+            info "${config_file} exists — enabling Tailscale discovery, refreshing server_url, clearing token"
+            if ! toml_set "$config_file" "server_url" "$SERVER_URL" \
+                || ! toml_set "$config_file" "enrollment_code" "" \
+                || ! toml_set "$config_file" "token" "" \
+                || ! toml_set "$config_file" "tailscale.discover" "true"; then
+                rollback_docker_agent_install \
+                    "$compose_file" "$compose_backup" "$config_file" "$config_backup" "$config_created"
+                error "Could not refresh ${config_file}"
+            fi
+        else
+            info "${config_file} exists — refreshing server_url, enrollment_code, clearing token"
+            if ! toml_set "$config_file" "server_url" "$SERVER_URL" \
+                || ! toml_set "$config_file" "enrollment_code" "$ENROLLMENT_CODE" \
+                || ! toml_set "$config_file" "token" ""; then
+                rollback_docker_agent_install \
+                    "$compose_file" "$compose_backup" "$config_file" "$config_backup" "$config_created"
+                error "Could not refresh ${config_file}"
+            fi
         fi
     fi
     if ! chmod 600 "$config_file"; then
@@ -2550,6 +2624,12 @@ TOML
     fi
 
     ensure_caps_initialized
+
+    tailscale_volume_line=""
+    if [ "$TAILSCALE_DISCOVER" = true ] && [ -S /var/run/tailscale/tailscaled.sock ]; then
+        tailscale_volume_line="
+      - /var/run/tailscale:/var/run/tailscale:ro"
+    fi
 
     if ! cat > "$compose_file" << YAML
 services:
@@ -2563,7 +2643,7 @@ services:
       - /proc:/host/proc:ro
       - /sys:/host/sys:ro
       - /etc/os-release:/host/etc/os-release:ro
-      - ${conf_dir}:/etc/serverbee
+      - ${conf_dir}:/etc/serverbee${tailscale_volume_line}
     restart: unless-stopped
 YAML
     then
@@ -2677,11 +2757,21 @@ print_agent_result() {
     echo ""
     if [ "$NO_WAIT" = true ]; then
         cecho "${YELLOW}$(tr_text result_agent_unverified)${NC}"
+    elif [ "$AGENT_INSTALL_PROOF" = tailscale_sas ]; then
+        cecho "${GREEN}$(tr_text result_agent_tailscale_pending)${NC}"
     else
         cecho "${GREEN}$(tr_text result_agent_ok)${NC}"
     fi
     echo ""
-    echo "$(tr_text lbl_server_url) ${SERVER_URL}"
+    if [ "$AGENT_INSTALL_PROOF" = tailscale_sas ] && [ -n "$AGENT_TAILSCALE_SAS" ]; then
+        cecho "$(tr_text tailscale_sas_lbl) ${BOLD}${GREEN}${AGENT_TAILSCALE_SAS}${NC}"
+        echo "$(tr_text tailscale_approve_hint)"
+    fi
+    if [ -n "$SERVER_URL" ]; then
+        echo "$(tr_text lbl_server_url) ${SERVER_URL}"
+    elif [ "$TAILSCALE_DISCOVER" = true ]; then
+        echo "$(tr_text lbl_server_url) $(tr_text plan_tailscale_auto)"
+    fi
     if [ "$METHOD" = "docker" ]; then
         echo "$(tr_text lbl_logs) docker compose -f ${DOCKER_DIR}/docker-compose.agent.yml logs -f"
     elif [ "$INIT" = systemd ]; then
@@ -3048,7 +3138,15 @@ print_install_plan() {
             echo "$(tr_text plan_access) $(tr_text plan_access_ip_val)"
         fi
     else
-        echo "$(tr_text plan_server_url) ${SERVER_URL}"
+        if [ "$TAILSCALE_DISCOVER" = true ]; then
+            if [ -n "$SERVER_URL" ]; then
+                echo "$(tr_text plan_server_url) ${SERVER_URL} ($(tr_text plan_tailscale_auto))"
+            else
+                echo "$(tr_text plan_server_url) $(tr_text plan_tailscale_auto)"
+            fi
+        else
+            echo "$(tr_text plan_server_url) ${SERVER_URL}"
+        fi
     fi
 
     echo ""
@@ -3199,19 +3297,21 @@ cmd_install() {
             esac
         fi
     elif [ "$COMPONENT" = "agent" ]; then
-        if [ -z "$SERVER_URL" ] && [ "$YES" != true ]; then
-            default_server_url="http://$(get_local_ip):9527"
-            printf '%s' "$(trp server_url_prompt "$default_server_url")"; prompt_read SERVER_URL
-            SERVER_URL="${SERVER_URL:-$default_server_url}"
+        if [ "$TAILSCALE_DISCOVER" != true ]; then
+            if [ -z "$SERVER_URL" ] && [ "$YES" != true ]; then
+                default_server_url="http://$(get_local_ip):9527"
+                printf '%s' "$(trp server_url_prompt "$default_server_url")"; prompt_read SERVER_URL
+                SERVER_URL="${SERVER_URL:-$default_server_url}"
+            fi
+            while [ -z "$SERVER_URL" ]; do
+                if [ "$YES" = true ]; then error "--server-url is required for agent installation"; fi
+                printf '%s' "$(trp server_url_prompt "http://$(get_local_ip):9527")"; prompt_read SERVER_URL
+            done
+            while [ -z "$ENROLLMENT_CODE" ]; do
+                if [ "$YES" = true ]; then error "--enrollment-code is required for agent installation (generate a one-time code in Servers → Add Server)"; fi
+                printf '%s' "$(tr_text enrollment_prompt)"; prompt_read ENROLLMENT_CODE
+            done
         fi
-        while [ -z "$SERVER_URL" ]; do
-            if [ "$YES" = true ]; then error "--server-url is required for agent installation"; fi
-            printf '%s' "$(trp server_url_prompt "http://$(get_local_ip):9527")"; prompt_read SERVER_URL
-        done
-        while [ -z "$ENROLLMENT_CODE" ]; do
-            if [ "$YES" = true ]; then error "--enrollment-code is required for agent installation (generate a one-time code in Servers → Add Server)"; fi
-            printf '%s' "$(tr_text enrollment_prompt)"; prompt_read ENROLLMENT_CODE
-        done
         prompt_agent_capabilities
     fi
 
@@ -4232,7 +4332,7 @@ env_key_to_component() {
     local key
     key="$1"
     case "$key" in
-        SERVER_URL|ENROLLMENT_CODE|TOKEN|COLLECTOR__*|IP_CHANGE__*|FILE__ENABLED|FILE__MAX_FILE_SIZE|FILE__ROOT_PATHS|FILE__DENY_PATTERNS)
+        SERVER_URL|ENROLLMENT_CODE|TOKEN|TAILSCALE__DISCOVER|COLLECTOR__*|IP_CHANGE__*|FILE__ENABLED|FILE__MAX_FILE_SIZE|FILE__ROOT_PATHS|FILE__DENY_PATTERNS)
             echo "agent" ;;
         SERVER__*|ADMIN__*|AUTH__*|GEOIP__*|RETENTION__*|DATABASE__*|RATE_LIMIT__*|SCHEDULER__*|UPGRADE__*|OAUTH__*|FILE__MAX_UPLOAD_SIZE)
             echo "server" ;;

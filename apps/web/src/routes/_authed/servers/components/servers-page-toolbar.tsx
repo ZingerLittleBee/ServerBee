@@ -1,5 +1,5 @@
 import type { Table } from '@tanstack/react-table'
-import { LayoutGrid, ListChecks, Plus, Search, Table2, Trash2 } from 'lucide-react'
+import { Bell, LayoutGrid, ListChecks, Plus, Search, Table2, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { DataTableToolbar } from '@/components/data-table/data-table-toolbar'
 import { SiteHeaderActions } from '@/components/site-header'
@@ -26,10 +26,12 @@ export function ServersPageToolbar({
   onAddServer,
   onBatchDelete,
   onCleanup,
+  onOpenDiscoveries,
   onSearchChange,
   onToggleSelectMode,
   onViewModeChange,
   orphanCount,
+  pendingDiscoveriesCount = 0,
   search,
   selectedCount,
   selectMode,
@@ -42,10 +44,12 @@ export function ServersPageToolbar({
   onAddServer: () => void
   onBatchDelete: () => void
   onCleanup: () => void
+  onOpenDiscoveries?: () => void
   onSearchChange: (value: string) => void
   onToggleSelectMode: () => void
   onViewModeChange: (value: 'grid' | 'table') => void
   orphanCount: number
+  pendingDiscoveriesCount?: number
   search: string
   selectedCount: number
   selectMode: boolean
@@ -131,6 +135,19 @@ export function ServersPageToolbar({
     </Button>
   )
 
+  const pendingDiscoveriesButton = isAdmin && pendingDiscoveriesCount > 0 && (
+    <Button
+      className="border-amber-500/40 bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 dark:text-amber-400"
+      onClick={onOpenDiscoveries ?? onAddServer}
+      size="default"
+      type="button"
+      variant="outline"
+    >
+      <Bell aria-hidden="true" className="size-4" />
+      <span className="tabular-nums">{t('add_server.pending_discoveries', { count: pendingDiscoveriesCount })}</span>
+    </Button>
+  )
+
   const addServerButton = isAdmin && (
     <Button onClick={onAddServer} size="default">
       <Plus className="size-4" />
@@ -141,7 +158,6 @@ export function ServersPageToolbar({
   return (
     <SiteHeaderActions>
       <div className="flex min-w-0 items-center justify-end gap-2">
-        {/* Search may shrink; icon actions stay fixed so they never wrap under or get squeezed. */}
         <div className="relative w-40 min-w-0 max-w-[40vw] shrink sm:w-48">
           <Search className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
@@ -166,6 +182,7 @@ export function ServersPageToolbar({
           {viewToggle}
           {cleanupButton}
           {batchDeleteButton}
+          {pendingDiscoveriesButton}
           {addServerButton}
         </div>
       </div>

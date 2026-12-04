@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct AgentConfig {
+    #[serde(default)]
     pub server_url: String,
     #[serde(default)]
     pub token: String,
@@ -33,6 +34,8 @@ pub struct AgentConfig {
 pub struct TailscaleConfig {
     #[serde(default)]
     pub socket_path: String,
+    #[serde(default)]
+    pub discover: bool,
     #[cfg(test)]
     #[serde(skip)]
     pub disable_cli_fallback_for_test: bool,

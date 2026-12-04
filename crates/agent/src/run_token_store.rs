@@ -5,8 +5,17 @@ use std::path::Path;
 
 use anyhow::Context;
 
-fn render_token_content(existing: &str, token: &str) -> String {
-    let token_line = format!("token = \"{token}\"");
+fn validate_toml_string_value(key: &str, value: &str) -> anyhow::Result<()> {
+    if value.chars().any(char::is_control) {
+        anyhow::bail!("refusing to persist {key}: value contains control characters");
+    }
+    Ok(())
+}
+
+fn render_top_level_string(existing: &str, key: &str, value: &str) -> anyhow::Result<String> {
+    validate_toml_string_value(key, value)?;
+    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+    let assignment = format!("{key} = \"{escaped}\"");
     let had_trailing_newline = existing.ends_with('\n');
     let mut lines: Vec<String> = existing.lines().map(ToOwned::to_owned).collect();
     let preamble_end = lines
@@ -15,26 +24,34 @@ fn render_token_content(existing: &str, token: &str) -> String {
         .unwrap_or(lines.len());
     let preamble = &mut lines[..preamble_end];
 
-    if let Some(pos) = preamble.iter().position(|line| is_token_line(line)) {
-        lines[pos] = token_line;
+    if let Some(pos) = preamble
+        .iter()
+        .position(|line| is_top_level_key_line(line, key))
+    {
+        lines[pos] = assignment;
     } else {
-        lines.insert(preamble_end, token_line);
+        lines.insert(preamble_end, assignment);
     }
 
     let mut rendered = lines.join("\n");
     if had_trailing_newline {
         rendered.push('\n');
     }
-    rendered
+    Ok(rendered)
 }
 
-fn is_token_line(line: &str) -> bool {
+fn is_top_level_key_line(line: &str, key: &str) -> bool {
     let trimmed = line.trim_start();
-    let Some(rest) = trimmed.strip_prefix("token") else {
+    let Some(rest) = trimmed.strip_prefix(key) else {
         return false;
     };
 
     rest.trim_start().starts_with('=')
+}
+
+#[cfg(test)]
+fn is_token_line(line: &str) -> bool {
+    is_top_level_key_line(line, "token")
 }
 
 fn is_table_header(line: &str) -> bool {
@@ -43,19 +60,36 @@ fn is_table_header(line: &str) -> bool {
 }
 
 pub(crate) fn persist_run_token(path: impl AsRef<Path>, token: &str) -> anyhow::Result<()> {
-    let path = path.as_ref();
+    persist_top_level_string(path.as_ref(), "token", token, "run-token")
+}
+
+pub(crate) fn persist_server_url(
+    path: impl AsRef<Path>,
+    server_url: &str,
+) -> anyhow::Result<()> {
+    persist_top_level_string(path.as_ref(), "server_url", server_url, "server-url")
+}
+
+fn persist_top_level_string(
+    path: &Path,
+    key: &str,
+    value: &str,
+    temp_tag: &str,
+) -> anyhow::Result<()> {
+    validate_toml_string_value(key, value)?;
     let existing = if path.exists() {
         fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))?
     } else {
         String::new()
     };
-    let rendered = render_token_content(&existing, token);
+    let rendered = render_top_level_string(&existing, key, value)?;
 
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let file_name = path.file_name().unwrap_or_else(|| OsStr::new("agent.toml"));
     let temp_path = parent.join(format!(
-        ".{}.run-token.{}.tmp",
+        ".{}.{}.{}.tmp",
         file_name.to_string_lossy(),
+        temp_tag,
         uuid::Uuid::new_v4()
     ));
 

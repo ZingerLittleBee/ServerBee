@@ -359,6 +359,121 @@ pub struct ClaimReceipt {
     pub server_id: ServerId,
 }
 
+#[derive(Clone)]
+pub struct PreparedTailscaleKnockToken {
+    kind: PreparedTailscaleKnockTokenKind,
+}
+
+#[derive(Clone)]
+enum PreparedTailscaleKnockTokenKind {
+    AlreadyApproved {
+        server_id: ServerId,
+    },
+    Staged {
+        token_hash: String,
+        token_prefix: String,
+        token_sha256: [u8; 32],
+    },
+}
+
+impl fmt::Debug for PreparedTailscaleKnockToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.kind {
+            PreparedTailscaleKnockTokenKind::AlreadyApproved { server_id } => f
+                .debug_struct("PreparedTailscaleKnockToken::AlreadyApproved")
+                .field("server_id", server_id)
+                .finish(),
+            PreparedTailscaleKnockTokenKind::Staged { token_prefix, .. } => f
+                .debug_struct("PreparedTailscaleKnockToken::Staged")
+                .field("token_prefix", token_prefix)
+                .field("token_hash", &"<redacted>")
+                .finish(),
+        }
+    }
+}
+
+impl PreparedTailscaleKnockToken {
+    pub(super) fn already_approved(server_id: ServerId) -> Self {
+        Self {
+            kind: PreparedTailscaleKnockTokenKind::AlreadyApproved { server_id },
+        }
+    }
+
+    pub(super) fn staged(
+        token_hash: String,
+        token_prefix: String,
+        token_sha256: [u8; 32],
+    ) -> Self {
+        Self {
+            kind: PreparedTailscaleKnockTokenKind::Staged {
+                token_hash,
+                token_prefix,
+                token_sha256,
+            },
+        }
+    }
+
+    pub fn already_approved_server_id(&self) -> Option<&ServerId> {
+        match &self.kind {
+            PreparedTailscaleKnockTokenKind::AlreadyApproved { server_id } => Some(server_id),
+            PreparedTailscaleKnockTokenKind::Staged { .. } => None,
+        }
+    }
+
+    pub fn same_token(&self, other: &Self) -> bool {
+        match (&self.kind, &other.kind) {
+            (
+                PreparedTailscaleKnockTokenKind::Staged {
+                    token_sha256: a, ..
+                },
+                PreparedTailscaleKnockTokenKind::Staged {
+                    token_sha256: b, ..
+                },
+            ) => {
+                let mut diff = 0u8;
+                for i in 0..32 {
+                    diff |= a[i] ^ b[i];
+                }
+                std::hint::black_box(diff) == 0
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn staged_credentials(&self) -> Result<(&str, &str), AppError> {
+        match &self.kind {
+            PreparedTailscaleKnockTokenKind::Staged {
+                token_hash,
+                token_prefix,
+                ..
+            } => Ok((token_hash.as_str(), token_prefix.as_str())),
+            PreparedTailscaleKnockTokenKind::AlreadyApproved { .. } => Err(AppError::Conflict(
+                "tailscale knock token is already enrolled".to_string(),
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct TailscaleServerMetadata {
+    pub tailscale_ipv4: Option<String>,
+    pub tailscale_ipv6: Option<String>,
+    pub tailscale_dns_name: Option<String>,
+    pub tailscale_tailnet: Option<String>,
+    pub remote_addr: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct AdmitTailscaleKnock {
+    pub server_id: ServerId,
+    pub prepared_token: PreparedTailscaleKnockToken,
+    pub metadata: TailscaleServerMetadata,
+    pub actor: Actor,
+    pub source: RequestSource,
+    pub knock_id: String,
+    pub expires_at: DateTime<Utc>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IssueOfferForUnclaimed {
     pub server_id: ServerId,

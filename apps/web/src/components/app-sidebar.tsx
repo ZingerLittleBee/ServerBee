@@ -61,6 +61,7 @@ import {
   useSidebar
 } from '@/components/ui/sidebar'
 import { useAuth } from '@/hooks/use-auth'
+import { useTailscaleDiscoveryStore } from '@/stores/tailscale-discovery-store'
 
 const monitorItems = [
   { to: '/', labelKey: 'nav_dashboard', icon: LayoutDashboard },
@@ -100,6 +101,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const navigate = useNavigate()
   const { isMobile } = useSidebar()
   const isAdmin = user?.role === 'admin'
+  const pendingDiscoveriesCount = useTailscaleDiscoveryStore((s) => s.pendingCount)
   const roleLabel = user?.role ? t(isAdmin ? 'users.role_admin' : 'users.role_member', { ns: 'settings' }) : ''
   const currentLang = (i18n.resolvedLanguage ?? i18n.language).startsWith('zh') ? 'zh' : 'en'
 
@@ -127,11 +129,17 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
           <SidebarMenu>
             {monitorItems.map((item) => {
               const isActive = matchRoute({ to: item.to, fuzzy: item.to === '/servers' })
+              const showPendingBadge = isAdmin && item.to === '/servers' && pendingDiscoveriesCount > 0
               return (
                 <SidebarMenuItem key={item.to}>
                   <SidebarMenuButton isActive={!!isActive} render={<Link to={item.to} />} tooltip={t(item.labelKey)}>
                     <item.icon />
                     <span>{t(item.labelKey)}</span>
+                    {showPendingBadge && (
+                      <span className="ml-auto inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-amber-500/40 bg-amber-500/15 px-1 font-semibold text-[10px] text-amber-700 tabular-nums dark:text-amber-300">
+                        {pendingDiscoveriesCount}
+                      </span>
+                    )}
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               )
