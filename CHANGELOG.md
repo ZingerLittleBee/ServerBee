@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Release installer version synchronization** -- Synchronize `INSTALLER_VERSION` in `deploy/install.sh` inside `scripts/publish.sh` so installer version validation passes during release preflight (supersedes the unpublished `v1.0.0-beta.9` tag and ships all `v1.0.0-beta.9` changes listed below, including Tailscale zero-key LocalAPI discovery, Auto-Knock Inbox with WhoIs & 6-char SAS verification, opt-in Tailscale SSH remote deployment, bare-metal 2-in-1 onboarding, iOS Tailnet QR pairing, dedicated interactive Tailscale landing section, and frontend network/scroll performance improvements)
+
 ## [1.0.0-beta.9] - 2026-12-04
 
 ### Added
