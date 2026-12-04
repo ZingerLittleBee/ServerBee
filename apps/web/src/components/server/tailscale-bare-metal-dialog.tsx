@@ -30,6 +30,7 @@ import {
 } from '@/components/server/agent-capability-picker'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { buttonVariants } from '@/components/ui/button-variants'
 import { CollapsibleContent } from '@/components/ui/collapsible-content'
 import { Collapsible } from '@/components/ui/collapsible-root'
 import { CollapsibleTrigger } from '@/components/ui/collapsible-trigger'
@@ -246,9 +247,7 @@ export function TailscaleBareMetalPanel({
       setIssuedHostname(trimmedHostname)
       setIssued(res)
       if (res.onboarding_mode === 'offer') {
-        try {
-          await refreshServerCatalog(queryClient)
-        } catch {}
+        await refreshServerCatalog(queryClient).catch(() => undefined)
       }
     },
     onError: (err: unknown) => {
@@ -457,41 +456,45 @@ export function TailscaleBareMetalPanel({
               ))}
             </div>
 
-            {stageOnline && isOfferMode && issued.server_id ? (
+            {stageOnline && isOfferMode && issued.server_id && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-emerald-700 text-xs dark:text-emerald-300">
                 <div className="flex items-center gap-2 font-medium">
                   <CheckCircle2 aria-hidden="true" className="size-4 shrink-0" />
                   <span>{t('bareMetal.offerOnlineBanner')}</span>
                 </div>
-                <Button
-                  nativeButton={false}
+                <a
+                  className={buttonVariants({ size: 'xs', variant: 'outline' })}
+                  href={`/servers/${issued.server_id}?range=realtime`}
                   onClick={onClose}
-                  render={<a href={`/servers/${issued.server_id}?range=realtime`} />}
-                  size="xs"
-                  variant="outline"
                 >
                   {t('servers:add_server.view_server')}
                   <ExternalLink aria-hidden="true" className="size-3" />
-                </Button>
+                </a>
               </div>
-            ) : !isOfferMode && stageRegisteredOrKnocked && !stageOnline ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-emerald-700 text-xs dark:text-emerald-300">
-                <div className="flex items-center gap-2 font-medium">
-                  <Radio aria-hidden="true" className="size-4 shrink-0" />
-                  <span>{t('bareMetal.knockArrivedBanner')}</span>
-                </div>
-                {onOpenDiscoveryTab && (
-                  <Button onClick={onOpenDiscoveryTab} size="xs" type="button" variant="outline">
-                    {t('bareMetal.openInboxButton')}
-                    <ArrowRight aria-hidden="true" className="size-3" />
-                  </Button>
-                )}
-              </div>
-            ) : (
-              <p className="text-muted-foreground text-xs">
-                {isOfferMode ? t('bareMetal.waitingOfferHint') : t('bareMetal.waitingKnockHint')}
-              </p>
             )}
+            {!(stageOnline && isOfferMode && issued.server_id) &&
+              !isOfferMode &&
+              stageRegisteredOrKnocked &&
+              !stageOnline && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-emerald-700 text-xs dark:text-emerald-300">
+                  <div className="flex items-center gap-2 font-medium">
+                    <Radio aria-hidden="true" className="size-4 shrink-0" />
+                    <span>{t('bareMetal.knockArrivedBanner')}</span>
+                  </div>
+                  {onOpenDiscoveryTab && (
+                    <Button onClick={onOpenDiscoveryTab} size="xs" type="button" variant="outline">
+                      {t('bareMetal.openInboxButton')}
+                      <ArrowRight aria-hidden="true" className="size-3" />
+                    </Button>
+                  )}
+                </div>
+              )}
+            {!(stageOnline && isOfferMode && issued.server_id) &&
+              !(!isOfferMode && stageRegisteredOrKnocked && !stageOnline) && (
+                <p className="text-muted-foreground text-xs">
+                  {isOfferMode ? t('bareMetal.waitingOfferHint') : t('bareMetal.waitingKnockHint')}
+                </p>
+              )}
           </div>
         </DialogBody>
 

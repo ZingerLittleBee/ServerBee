@@ -110,13 +110,7 @@ export function TailscaleSettingsPage() {
       <div className="w-full min-w-0 max-w-[calc(100vw-1.5rem)] space-y-6 sm:max-w-full">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="min-w-0 text-muted-foreground text-sm">{t('settings.subtitle')}</p>
-          <Button
-            disabled={isRefreshing}
-            onClick={handleRefreshAll}
-            size="sm"
-            type="button"
-            variant="outline"
-          >
+          <Button disabled={isRefreshing} onClick={handleRefreshAll} size="sm" type="button" variant="outline">
             <RefreshCw aria-hidden="true" className={cn('mr-1.5 size-4', isRefreshing && 'animate-spin')} />
             {t('refresh')}
           </Button>
@@ -141,19 +135,11 @@ export function TailscaleSettingsPage() {
         />
 
         {isAdmin && (
-          <TailscaleSshDeploySettingsCard
-            config={config}
-            isLoading={configLoading}
-            localConnected={localConnected}
-          />
+          <TailscaleSshDeploySettingsCard config={config} isLoading={configLoading} localConnected={localConnected} />
         )}
 
         {isAdmin && (
-          <TailscaleConfigSection
-            config={config}
-            defaultCollapsed={collapseControlPlane}
-            isLoading={configLoading}
-          />
+          <TailscaleConfigSection config={config} defaultCollapsed={collapseControlPlane} isLoading={configLoading} />
         )}
 
         <TailscaleDevicesSection

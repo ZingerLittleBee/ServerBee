@@ -27,6 +27,7 @@ import {
 } from '@/components/server/agent-capability-picker'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { buttonVariants } from '@/components/ui/button-variants'
 import { CollapsibleContent } from '@/components/ui/collapsible-content'
 import { Collapsible } from '@/components/ui/collapsible-root'
 import { CollapsibleTrigger } from '@/components/ui/collapsible-trigger'
@@ -164,6 +165,14 @@ function formatLogTime(timestamp: string): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`
 }
 
+function tryParseJson<T>(raw: string): T | null {
+  try {
+    return JSON.parse(raw) as T
+  } catch {
+    return null
+  }
+}
+
 async function consumeSshDeploySse({
   jobId,
   onDone,
@@ -198,13 +207,13 @@ async function consumeSshDeploySse({
     const text = await response.text().catch(() => response.statusText)
     let code: string | undefined
     let message = text || `SSE stream failed with HTTP ${response.status}`
-    try {
-      const parsed = JSON.parse(text) as { error?: { code?: string; message?: string } }
-      code = parsed?.error?.code
-      if (typeof parsed?.error?.message === 'string' && parsed.error.message.length > 0) {
+    const parsed = tryParseJson<{ error?: { code?: string; message?: string } }>(text)
+    if (parsed) {
+      code = parsed.error?.code
+      if (typeof parsed.error?.message === 'string' && parsed.error.message.length > 0) {
         message = parsed.error.message
       }
-    } catch {}
+    }
     throw new ApiError(message, response.status, code)
   }
 
@@ -240,20 +249,21 @@ async function consumeSshDeploySse({
       lastSeq = parsedId
     }
 
-    try {
-      const parsed = JSON.parse(rawData) as Record<string, unknown>
-      if (typeof parsed.seq === 'number' && parsed.seq > lastSeq) {
-        lastSeq = parsed.seq
-      }
-      if (currentEvent === 'status') {
-        onStatus(parsed as unknown as SshDeployStatusEvent)
-      } else if (currentEvent === 'log') {
-        onLog(parsed as unknown as SshDeployLogLine)
-      } else if (currentEvent === 'done') {
-        finished = true
-        onDone(parsed as unknown as SshDeployDoneEvent)
-      }
-    } catch {}
+    const parsed = tryParseJson<Record<string, unknown>>(rawData)
+    if (!parsed) {
+      return
+    }
+    if (typeof parsed.seq === 'number' && parsed.seq > lastSeq) {
+      lastSeq = parsed.seq
+    }
+    if (currentEvent === 'status') {
+      onStatus(parsed as unknown as SshDeployStatusEvent)
+    } else if (currentEvent === 'log') {
+      onLog(parsed as unknown as SshDeployLogLine)
+    } else if (currentEvent === 'done') {
+      finished = true
+      onDone(parsed as unknown as SshDeployDoneEvent)
+    }
   }
 
   try {
@@ -1206,14 +1216,15 @@ export function TailscaleSshDeployPanel({
                     </div>
                   </div>
                   <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                    <Button
-                      nativeButton={false}
-                      render={<a href={activeJob.checkUrl} rel="noopener noreferrer" target="_blank" />}
-                      size="xs"
+                    <a
+                      className={buttonVariants({ size: 'xs' })}
+                      href={activeJob.checkUrl}
+                      rel="noopener noreferrer"
+                      target="_blank"
                     >
                       <ExternalLink aria-hidden="true" className="size-3" />
                       {t('sshDeploy.openCheckUrl')}
-                    </Button>
+                    </a>
                     <Button
                       onClick={() => copyText(activeJob.checkUrl || '')}
                       size="xs"

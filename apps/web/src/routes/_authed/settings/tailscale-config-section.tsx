@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import type { TFunction } from 'i18next'
 import { CheckCircle2, ChevronDown, KeyRound, PlugZap, Save, ShieldCheck, XCircle } from 'lucide-react'
 import { type FormEvent, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -30,6 +31,311 @@ interface TailscaleConfigSectionProps {
   config: TailscaleAdminConfigResponse | undefined
   defaultCollapsed?: boolean
   isLoading: boolean
+}
+
+function TailscaleAuthModeSelector({
+  effectiveAuthMode,
+  isLoading,
+  onSelectAuthMode,
+  t
+}: {
+  effectiveAuthMode: TailscaleAuthMode
+  isLoading: boolean
+  onSelectAuthMode: (mode: TailscaleAuthMode) => void
+  t: TFunction
+}) {
+  return (
+    <div className="space-y-2">
+      <p className="font-medium text-sm">{t('settings.authModeLabel')}</p>
+      <div className="grid gap-2.5 sm:grid-cols-2">
+        <button
+          className={cn(
+            'flex flex-col gap-1 rounded-lg border p-3 text-left transition-colors',
+            effectiveAuthMode === 'api_key'
+              ? 'border-primary bg-primary/5 ring-1 ring-primary'
+              : 'border-border hover:bg-muted/40'
+          )}
+          disabled={isLoading}
+          onClick={() => onSelectAuthMode('api_key')}
+          type="button"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 font-medium text-sm">
+              <KeyRound aria-hidden="true" className="size-3.5" />
+              {t('settings.authModeApiKey')}
+            </span>
+          </div>
+          <p className="text-muted-foreground text-xs">{t('settings.authModeApiKeyDesc')}</p>
+        </button>
+
+        <button
+          className={cn(
+            'flex flex-col gap-1 rounded-lg border p-3 text-left transition-colors',
+            effectiveAuthMode === 'oauth'
+              ? 'border-primary bg-primary/5 ring-1 ring-primary'
+              : 'border-border hover:bg-muted/40'
+          )}
+          disabled={isLoading}
+          onClick={() => onSelectAuthMode('oauth')}
+          type="button"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 font-medium text-sm">
+              <ShieldCheck aria-hidden="true" className="size-3.5" />
+              {t('settings.authModeOauth')}
+            </span>
+            <Badge
+              className="border-emerald-500/30 bg-emerald-500/10 text-[10px] text-emerald-700 dark:text-emerald-400"
+              variant="outline"
+            >
+              {t('settings.authModeOauthRecommended')}
+            </Badge>
+          </div>
+          <p className="text-muted-foreground text-xs">{t('settings.authModeOauthDesc')}</p>
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function TailscaleOAuthSecretFields({
+  hasOauthClientSecret,
+  isLoading,
+  oauthClientSecret,
+  onOauthClientSecretChange,
+  t,
+  testResult
+}: {
+  hasOauthClientSecret: boolean
+  isLoading: boolean
+  oauthClientSecret: string
+  onOauthClientSecretChange: (value: string) => void
+  t: TFunction
+  testResult: TailscaleConnectionTestResponse | null
+}) {
+  const oauthSuccess = Boolean(testResult?.success && testResult.auth_mode === 'oauth')
+  return (
+    <div className="space-y-4">
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <label className="font-medium text-sm" htmlFor="tailscale-oauth-client-secret">
+            {t('settings.oauthClientSecretLabel')}
+          </label>
+          {hasOauthClientSecret && (
+            <Badge
+              className="border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+              variant="outline"
+            >
+              {t('settings.apiKeySavedBadge')}
+            </Badge>
+          )}
+        </div>
+        <Input
+          autoComplete="new-password"
+          disabled={isLoading}
+          id="tailscale-oauth-client-secret"
+          onChange={(e) => onOauthClientSecretChange(e.target.value)}
+          placeholder={
+            hasOauthClientSecret ? t('settings.oauthSecretPlaceholderSet') : t('settings.oauthSecretPlaceholderEmpty')
+          }
+          type="password"
+          value={oauthClientSecret}
+        />
+        <p className="text-muted-foreground text-xs">{t('settings.oauthClientSecretHint')}</p>
+      </div>
+
+      <div className="space-y-2 rounded-lg border bg-muted/25 p-3.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-semibold text-foreground">{t('settings.oauthScopesTitle')}</span>
+          <span className="text-[11px] text-muted-foreground">{t('settings.oauthTokenRotationNote')}</span>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Badge
+            className={cn(
+              'font-mono text-[11px]',
+              oauthSuccess && 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+            )}
+            variant="outline"
+          >
+            <CheckCircle2 aria-hidden="true" className="size-3" />
+            devices:core:read
+          </Badge>
+          <Badge
+            className={cn(
+              'font-mono text-[11px]',
+              oauthSuccess &&
+                testResult?.can_mint_auth_keys &&
+                'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+            )}
+            variant="outline"
+          >
+            <CheckCircle2 aria-hidden="true" className="size-3" />
+            auth_keys:write
+          </Badge>
+        </div>
+        <p className="text-muted-foreground">{t('settings.oauthScopesHint')}</p>
+      </div>
+    </div>
+  )
+}
+
+function TailscaleConnectionTestOutput({
+  t,
+  testResult
+}: {
+  t: TFunction
+  testResult: TailscaleConnectionTestResponse
+}) {
+  const showDiag = Boolean(
+    testResult.auth_mode || typeof testResult.can_mint_auth_keys === 'boolean' || testResult.resolved_headscale_user
+  )
+  return (
+    <output
+      className={`block space-y-2 rounded-md border px-3 py-2.5 text-xs ${
+        testResult.success
+          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+          : 'border-destructive/30 bg-destructive/10 text-destructive'
+      }`}
+    >
+      <div className="flex items-center gap-2">
+        {testResult.success ? (
+          <CheckCircle2 aria-hidden="true" className="size-4 shrink-0" />
+        ) : (
+          <XCircle aria-hidden="true" className="size-4 shrink-0" />
+        )}
+        <span>
+          {testResult.success
+            ? `${t('settings.testSuccess', { count: testResult.device_count })} — ${testResult.message}`
+            : testResult.message}
+        </span>
+      </div>
+      {showDiag && (
+        <div className="flex flex-wrap items-center gap-1.5 pl-6">
+          {testResult.auth_mode && (
+            <Badge className="font-mono text-[10px]" variant="outline">
+              {t('settings.testDiagAuthMode', {
+                mode: testResult.auth_mode === 'oauth' ? t('settings.authModeOauth') : t('settings.authModeApiKey')
+              })}
+            </Badge>
+          )}
+          {typeof testResult.can_mint_auth_keys === 'boolean' && (
+            <Badge
+              className={cn(
+                'text-[10px]',
+                testResult.can_mint_auth_keys
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-800 dark:text-emerald-300'
+                  : 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+              )}
+              variant="outline"
+            >
+              {testResult.can_mint_auth_keys ? t('settings.testDiagCanMintYes') : t('settings.testDiagCanMintNo')}
+            </Badge>
+          )}
+          {testResult.resolved_headscale_user && (
+            <Badge className="font-mono text-[10px]" variant="outline">
+              {t('settings.testDiagHeadscaleUser', { user: testResult.resolved_headscale_user })}
+            </Badge>
+          )}
+        </div>
+      )}
+    </output>
+  )
+}
+
+function TailscaleServeAuthFields({
+  authEnabled,
+  autoProvisionRole,
+  isLoading,
+  onAuthEnabledChange,
+  onAutoProvisionRoleChange,
+  t
+}: {
+  authEnabled: boolean
+  autoProvisionRole: string
+  isLoading: boolean
+  onAuthEnabledChange: (checked: boolean) => void
+  onAutoProvisionRoleChange: (value: string) => void
+  t: TFunction
+}) {
+  return (
+    <div className="space-y-4">
+      <h3 className="font-semibold text-sm">{t('settings.authSectionTitle')}</h3>
+
+      <div className="flex items-center justify-between gap-4">
+        <div className="space-y-0.5">
+          <label className="font-medium text-sm" htmlFor="tailscale-auth-enabled">
+            {t('settings.authEnabledLabel')}
+          </label>
+          <p className="text-muted-foreground text-xs">{t('settings.authEnabledHint')}</p>
+        </div>
+        <Switch
+          aria-label={t('settings.authEnabledLabel')}
+          checked={authEnabled}
+          disabled={isLoading}
+          id="tailscale-auth-enabled"
+          onCheckedChange={(checked) => onAuthEnabledChange(Boolean(checked))}
+        />
+      </div>
+
+      <div className="max-w-sm space-y-1.5">
+        <label className="font-medium text-sm" htmlFor="tailscale-auto-provision-role">
+          {t('settings.autoProvisionRoleLabel')}
+        </label>
+        <Select
+          items={{
+            [AUTO_PROVISION_DISABLED_VALUE]: t('settings.autoProvisionDisabled'),
+            member: t('settings.autoProvisionMember')
+          }}
+          onValueChange={(value) => {
+            onAutoProvisionRoleChange(!value || value === AUTO_PROVISION_DISABLED_VALUE ? '' : value)
+          }}
+          value={autoProvisionRole || AUTO_PROVISION_DISABLED_VALUE}
+        >
+          <SelectTrigger
+            aria-label={t('settings.autoProvisionRoleLabel')}
+            className="w-full"
+            id="tailscale-auto-provision-role"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={AUTO_PROVISION_DISABLED_VALUE}>{t('settings.autoProvisionDisabled')}</SelectItem>
+            <SelectItem value="member">{t('settings.autoProvisionMember')}</SelectItem>
+          </SelectContent>
+        </Select>
+        <p className="text-muted-foreground text-xs">{t('settings.autoProvisionHint')}</p>
+      </div>
+    </div>
+  )
+}
+
+function TailscalePreferredUrlField({
+  isLoading,
+  onChange,
+  t,
+  value
+}: {
+  isLoading: boolean
+  onChange: (value: string) => void
+  t: TFunction
+  value: string
+}) {
+  return (
+    <div className="space-y-1.5">
+      <label className="font-medium text-sm" htmlFor="tailscale-preferred-server-url">
+        {t('settings.preferredServerUrlLabel')}
+      </label>
+      <Input
+        autoComplete="off"
+        disabled={isLoading}
+        id="tailscale-preferred-server-url"
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={t('settings.preferredServerUrlPlaceholder')}
+        value={value}
+      />
+      <p className="text-muted-foreground text-xs">{t('settings.preferredServerUrlHint')}</p>
+    </div>
+  )
 }
 
 export function TailscaleConfigSection({ config, defaultCollapsed = false, isLoading }: TailscaleConfigSectionProps) {
@@ -232,449 +538,236 @@ export function TailscaleConfigSection({ config, defaultCollapsed = false, isLoa
                 />
               </div>
 
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <label className="font-medium text-sm" htmlFor="tailscale-provider">
-                {t('settings.providerLabel')}
-              </label>
-              <Select
-                items={{
-                  tailscale: t('settings.providerTailscale'),
-                  headscale: t('settings.providerHeadscale')
-                }}
-                onValueChange={(value) => {
-                  if (!value) {
-                    return
-                  }
-                  setProvider(value)
-                  if (value === 'headscale') {
-                    setAuthMode('api_key')
-                  } else if (value === 'tailscale' && !apiBaseUrl.trim()) {
-                    setApiBaseUrl('https://api.tailscale.com')
-                  }
-                }}
-                value={provider}
-              >
-                <SelectTrigger aria-label={t('settings.providerLabel')} className="w-full" id="tailscale-provider">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="tailscale">{t('settings.providerTailscale')}</SelectItem>
-                  <SelectItem value="headscale">{t('settings.providerHeadscale')}</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="font-medium text-sm" htmlFor="tailscale-tailnet">
-                {t('settings.tailnetLabel')}
-              </label>
-              <Input
-                autoComplete="off"
-                disabled={isLoading}
-                id="tailscale-tailnet"
-                onChange={(e) => setTailnet(e.target.value)}
-                placeholder={t('settings.tailnetPlaceholder')}
-                value={tailnet}
-              />
-              <p className="text-muted-foreground text-xs">{t('settings.tailnetHint')}</p>
-            </div>
-          </div>
-
-          {provider === 'tailscale' && (
-            <div className="space-y-2">
-              <p className="font-medium text-sm">{t('settings.authModeLabel')}</p>
-              <div className="grid gap-2.5 sm:grid-cols-2">
-                <button
-                  className={cn(
-                    'flex flex-col gap-1 rounded-lg border p-3 text-left transition-colors',
-                    effectiveAuthMode === 'api_key'
-                      ? 'border-primary bg-primary/5 ring-1 ring-primary'
-                      : 'border-border hover:bg-muted/40'
-                  )}
-                  disabled={isLoading}
-                  onClick={() => setAuthMode('api_key')}
-                  type="button"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="flex items-center gap-1.5 font-medium text-sm">
-                      <KeyRound aria-hidden="true" className="size-3.5" />
-                      {t('settings.authModeApiKey')}
-                    </span>
-                  </div>
-                  <p className="text-muted-foreground text-xs">{t('settings.authModeApiKeyDesc')}</p>
-                </button>
-
-                <button
-                  className={cn(
-                    'flex flex-col gap-1 rounded-lg border p-3 text-left transition-colors',
-                    effectiveAuthMode === 'oauth'
-                      ? 'border-primary bg-primary/5 ring-1 ring-primary'
-                      : 'border-border hover:bg-muted/40'
-                  )}
-                  disabled={isLoading}
-                  onClick={() => setAuthMode('oauth')}
-                  type="button"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="flex items-center gap-1.5 font-medium text-sm">
-                      <ShieldCheck aria-hidden="true" className="size-3.5" />
-                      {t('settings.authModeOauth')}
-                    </span>
-                    <Badge
-                      className="border-emerald-500/30 bg-emerald-500/10 text-[10px] text-emerald-700 dark:text-emerald-400"
-                      variant="outline"
-                    >
-                      {t('settings.authModeOauthRecommended')}
-                    </Badge>
-                  </div>
-                  <p className="text-muted-foreground text-xs">{t('settings.authModeOauthDesc')}</p>
-                </button>
-              </div>
-            </div>
-          )}
-
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <label className="font-medium text-sm" htmlFor="tailscale-api-base-url">
-                {t('settings.apiBaseUrlLabel')}
-              </label>
-              <Input
-                autoComplete="off"
-                disabled={isLoading}
-                id="tailscale-api-base-url"
-                onChange={(e) => setApiBaseUrl(e.target.value)}
-                placeholder={provider === 'headscale' ? 'https://headscale.example.com' : 'https://api.tailscale.com'}
-                value={apiBaseUrl}
-              />
-              <p className="text-muted-foreground text-xs">
-                {provider === 'headscale'
-                  ? t('settings.apiBaseUrlHintHeadscale')
-                  : t('settings.apiBaseUrlHintTailscale')}
-              </p>
-            </div>
-
-            {effectiveAuthMode === 'api_key' ? (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="font-medium text-sm" htmlFor="tailscale-api-key">
-                    {t('settings.apiKeyLabel')}
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <label className="font-medium text-sm" htmlFor="tailscale-provider">
+                    {t('settings.providerLabel')}
                   </label>
-                  {config?.has_api_key && (
-                    <Badge
-                      className="border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                      variant="outline"
-                    >
-                      {t('settings.apiKeySavedBadge')}
-                    </Badge>
-                  )}
+                  <Select
+                    items={{
+                      tailscale: t('settings.providerTailscale'),
+                      headscale: t('settings.providerHeadscale')
+                    }}
+                    onValueChange={(value) => {
+                      if (!value) {
+                        return
+                      }
+                      setProvider(value)
+                      if (value === 'headscale') {
+                        setAuthMode('api_key')
+                      } else if (value === 'tailscale' && !apiBaseUrl.trim()) {
+                        setApiBaseUrl('https://api.tailscale.com')
+                      }
+                    }}
+                    value={provider}
+                  >
+                    <SelectTrigger aria-label={t('settings.providerLabel')} className="w-full" id="tailscale-provider">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="tailscale">{t('settings.providerTailscale')}</SelectItem>
+                      <SelectItem value="headscale">{t('settings.providerHeadscale')}</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
-                <Input
-                  autoComplete="new-password"
-                  disabled={isLoading}
-                  id="tailscale-api-key"
-                  onChange={(e) => setApiKey(e.target.value)}
-                  placeholder={
-                    config?.has_api_key ? t('settings.apiKeyPlaceholderSet') : t('settings.apiKeyPlaceholderEmpty')
-                  }
-                  type="password"
-                  value={apiKey}
-                />
-                <p className="text-muted-foreground text-xs">{t('settings.apiKeyHint')}</p>
-              </div>
-            ) : (
-              <div className="space-y-1.5">
-                <label className="font-medium text-sm" htmlFor="tailscale-oauth-client-id">
-                  {t('settings.oauthClientIdLabel')}
-                </label>
-                <Input
-                  autoComplete="off"
-                  className="font-mono text-xs"
-                  disabled={isLoading}
-                  id="tailscale-oauth-client-id"
-                  onChange={(e) => setOauthClientId(e.target.value)}
-                  placeholder={t('settings.oauthClientIdPlaceholder')}
-                  value={oauthClientId}
-                />
-                <p className="text-muted-foreground text-xs">{t('settings.oauthClientIdHint')}</p>
-              </div>
-            )}
-          </div>
 
-          {effectiveAuthMode === 'oauth' && (
-            <div className="space-y-4">
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="font-medium text-sm" htmlFor="tailscale-oauth-client-secret">
-                    {t('settings.oauthClientSecretLabel')}
+                <div className="space-y-1.5">
+                  <label className="font-medium text-sm" htmlFor="tailscale-tailnet">
+                    {t('settings.tailnetLabel')}
                   </label>
-                  {config?.has_oauth_client_secret && (
-                    <Badge
-                      className="border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                      variant="outline"
-                    >
-                      {t('settings.apiKeySavedBadge')}
-                    </Badge>
-                  )}
+                  <Input
+                    autoComplete="off"
+                    disabled={isLoading}
+                    id="tailscale-tailnet"
+                    onChange={(e) => setTailnet(e.target.value)}
+                    placeholder={t('settings.tailnetPlaceholder')}
+                    value={tailnet}
+                  />
+                  <p className="text-muted-foreground text-xs">{t('settings.tailnetHint')}</p>
                 </div>
-                <Input
-                  autoComplete="new-password"
-                  disabled={isLoading}
-                  id="tailscale-oauth-client-secret"
-                  onChange={(e) => setOauthClientSecret(e.target.value)}
-                  placeholder={
-                    config?.has_oauth_client_secret
-                      ? t('settings.oauthSecretPlaceholderSet')
-                      : t('settings.oauthSecretPlaceholderEmpty')
-                  }
-                  type="password"
-                  value={oauthClientSecret}
+              </div>
+
+              {provider === 'tailscale' && (
+                <TailscaleAuthModeSelector
+                  effectiveAuthMode={effectiveAuthMode}
+                  isLoading={isLoading}
+                  onSelectAuthMode={setAuthMode}
+                  t={t}
                 />
-                <p className="text-muted-foreground text-xs">{t('settings.oauthClientSecretHint')}</p>
-              </div>
+              )}
 
-              <div className="space-y-2 rounded-lg border bg-muted/25 p-3.5 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-foreground">{t('settings.oauthScopesTitle')}</span>
-                  <span className="text-[11px] text-muted-foreground">{t('settings.oauthTokenRotationNote')}</span>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <label className="font-medium text-sm" htmlFor="tailscale-api-base-url">
+                    {t('settings.apiBaseUrlLabel')}
+                  </label>
+                  <Input
+                    autoComplete="off"
+                    disabled={isLoading}
+                    id="tailscale-api-base-url"
+                    onChange={(e) => setApiBaseUrl(e.target.value)}
+                    placeholder={
+                      provider === 'headscale' ? 'https://headscale.example.com' : 'https://api.tailscale.com'
+                    }
+                    value={apiBaseUrl}
+                  />
+                  <p className="text-muted-foreground text-xs">
+                    {provider === 'headscale'
+                      ? t('settings.apiBaseUrlHintHeadscale')
+                      : t('settings.apiBaseUrlHintTailscale')}
+                  </p>
                 </div>
-                <div className="flex flex-wrap gap-2">
-                  <Badge
-                    className={cn(
-                      'font-mono text-[11px]',
-                      testResult?.success &&
-                        testResult.auth_mode === 'oauth' &&
-                        'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-                    )}
-                    variant="outline"
-                  >
-                    <CheckCircle2 aria-hidden="true" className="size-3" />
-                    devices:core:read
-                  </Badge>
-                  <Badge
-                    className={cn(
-                      'font-mono text-[11px]',
-                      testResult?.success &&
-                        testResult.auth_mode === 'oauth' &&
-                        testResult.can_mint_auth_keys &&
-                        'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-                    )}
-                    variant="outline"
-                  >
-                    <CheckCircle2 aria-hidden="true" className="size-3" />
-                    auth_keys:write
-                  </Badge>
-                </div>
-                <p className="text-muted-foreground">{t('settings.oauthScopesHint')}</p>
-              </div>
-            </div>
-          )}
 
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <label className="font-medium text-sm" htmlFor="tailscale-bare-metal-default-tags">
-                {t('settings.bareMetalDefaultTagsLabel')}
-              </label>
-              <Input
-                aria-invalid={parsedBareMetalTags.invalid.length > 0}
-                autoComplete="off"
-                className="font-mono text-xs"
-                disabled={isLoading}
-                id="tailscale-bare-metal-default-tags"
-                onChange={(e) => setBareMetalDefaultTagsInput(e.target.value)}
-                placeholder="tag:serverbee-agent"
-                value={bareMetalDefaultTagsInput}
-              />
-              <p
-                className={cn(
-                  'text-xs',
-                  parsedBareMetalTags.invalid.length > 0 ? 'text-destructive' : 'text-muted-foreground'
+                {effectiveAuthMode === 'api_key' ? (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="font-medium text-sm" htmlFor="tailscale-api-key">
+                        {t('settings.apiKeyLabel')}
+                      </label>
+                      {config?.has_api_key && (
+                        <Badge
+                          className="border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                          variant="outline"
+                        >
+                          {t('settings.apiKeySavedBadge')}
+                        </Badge>
+                      )}
+                    </div>
+                    <Input
+                      autoComplete="new-password"
+                      disabled={isLoading}
+                      id="tailscale-api-key"
+                      onChange={(e) => setApiKey(e.target.value)}
+                      placeholder={
+                        config?.has_api_key ? t('settings.apiKeyPlaceholderSet') : t('settings.apiKeyPlaceholderEmpty')
+                      }
+                      type="password"
+                      value={apiKey}
+                    />
+                    <p className="text-muted-foreground text-xs">{t('settings.apiKeyHint')}</p>
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    <label className="font-medium text-sm" htmlFor="tailscale-oauth-client-id">
+                      {t('settings.oauthClientIdLabel')}
+                    </label>
+                    <Input
+                      autoComplete="off"
+                      className="font-mono text-xs"
+                      disabled={isLoading}
+                      id="tailscale-oauth-client-id"
+                      onChange={(e) => setOauthClientId(e.target.value)}
+                      placeholder={t('settings.oauthClientIdPlaceholder')}
+                      value={oauthClientId}
+                    />
+                    <p className="text-muted-foreground text-xs">{t('settings.oauthClientIdHint')}</p>
+                  </div>
                 )}
-              >
-                {parsedBareMetalTags.invalid.length > 0
-                  ? t('settings.bareMetalTagsInvalid', { tags: parsedBareMetalTags.invalid.join(', ') })
-                  : t('settings.bareMetalDefaultTagsHint')}
-              </p>
-            </div>
-
-            {provider === 'headscale' ? (
-              <div className="space-y-1.5">
-                <label className="font-medium text-sm" htmlFor="tailscale-headscale-user">
-                  {t('settings.headscaleUserLabel')}
-                </label>
-                <Input
-                  autoComplete="off"
-                  disabled={isLoading}
-                  id="tailscale-headscale-user"
-                  onChange={(e) => setHeadscaleUser(e.target.value)}
-                  placeholder={t('settings.headscaleUserPlaceholder')}
-                  value={headscaleUser}
-                />
-                <p className="text-muted-foreground text-xs">{t('settings.headscaleUserHint')}</p>
               </div>
-            ) : (
-              <div className="space-y-1.5">
-                <label className="font-medium text-sm" htmlFor="tailscale-preferred-server-url">
-                  {t('settings.preferredServerUrlLabel')}
-                </label>
-                <Input
-                  autoComplete="off"
-                  disabled={isLoading}
-                  id="tailscale-preferred-server-url"
-                  onChange={(e) => setPreferredServerUrl(e.target.value)}
-                  placeholder={t('settings.preferredServerUrlPlaceholder')}
+
+              {effectiveAuthMode === 'oauth' && (
+                <TailscaleOAuthSecretFields
+                  hasOauthClientSecret={Boolean(config?.has_oauth_client_secret)}
+                  isLoading={isLoading}
+                  oauthClientSecret={oauthClientSecret}
+                  onOauthClientSecretChange={setOauthClientSecret}
+                  t={t}
+                  testResult={testResult}
+                />
+              )}
+
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <label className="font-medium text-sm" htmlFor="tailscale-bare-metal-default-tags">
+                    {t('settings.bareMetalDefaultTagsLabel')}
+                  </label>
+                  <Input
+                    aria-invalid={parsedBareMetalTags.invalid.length > 0}
+                    autoComplete="off"
+                    className="font-mono text-xs"
+                    disabled={isLoading}
+                    id="tailscale-bare-metal-default-tags"
+                    onChange={(e) => setBareMetalDefaultTagsInput(e.target.value)}
+                    placeholder="tag:serverbee-agent"
+                    value={bareMetalDefaultTagsInput}
+                  />
+                  <p
+                    className={cn(
+                      'text-xs',
+                      parsedBareMetalTags.invalid.length > 0 ? 'text-destructive' : 'text-muted-foreground'
+                    )}
+                  >
+                    {parsedBareMetalTags.invalid.length > 0
+                      ? t('settings.bareMetalTagsInvalid', { tags: parsedBareMetalTags.invalid.join(', ') })
+                      : t('settings.bareMetalDefaultTagsHint')}
+                  </p>
+                </div>
+
+                {provider === 'headscale' ? (
+                  <div className="space-y-1.5">
+                    <label className="font-medium text-sm" htmlFor="tailscale-headscale-user">
+                      {t('settings.headscaleUserLabel')}
+                    </label>
+                    <Input
+                      autoComplete="off"
+                      disabled={isLoading}
+                      id="tailscale-headscale-user"
+                      onChange={(e) => setHeadscaleUser(e.target.value)}
+                      placeholder={t('settings.headscaleUserPlaceholder')}
+                      value={headscaleUser}
+                    />
+                    <p className="text-muted-foreground text-xs">{t('settings.headscaleUserHint')}</p>
+                  </div>
+                ) : (
+                  <TailscalePreferredUrlField
+                    isLoading={isLoading}
+                    onChange={setPreferredServerUrl}
+                    t={t}
+                    value={preferredServerUrl}
+                  />
+                )}
+              </div>
+
+              {provider === 'headscale' && (
+                <TailscalePreferredUrlField
+                  isLoading={isLoading}
+                  onChange={setPreferredServerUrl}
+                  t={t}
                   value={preferredServerUrl}
                 />
-                <p className="text-muted-foreground text-xs">{t('settings.preferredServerUrlHint')}</p>
-              </div>
-            )}
-          </div>
-
-          {provider === 'headscale' && (
-            <div className="space-y-1.5">
-              <label className="font-medium text-sm" htmlFor="tailscale-preferred-server-url">
-                {t('settings.preferredServerUrlLabel')}
-              </label>
-              <Input
-                autoComplete="off"
-                disabled={isLoading}
-                id="tailscale-preferred-server-url"
-                onChange={(e) => setPreferredServerUrl(e.target.value)}
-                placeholder={t('settings.preferredServerUrlPlaceholder')}
-                value={preferredServerUrl}
-              />
-              <p className="text-muted-foreground text-xs">{t('settings.preferredServerUrlHint')}</p>
-            </div>
-          )}
-
-          <Separator />
-
-          <div className="space-y-4">
-            <h3 className="font-semibold text-sm">{t('settings.authSectionTitle')}</h3>
-
-            <div className="flex items-center justify-between gap-4">
-              <div className="space-y-0.5">
-                <label className="font-medium text-sm" htmlFor="tailscale-auth-enabled">
-                  {t('settings.authEnabledLabel')}
-                </label>
-                <p className="text-muted-foreground text-xs">{t('settings.authEnabledHint')}</p>
-              </div>
-              <Switch
-                aria-label={t('settings.authEnabledLabel')}
-                checked={authEnabled}
-                disabled={isLoading}
-                id="tailscale-auth-enabled"
-                onCheckedChange={(checked) => setAuthEnabled(Boolean(checked))}
-              />
-            </div>
-
-            <div className="max-w-sm space-y-1.5">
-              <label className="font-medium text-sm" htmlFor="tailscale-auto-provision-role">
-                {t('settings.autoProvisionRoleLabel')}
-              </label>
-              <Select
-                items={{
-                  [AUTO_PROVISION_DISABLED_VALUE]: t('settings.autoProvisionDisabled'),
-                  member: t('settings.autoProvisionMember')
-                }}
-                onValueChange={(value) => {
-                  setAutoProvisionRole(!value || value === AUTO_PROVISION_DISABLED_VALUE ? '' : value)
-                }}
-                value={autoProvisionRole || AUTO_PROVISION_DISABLED_VALUE}
-              >
-                <SelectTrigger
-                  aria-label={t('settings.autoProvisionRoleLabel')}
-                  className="w-full"
-                  id="tailscale-auto-provision-role"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={AUTO_PROVISION_DISABLED_VALUE}>{t('settings.autoProvisionDisabled')}</SelectItem>
-                  <SelectItem value="member">{t('settings.autoProvisionMember')}</SelectItem>
-                </SelectContent>
-              </Select>
-              <p className="text-muted-foreground text-xs">{t('settings.autoProvisionHint')}</p>
-            </div>
-          </div>
-
-          {testResult && (
-            <output
-              className={`block space-y-2 rounded-md border px-3 py-2.5 text-xs ${
-                testResult.success
-                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                  : 'border-destructive/30 bg-destructive/10 text-destructive'
-              }`}
-            >
-              <div className="flex items-center gap-2">
-                {testResult.success ? (
-                  <CheckCircle2 aria-hidden="true" className="size-4 shrink-0" />
-                ) : (
-                  <XCircle aria-hidden="true" className="size-4 shrink-0" />
-                )}
-                <span>
-                  {testResult.success
-                    ? `${t('settings.testSuccess', { count: testResult.device_count })} — ${testResult.message}`
-                    : testResult.message}
-                </span>
-              </div>
-              {(testResult.auth_mode ||
-                typeof testResult.can_mint_auth_keys === 'boolean' ||
-                testResult.resolved_headscale_user) && (
-                <div className="flex flex-wrap items-center gap-1.5 pl-6">
-                  {testResult.auth_mode && (
-                    <Badge className="font-mono text-[10px]" variant="outline">
-                      {t('settings.testDiagAuthMode', {
-                        mode:
-                          testResult.auth_mode === 'oauth'
-                            ? t('settings.authModeOauth')
-                            : t('settings.authModeApiKey')
-                      })}
-                    </Badge>
-                  )}
-                  {typeof testResult.can_mint_auth_keys === 'boolean' && (
-                    <Badge
-                      className={cn(
-                        'text-[10px]',
-                        testResult.can_mint_auth_keys
-                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-800 dark:text-emerald-300'
-                          : 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300'
-                      )}
-                      variant="outline"
-                    >
-                      {testResult.can_mint_auth_keys
-                        ? t('settings.testDiagCanMintYes')
-                        : t('settings.testDiagCanMintNo')}
-                    </Badge>
-                  )}
-                  {testResult.resolved_headscale_user && (
-                    <Badge className="font-mono text-[10px]" variant="outline">
-                      {t('settings.testDiagHeadscaleUser', { user: testResult.resolved_headscale_user })}
-                    </Badge>
-                  )}
-                </div>
               )}
-            </output>
-          )}
 
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <Button
-              disabled={isLoading || testMutation.isPending}
-              onClick={handleTestConnection}
-              size="sm"
-              type="button"
-              variant="outline"
-            >
-              <PlugZap aria-hidden="true" className="mr-1.5 size-4" />
-              {testMutation.isPending ? t('settings.testingConnection') : t('settings.testConnection')}
-            </Button>
-            <Button disabled={!config || isLoading || saveMutation.isPending} size="sm" type="submit">
-              <Save aria-hidden="true" className="mr-1.5 size-4" />
-              {saveMutation.isPending ? t('settings.saving') : t('settings.save')}
-            </Button>
-          </div>
-        </form>
-      </CardContent>
+              <Separator />
+
+              <TailscaleServeAuthFields
+                authEnabled={authEnabled}
+                autoProvisionRole={autoProvisionRole}
+                isLoading={isLoading}
+                onAuthEnabledChange={setAuthEnabled}
+                onAutoProvisionRoleChange={setAutoProvisionRole}
+                t={t}
+              />
+
+              {testResult && <TailscaleConnectionTestOutput t={t} testResult={testResult} />}
+
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <Button
+                  disabled={isLoading || testMutation.isPending}
+                  onClick={handleTestConnection}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  <PlugZap aria-hidden="true" className="mr-1.5 size-4" />
+                  {testMutation.isPending ? t('settings.testingConnection') : t('settings.testConnection')}
+                </Button>
+                <Button disabled={!config || isLoading || saveMutation.isPending} size="sm" type="submit">
+                  <Save aria-hidden="true" className="mr-1.5 size-4" />
+                  {saveMutation.isPending ? t('settings.saving') : t('settings.save')}
+                </Button>
+              </div>
+            </form>
+          </CardContent>
         </CollapsibleContent>
       </Collapsible>
     </Card>

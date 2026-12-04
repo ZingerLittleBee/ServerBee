@@ -55,6 +55,62 @@ function formatDeviceLastSeen(
   return t('peers.daysAgo', { count: days })
 }
 
+function TailnetDeviceActionsCell({
+  device,
+  onAddDevice,
+  onReviewKnock,
+  onSshDeploy,
+  sshDeployEnabled,
+  sshEligible,
+  t
+}: {
+  device: TailnetDeviceItem
+  onAddDevice?: (device: TailnetDeviceItem) => void
+  onReviewKnock?: (device: TailnetDeviceItem) => void
+  onSshDeploy?: (device: TailnetDeviceItem) => void
+  sshDeployEnabled: boolean
+  sshEligible: boolean
+  t: TranslateFn
+}) {
+  if (device.matched_server_id) {
+    return <TableCell className="text-right" />
+  }
+
+  if (device.pending_knock_id) {
+    return (
+      <TableCell className="text-right">
+        <Button
+          className="border-amber-500/40 bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 dark:text-amber-400"
+          onClick={() => onReviewKnock?.(device)}
+          size="xs"
+          type="button"
+          variant="outline"
+        >
+          <Bell aria-hidden="true" className="size-3" />
+          {t('settings.devices.approveAction')}
+        </Button>
+      </TableCell>
+    )
+  }
+
+  return (
+    <TableCell className="text-right">
+      <div className="flex items-center justify-end gap-1.5">
+        {sshEligible && sshDeployEnabled && onSshDeploy && (
+          <Button onClick={() => onSshDeploy(device)} size="xs" type="button">
+            <Zap aria-hidden="true" className="size-3" />
+            {t('settings.devices.sshDeployAction')}
+          </Button>
+        )}
+        <Button onClick={() => onAddDevice?.(device)} size="xs" type="button" variant="outline">
+          <Plus aria-hidden="true" className="size-3" />
+          {t('settings.devices.addAsServer')}
+        </Button>
+      </div>
+    </TableCell>
+  )
+}
+
 function TailnetDeviceRow({
   device,
   isAdmin,
@@ -97,10 +153,7 @@ function TailnetDeviceRow({
                 </Badge>
               )}
               {sshEligible && (
-                <Badge
-                  className="border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-400"
-                  variant="outline"
-                >
+                <Badge className="border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-400" variant="outline">
                   <Zap aria-hidden="true" className="size-3" />
                   {t('settings.devices.sshReadyBadge')}
                 </Badge>
@@ -173,34 +226,15 @@ function TailnetDeviceRow({
       </TableCell>
 
       {isAdmin && (
-        <TableCell className="text-right">
-          {!device.matched_server_id &&
-            (device.pending_knock_id ? (
-              <Button
-                className="border-amber-500/40 bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 dark:text-amber-400"
-                onClick={() => onReviewKnock?.(device)}
-                size="xs"
-                type="button"
-                variant="outline"
-              >
-                <Bell aria-hidden="true" className="size-3" />
-                {t('settings.devices.approveAction')}
-              </Button>
-            ) : (
-              <div className="flex items-center justify-end gap-1.5">
-                {sshEligible && sshDeployEnabled && onSshDeploy && (
-                  <Button onClick={() => onSshDeploy(device)} size="xs" type="button">
-                    <Zap aria-hidden="true" className="size-3" />
-                    {t('settings.devices.sshDeployAction')}
-                  </Button>
-                )}
-                <Button onClick={() => onAddDevice?.(device)} size="xs" type="button" variant="outline">
-                  <Plus aria-hidden="true" className="size-3" />
-                  {t('settings.devices.addAsServer')}
-                </Button>
-              </div>
-            ))}
-        </TableCell>
+        <TailnetDeviceActionsCell
+          device={device}
+          onAddDevice={onAddDevice}
+          onReviewKnock={onReviewKnock}
+          onSshDeploy={onSshDeploy}
+          sshDeployEnabled={sshDeployEnabled}
+          sshEligible={sshEligible}
+          t={t}
+        />
       )}
     </TableRow>
   )
@@ -276,9 +310,7 @@ export function TailscaleDevicesSection({
                 {t('settings.sourceLocalApi')}
               </Badge>
             )}
-            {overview.source === 'control_api' && (
-              <Badge variant="secondary">{t('settings.sourceControlApi')}</Badge>
-            )}
+            {overview.source === 'control_api' && <Badge variant="secondary">{t('settings.sourceControlApi')}</Badge>}
           </div>
           <p className="text-muted-foreground text-xs">
             {t('settings.overviewSubtitle', {

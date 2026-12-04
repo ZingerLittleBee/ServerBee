@@ -221,6 +221,112 @@
         ]
       }
     },
+    "/api/agent/tailscale-knock": {
+      "post": {
+        "tags": [
+          "agent"
+        ],
+        "operationId": "tailscale_knock",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TailscaleKnockRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Tailscale knock verified via LocalAPI WhoIs and queued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TailscaleKnockResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid proposed_run_token"
+          },
+          "403": {
+            "description": "Direct Tailnet connection or WhoIs verification failed"
+          },
+          "404": {
+            "description": "Tailscale discovery is disabled"
+          },
+          "429": {
+            "description": "Rate limit exceeded or discovery inbox full"
+          },
+          "503": {
+            "description": "Local tailscaled socket unavailable"
+          }
+        }
+      }
+    },
+    "/api/agent/tailscale-knock/{knock_id}/wait": {
+      "get": {
+        "tags": [
+          "agent"
+        ],
+        "operationId": "tailscale_knock_wait",
+        "parameters": [
+          {
+            "name": "knock_id",
+            "in": "path",
+            "description": "Tailscale knock ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "timeout_secs",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current knock decision state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TailscaleKnockWaitResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid knock secret"
+          },
+          "403": {
+            "description": "Direct Tailnet connection or WhoIs identity mismatch"
+          },
+          "404": {
+            "description": "Knock not found or discovery disabled"
+          },
+          "503": {
+            "description": "Local tailscaled socket unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
     "/api/alert-events": {
       "get": {
         "tags": [
@@ -7449,6 +7555,93 @@
         }
       }
     },
+    "/api/tailscale/bare-metal-script": {
+      "post": {
+        "tags": [
+          "tailscale"
+        ],
+        "operationId": "generate_tailscale_bare_metal_script",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerateBareMetalScriptRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "One-time bare-metal Tailscale + Agent installer command issued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerateBareMetalScriptResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required or OAuth scope missing"
+          },
+          "409": {
+            "description": "Server limit reached"
+          },
+          "422": {
+            "description": "Control API not configured, invalid parameters, missing tagOwners, or unresolved Headscale user"
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "api_key": []
+          },
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/tailscale/companion-pairing": {
+      "post": {
+        "tags": [
+          "tailscale"
+        ],
+        "operationId": "create_tailscale_companion_pairing",
+        "responses": {
+          "200": {
+            "description": "iOS-compatible Tailnet QR pairing payload generated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TailscaleCompanionPairingResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "422": {
+            "description": "No Tailnet server URL available"
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "api_key": []
+          },
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
     "/api/tailscale/config": {
       "get": {
         "tags": [
@@ -7528,6 +7721,346 @@
         ]
       }
     },
+    "/api/tailscale/discoveries": {
+      "get": {
+        "tags": [
+          "tailscale"
+        ],
+        "operationId": "list_tailscale_discoveries",
+        "responses": {
+          "200": {
+            "description": "Pending Tailscale agent knock discovery inbox",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TailscaleDiscoveryListResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required"
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "api_key": []
+          },
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/tailscale/discoveries/batch-approve": {
+      "post": {
+        "tags": [
+          "tailscale"
+        ],
+        "operationId": "batch_approve_tailscale_discoveries",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchApproveTailscaleKnocksRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Batch approval results (conflicting nodes are skipped)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchApproveTailscaleKnocksResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required"
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "api_key": []
+          },
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/tailscale/discoveries/{knock_id}/approve": {
+      "post": {
+        "tags": [
+          "tailscale"
+        ],
+        "operationId": "approve_tailscale_discovery",
+        "parameters": [
+          {
+            "name": "knock_id",
+            "in": "path",
+            "description": "Tailscale knock ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveTailscaleKnockRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Tailscale discovery approved and server admitted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApproveTailscaleKnockResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required"
+          },
+          "404": {
+            "description": "Knock or target server not found"
+          },
+          "409": {
+            "description": "Server limit reached or knock in progress"
+          },
+          "410": {
+            "description": "Knock expired or already decided"
+          },
+          "422": {
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "api_key": []
+          },
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/tailscale/discoveries/{knock_id}/reject": {
+      "post": {
+        "tags": [
+          "tailscale"
+        ],
+        "operationId": "reject_tailscale_discovery",
+        "parameters": [
+          {
+            "name": "knock_id",
+            "in": "path",
+            "description": "Tailscale knock ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RejectTailscaleKnockRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Tailscale discovery rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RejectTailscaleKnockResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required"
+          },
+          "404": {
+            "description": "Knock not found"
+          },
+          "410": {
+            "description": "Knock expired or already decided"
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "api_key": []
+          },
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/tailscale/local/login": {
+      "post": {
+        "tags": [
+          "tailscale"
+        ],
+        "operationId": "start_local_tailscale_login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LocalTailscaleLoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Interactive local tailscaled login status and AuthURL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalTailscaleLoginResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "tailscaled socket not found"
+          },
+          "403": {
+            "description": "Admin role or tailscaled operator permission required"
+          },
+          "422": {
+            "description": "Invalid control_url or hostname"
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "api_key": []
+          },
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/tailscale/local/serve": {
+      "post": {
+        "tags": [
+          "tailscale"
+        ],
+        "operationId": "configure_local_tailscale_serve",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfigureLocalTailscaleServeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Local tailscaled HTTPS Serve configuration updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigureLocalTailscaleServeResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "tailscaled socket not found"
+          },
+          "403": {
+            "description": "Admin role or writable tailscaled socket required"
+          },
+          "409": {
+            "description": "Concurrent serve-config ETag conflict"
+          },
+          "422": {
+            "description": "HTTPS certificates unavailable or tailscaled not running"
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "api_key": []
+          },
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/tailscale/local/status": {
+      "get": {
+        "tags": [
+          "tailscale"
+        ],
+        "operationId": "get_local_tailscale_status",
+        "responses": {
+          "200": {
+            "description": "Local tailscaled daemon status and socket permissions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalTailscaleStatusResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "api_key": []
+          },
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
     "/api/tailscale/overview": {
       "get": {
         "tags": [
@@ -7544,6 +8077,209 @@
                 }
               }
             }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "api_key": []
+          },
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/tailscale/ssh-deploy": {
+      "post": {
+        "tags": [
+          "tailscale"
+        ],
+        "operationId": "start_tailscale_ssh_deploy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartTailscaleSshDeployRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Tailscale SSH remote agent deployment started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartTailscaleSshDeployResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required or ssh_deploy_disabled"
+          },
+          "409": {
+            "description": "Deployment already running for this device or server limit reached"
+          },
+          "422": {
+            "description": "Device not ready or invalid parameters"
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "api_key": []
+          },
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/tailscale/ssh-deploy/{job_id}": {
+      "get": {
+        "tags": [
+          "tailscale"
+        ],
+        "operationId": "get_tailscale_ssh_deploy",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "description": "SSH deploy job ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tailscale SSH deployment job status and redacted log snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TailscaleSshDeployJobResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required"
+          },
+          "404": {
+            "description": "Job not found"
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "api_key": []
+          },
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/tailscale/ssh-deploy/{job_id}/cancel": {
+      "post": {
+        "tags": [
+          "tailscale"
+        ],
+        "operationId": "cancel_tailscale_ssh_deploy",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "description": "SSH deploy job ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tailscale SSH deployment cancelled and unconsumed enrollment offer revoked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelTailscaleSshDeployResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required"
+          },
+          "404": {
+            "description": "Job not found"
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "api_key": []
+          },
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/api/tailscale/ssh-deploy/{job_id}/stream": {
+      "get": {
+        "tags": [
+          "tailscale"
+        ],
+        "operationId": "stream_tailscale_ssh_deploy",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "description": "SSH deploy job ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since_seq",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Server-Sent Events stream of SSH deployment status, redacted logs, and completion",
+            "content": {
+              "text/event-stream": {}
+            }
+          },
+          "403": {
+            "description": "Admin role required"
+          },
+          "404": {
+            "description": "Job not found"
           }
         },
         "security": [
@@ -9438,6 +10174,73 @@
           }
         }
       },
+      "ApproveTailscaleKnockRequest": {
+        "type": "object",
+        "properties": {
+          "expected_sas_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remark": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "target_server_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ApproveTailscaleKnockResponse": {
+        "type": "object",
+        "required": [
+          "knock_id",
+          "server_id",
+          "server_name",
+          "mode"
+        ],
+        "properties": {
+          "knock_id": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "server_id": {
+            "type": "string"
+          },
+          "server_name": {
+            "type": "string"
+          }
+        }
+      },
       "AsnDownloadResponse": {
         "type": "object",
         "required": [
@@ -9654,6 +10457,68 @@
           }
         }
       },
+      "BatchApproveFailure": {
+        "type": "object",
+        "required": [
+          "knock_id",
+          "reason"
+        ],
+        "properties": {
+          "knock_id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "BatchApproveTailscaleKnocksRequest": {
+        "type": "object",
+        "required": [
+          "knock_ids"
+        ],
+        "properties": {
+          "group_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "knock_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "BatchApproveTailscaleKnocksResponse": {
+        "type": "object",
+        "required": [
+          "approved",
+          "failed"
+        ],
+        "properties": {
+          "approved": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApproveTailscaleKnockResponse"
+            }
+          },
+          "failed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BatchApproveFailure"
+            }
+          }
+        }
+      },
       "BatchDeleteRequest": {
         "type": "object",
         "required": [
@@ -9775,6 +10640,25 @@
           }
         }
       },
+      "CancelTailscaleSshDeployResponse": {
+        "type": "object",
+        "required": [
+          "job_id",
+          "status",
+          "cancelled"
+        ],
+        "properties": {
+          "cancelled": {
+            "type": "boolean"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
       "ChangePasswordRequest": {
         "type": "object",
         "required": [
@@ -9813,6 +10697,48 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "ConfigureLocalTailscaleServeRequest": {
+        "type": "object",
+        "required": [
+          "enable"
+        ],
+        "properties": {
+          "enable": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ConfigureLocalTailscaleServeResponse": {
+        "type": "object",
+        "required": [
+          "serve_https_active",
+          "fallback_command",
+          "message"
+        ],
+        "properties": {
+          "cert_domain": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fallback_command": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "serve_https_active": {
+            "type": "boolean"
+          },
+          "server_tailnet_url": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -10738,6 +11664,105 @@
           "Symlink"
         ]
       },
+      "GenerateBareMetalScriptRequest": {
+        "type": "object",
+        "properties": {
+          "capabilities": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "group_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hostname": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "onboarding_mode": {
+            "type": "string"
+          },
+          "remark": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "server_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "server_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "GenerateBareMetalScriptResponse": {
+        "type": "object",
+        "required": [
+          "command",
+          "expires_at",
+          "onboarding_mode",
+          "provider",
+          "tailnet_server_url",
+          "tags"
+        ],
+        "properties": {
+          "auth_key_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "command": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "onboarding_mode": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "server_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tailnet_server_url": {
+            "type": "string"
+          }
+        }
+      },
       "GeoIpDownloadResponse": {
         "type": "object",
         "required": [
@@ -11117,6 +12142,200 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "LocalTailscaleLoginRequest": {
+        "type": "object",
+        "properties": {
+          "control_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hostname": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "LocalTailscaleLoginResponse": {
+        "type": "object",
+        "required": [
+          "backend_state",
+          "already_running"
+        ],
+        "properties": {
+          "already_running": {
+            "type": "boolean"
+          },
+          "auth_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "backend_state": {
+            "type": "string"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "LocalTailscaleSelfNode": {
+        "type": "object",
+        "required": [
+          "hostname",
+          "tailscale_ips",
+          "tags",
+          "online",
+          "https_ready"
+        ],
+        "properties": {
+          "dns_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "https_ready": {
+            "type": "boolean"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "stable_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tailnet_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tailscale_ips": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "LocalTailscaleStatusResponse": {
+        "type": "object",
+        "required": [
+          "socket_detected",
+          "socket_writable",
+          "backend_state",
+          "discovery_enabled",
+          "peer_count",
+          "online_peer_count",
+          "pending_knocks_count"
+        ],
+        "properties": {
+          "auth_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "backend_state": {
+            "type": "string"
+          },
+          "cert_domains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "discovery_enabled": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "knock_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "online_peer_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "peer_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "pending_knocks_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "self_node": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LocalTailscaleSelfNode"
+              }
+            ]
+          },
+          "serve_can_configure": {
+            "type": "boolean"
+          },
+          "serve_fallback_command": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "serve_https_active": {
+            "type": "boolean"
+          },
+          "server_tailnet_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "socket_detected": {
+            "type": "boolean"
+          },
+          "socket_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "socket_writable": {
+            "type": "boolean"
+          },
+          "ssh_deploy_enabled": {
+            "type": "boolean"
           }
         }
       },
@@ -13048,6 +14267,32 @@
           }
         }
       },
+      "RejectTailscaleKnockRequest": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "RejectTailscaleKnockResponse": {
+        "type": "object",
+        "required": [
+          "knock_id",
+          "rejected"
+        ],
+        "properties": {
+          "knock_id": {
+            "type": "string"
+          },
+          "rejected": {
+            "type": "boolean"
+          }
+        }
+      },
       "RenewalInput": {
         "type": "object",
         "properties": {
@@ -14419,6 +15664,114 @@
           }
         }
       },
+      "SshDeployLogLine": {
+        "type": "object",
+        "required": [
+          "seq",
+          "timestamp",
+          "stream",
+          "text"
+        ],
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "stream": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": "string"
+          }
+        }
+      },
+      "StartTailscaleSshDeployRequest": {
+        "type": "object",
+        "required": [
+          "device_id"
+        ],
+        "properties": {
+          "capabilities": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "group_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remark": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ssh_user": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "StartTailscaleSshDeployResponse": {
+        "type": "object",
+        "required": [
+          "job_id",
+          "status",
+          "target_hostname",
+          "target_ip",
+          "ssh_user"
+        ],
+        "properties": {
+          "job_id": {
+            "type": "string"
+          },
+          "server_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ssh_user": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "target_hostname": {
+            "type": "string"
+          },
+          "target_ip": {
+            "type": "string"
+          }
+        }
+      },
       "StatRequest": {
         "type": "object",
         "required": [
@@ -14679,6 +16032,25 @@
               "null"
             ]
           },
+          "pending_knock_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ssh_host_keys_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ssh_ready": {
+            "type": "boolean"
+          },
+          "stable_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "tags": {
             "type": "array",
             "items": {
@@ -14729,7 +16101,20 @@
             "type": "integer",
             "minimum": 0
           },
+          "local_backend_state": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "local_socket_detected": {
+            "type": "boolean"
+          },
           "online_devices": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "pending_knocks_count": {
             "type": "integer",
             "minimum": 0
           },
@@ -14741,6 +16126,12 @@
               "string",
               "null"
             ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "ssh_deploy_enabled": {
+            "type": "boolean"
           },
           "tailnet": {
             "type": "string"
@@ -14761,7 +16152,16 @@
           "has_api_key",
           "preferred_server_url",
           "auth_enabled",
-          "auto_provision_role"
+          "auto_provision_role",
+          "discovery_enabled",
+          "ssh_deploy_enabled",
+          "ssh_default_user",
+          "ssh_install_script_custom",
+          "auth_mode",
+          "oauth_client_id",
+          "has_oauth_client_secret",
+          "bare_metal_default_tags",
+          "headscale_user"
         ],
         "properties": {
           "api_base_url": {
@@ -14770,8 +16170,20 @@
           "auth_enabled": {
             "type": "boolean"
           },
+          "auth_mode": {
+            "type": "string"
+          },
           "auto_provision_role": {
             "type": "string"
+          },
+          "bare_metal_default_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "discovery_enabled": {
+            "type": "boolean"
           },
           "enabled": {
             "type": "boolean"
@@ -14779,14 +16191,72 @@
           "has_api_key": {
             "type": "boolean"
           },
+          "has_oauth_client_secret": {
+            "type": "boolean"
+          },
+          "headscale_user": {
+            "type": "string"
+          },
+          "oauth_client_id": {
+            "type": "string"
+          },
           "preferred_server_url": {
             "type": "string"
           },
           "provider": {
             "type": "string"
           },
+          "ssh_default_user": {
+            "type": "string"
+          },
+          "ssh_deploy_enabled": {
+            "type": "boolean"
+          },
+          "ssh_install_script_custom": {
+            "type": "boolean"
+          },
           "tailnet": {
             "type": "string"
+          }
+        }
+      },
+      "TailscaleCompanionPairingResponse": {
+        "type": "object",
+        "required": [
+          "code",
+          "expires_in_secs",
+          "server_url",
+          "qr_payload",
+          "https_ready"
+        ],
+        "properties": {
+          "ats_warning": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code": {
+            "type": "string"
+          },
+          "expires_in_secs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "https_ready": {
+            "type": "boolean"
+          },
+          "qr_payload": {
+            "type": "string"
+          },
+          "server_url": {
+            "type": "string"
+          },
+          "tailnet_name": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -14798,6 +16268,12 @@
           "message"
         ],
         "properties": {
+          "auth_mode": {
+            "type": "string"
+          },
+          "can_mint_auth_keys": {
+            "type": "boolean"
+          },
           "device_count": {
             "type": "integer",
             "minimum": 0
@@ -14805,8 +16281,266 @@
           "message": {
             "type": "string"
           },
+          "resolved_headscale_user": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "success": {
             "type": "boolean"
+          }
+        }
+      },
+      "TailscaleDiscoveryItem": {
+        "type": "object",
+        "required": [
+          "knock_id",
+          "stable_id",
+          "hostname",
+          "remote_addr",
+          "tags",
+          "sas_code",
+          "created_at",
+          "expires_at",
+          "conflict_server_online"
+        ],
+        "properties": {
+          "agent_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "arch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "capabilities": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "conflict_server_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "conflict_server_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "conflict_server_online": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "dns_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "knock_id": {
+            "type": "string"
+          },
+          "os": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remote_addr": {
+            "type": "string"
+          },
+          "sas_code": {
+            "type": "string"
+          },
+          "stable_id": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tailscale_ipv4": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tailscale_ipv6": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "user_display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "user_login": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "TailscaleDiscoveryListResponse": {
+        "type": "object",
+        "required": [
+          "discovery_enabled",
+          "items"
+        ],
+        "properties": {
+          "discovery_enabled": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TailscaleDiscoveryItem"
+            }
+          }
+        }
+      },
+      "TailscaleKnockRequest": {
+        "type": "object",
+        "required": [
+          "proposed_run_token"
+        ],
+        "properties": {
+          "agent_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "arch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "capabilities": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "os": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "proposed_run_token": {
+            "type": "string"
+          }
+        }
+      },
+      "TailscaleKnockResponse": {
+        "type": "object",
+        "required": [
+          "knock_id",
+          "knock_secret",
+          "sas_code",
+          "verified_ip",
+          "expires_at",
+          "poll_interval_secs"
+        ],
+        "properties": {
+          "already_approved": {
+            "type": "boolean"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "knock_id": {
+            "type": "string"
+          },
+          "knock_secret": {
+            "type": "string"
+          },
+          "poll_interval_secs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sas_code": {
+            "type": "string"
+          },
+          "server_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "server_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "verified_ip": {
+            "type": "string"
+          }
+        }
+      },
+      "TailscaleKnockWaitResponse": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "server_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "server_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
           }
         }
       },
@@ -14965,6 +16699,93 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "TailscaleSshDeployJobResponse": {
+        "type": "object",
+        "required": [
+          "job_id",
+          "device_id",
+          "target_hostname",
+          "target_ip",
+          "ssh_user",
+          "server_name",
+          "status",
+          "created_at",
+          "updated_at",
+          "logs"
+        ],
+        "properties": {
+          "check_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "exit_code": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "logs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SshDeployLogLine"
+            }
+          },
+          "server_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "server_name": {
+            "type": "string"
+          },
+          "ssh_user": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "target_hostname": {
+            "type": "string"
+          },
+          "target_ip": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
           }
         }
       },
@@ -15288,6 +17109,30 @@
             ]
           },
           "api_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "auth_mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "headscale_user": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "oauth_client_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "oauth_client_secret": {
             "type": [
               "string",
               "null"
@@ -16563,14 +18408,53 @@
               "null"
             ]
           },
+          "auth_mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "auto_provision_role": {
             "type": [
               "string",
               "null"
             ]
           },
+          "bare_metal_default_tags": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "discovery_enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "enabled": {
             "type": "boolean"
+          },
+          "headscale_user": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "oauth_client_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "oauth_client_secret": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "preferred_server_url": {
             "type": [
@@ -16580,6 +18464,18 @@
           },
           "provider": {
             "type": "string"
+          },
+          "ssh_default_user": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ssh_deploy_enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "tailnet": {
             "type": "string"

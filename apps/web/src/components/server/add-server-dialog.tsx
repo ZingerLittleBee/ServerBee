@@ -15,6 +15,7 @@ import { TailscaleDiscoveryTab } from '@/components/server/tailscale-discovery-t
 import { TailscaleSshDeployPanel } from '@/components/server/tailscale-ssh-deploy-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { buttonVariants } from '@/components/ui/button-variants'
 import { Calendar } from '@/components/ui/calendar'
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -351,16 +352,14 @@ function AddServerIssuedView({
                 })}
               </span>
             </div>
-            <Button
-              nativeButton={false}
+            <a
+              className={buttonVariants({ size: 'xs', variant: 'outline' })}
+              href={`/servers/${serverId}?range=realtime`}
               onClick={onClose}
-              render={<a href={`/servers/${serverId}?range=realtime`} />}
-              size="xs"
-              variant="outline"
             >
               {t('add_server.view_server', { defaultValue: 'View server' })}
               <ExternalLink aria-hidden="true" className="size-3" />
-            </Button>
+            </a>
           </div>
         ) : (
           <div className="flex items-center justify-between gap-3 rounded-lg border bg-muted/40 px-3.5 py-2.5 text-muted-foreground text-xs">
@@ -621,6 +620,191 @@ function AddServerBillingFields({
   )
 }
 
+function resolveRawTailnetUrl(
+  tailscaleOverview?: TailnetOverviewResponse,
+  localStatus?: LocalTailscaleStatusResponse
+): string {
+  if (typeof tailscaleOverview?.server_tailnet_url === 'string' && tailscaleOverview.server_tailnet_url.trim()) {
+    return tailscaleOverview.server_tailnet_url
+  }
+  if (typeof localStatus?.server_tailnet_url === 'string') {
+    return localStatus.server_tailnet_url
+  }
+  return ''
+}
+
+function AddServerModeTabs({
+  activeTab,
+  isAdmin,
+  onSelectTab,
+  pendingKnocksCount,
+  t
+}: {
+  activeTab: 'baremetal' | 'manual' | 'tailscale'
+  isAdmin: boolean
+  onSelectTab: (tab: 'baremetal' | 'manual' | 'tailscale') => void
+  pendingKnocksCount: number
+  t: TFunction
+}) {
+  return (
+    <Tabs onValueChange={(value) => onSelectTab(value as 'baremetal' | 'manual' | 'tailscale')} value={activeTab}>
+      <TabsList className="w-full">
+        <TabsTrigger value="tailscale">
+          <Network aria-hidden="true" className="size-3.5" />
+          <span>{t('add_server.tab_tailscale', { defaultValue: 'Tailscale Discovery' })}</span>
+          {pendingKnocksCount > 0 && (
+            <Badge
+              className="ml-1 h-4 border-amber-500/40 bg-amber-500/15 px-1.5 text-[10px] text-amber-800 tabular-nums dark:text-amber-300"
+              variant="outline"
+            >
+              {pendingKnocksCount}
+            </Badge>
+          )}
+        </TabsTrigger>
+        {isAdmin && (
+          <TabsTrigger value="baremetal">
+            <Box aria-hidden="true" className="size-3.5" />
+            <span>{t('add_server.tab_bare_metal', { defaultValue: 'Bare-Metal (2-in-1)' })}</span>
+          </TabsTrigger>
+        )}
+        <TabsTrigger value="manual">
+          <Plus aria-hidden="true" className="size-3.5" />
+          <span>{t('add_server.tab_manual', { defaultValue: 'Manual' })}</span>
+        </TabsTrigger>
+      </TabsList>
+    </Tabs>
+  )
+}
+
+function AddServerReplayView({
+  isPending,
+  onClose,
+  onReplaceOffer,
+  replayOffer,
+  serverId,
+  t
+}: {
+  isPending: boolean
+  onClose: () => void
+  onReplaceOffer: (offerId: string) => void
+  replayOffer: CreateServerResponse['outstanding_offer']
+  serverId: string
+  t: TFunction
+}) {
+  return (
+    <>
+      <DialogBody className="space-y-4">
+        <p className="text-muted-foreground text-sm">{t('add_server.replayed', { serverId })}</p>
+        {replayOffer ? (
+          <div className="space-y-3 rounded-md border border-amber-500/40 bg-amber-500/5 p-4">
+            <p className="text-amber-700 text-sm dark:text-amber-400">{t('add_server.replay_code_lost')}</p>
+            <Button disabled={isPending} onClick={() => onReplaceOffer(replayOffer.id)} type="button">
+              {t('add_server.replace_offer')}
+            </Button>
+          </div>
+        ) : (
+          <p className="text-muted-foreground text-sm">{t('add_server.replay_no_offer')}</p>
+        )}
+      </DialogBody>
+      <DialogFooter>
+        <Button onClick={onClose} type="button">
+          {t('add_server.done')}
+        </Button>
+      </DialogFooter>
+    </>
+  )
+}
+
+function AddServerManualForm({
+  dispatch,
+  groups,
+  isPending,
+  onBackToTailscale,
+  onClose,
+  onResetCaps,
+  onSelectAllCaps,
+  onSelectNoCaps,
+  onSubmit,
+  onToggleCap,
+  state,
+  submitDisabled,
+  t,
+  tailnetServerUrl
+}: {
+  dispatch: (action: AddServerFormAction) => void
+  groups?: ServerGroup[]
+  isPending: boolean
+  onBackToTailscale: () => void
+  onClose: () => void
+  onResetCaps: () => void
+  onSelectAllCaps: () => void
+  onSelectNoCaps: () => void
+  onSubmit: (e?: FormEvent) => void
+  onToggleCap: (key: string) => void
+  state: AddServerFormState
+  submitDisabled: boolean
+  t: TFunction
+  tailnetServerUrl: string
+}) {
+  return (
+    <form className="flex min-h-0 flex-1 flex-col gap-4" onSubmit={onSubmit}>
+      <DialogBody className="space-y-4">
+        {state.prefilledFromTailscale ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-xs">
+            <div className="min-w-0 space-y-0.5">
+              <p className="font-medium text-emerald-700 dark:text-emerald-400">
+                {t('add_server.prefilled_banner_title', {
+                  defaultValue: 'Prefilled from Tailnet device'
+                })}
+              </p>
+              {tailnetServerUrl && state.useTailnetUrl && (
+                <p className="truncate font-mono text-[11px] text-muted-foreground">
+                  {t('add_server.prefilled_tailnet_url', {
+                    defaultValue: 'Tailnet Server URL enabled: {{url}}',
+                    url: tailnetServerUrl
+                  })}
+                </p>
+              )}
+            </div>
+            <Button onClick={onBackToTailscale} size="xs" type="button" variant="ghost">
+              <ArrowLeft aria-hidden="true" className="size-3" />
+              {t('add_server.back_to_tailscale', { defaultValue: 'Back to Tailscale' })}
+            </Button>
+          </div>
+        ) : (
+          <p className="text-muted-foreground text-sm">{t('add_server.description')}</p>
+        )}
+
+        <AddServerBasicFields dispatch={dispatch} groups={groups} state={state} t={t} />
+        <AddServerBillingFields dispatch={dispatch} state={state} t={t} />
+        <AgentCapabilityPicker
+          hintKey="add_server.caps_hint"
+          idPrefix="add-server-cap"
+          labelKey="add_server.caps_label"
+          onReset={onResetCaps}
+          onSelectAll={onSelectAllCaps}
+          onSelectNone={onSelectNoCaps}
+          onToggle={onToggleCap}
+          selected={state.selectedCaps}
+          t={t}
+        />
+
+        <p className="text-muted-foreground text-xs">{t('add_server.ttl_tip')}</p>
+      </DialogBody>
+
+      <DialogFooter>
+        <Button onClick={onClose} type="button" variant="outline">
+          {t('common:cancel')}
+        </Button>
+        <Button className={cn(isPending && 'pointer-events-none opacity-70')} disabled={submitDisabled} type="submit">
+          <Plus className="size-4" />
+          {isPending ? t('add_server.generating') : t('add_server.generate')}
+        </Button>
+      </DialogFooter>
+    </form>
+  )
+}
+
 export function AddServerDialog({
   initialPrefill = null,
   initialTab,
@@ -732,9 +916,7 @@ export function AddServerDialog({
     mutationFn: (body: CreateServerRequest) => api.post<CreateServerResponse>('/api/servers', body),
     onSuccess: async (data) => {
       dispatch({ type: 'setIssued', value: data })
-      try {
-        await refreshServerCatalog(queryClient)
-      } catch {}
+      await refreshServerCatalog(queryClient).catch(() => undefined)
     },
     onError: (err: unknown) => {
       toast.error(t('add_server.generate_failed'), {
@@ -773,12 +955,7 @@ export function AddServerDialog({
   })
 
   const origin = typeof window !== 'undefined' ? window.location.origin : ''
-  const rawTailnetUrl =
-    typeof tailscaleOverview?.server_tailnet_url === 'string' && tailscaleOverview.server_tailnet_url.trim()
-      ? tailscaleOverview.server_tailnet_url
-      : typeof localStatus?.server_tailnet_url === 'string'
-        ? localStatus.server_tailnet_url
-        : ''
+  const rawTailnetUrl = resolveRawTailnetUrl(tailscaleOverview, localStatus)
   const tailnetServerUrl = rawTailnetUrl.trim().replace(TRAILING_SLASHES_RE, '')
   const effectiveServerUrl = state.useTailnetUrl && tailnetServerUrl ? tailnetServerUrl : origin
   const capabilitySelection = resolveAgentCapabilitySelection(state.selectedCaps)
@@ -795,10 +972,12 @@ export function AddServerDialog({
   const selectNoCaps = () => dispatch({ type: 'setCaps', value: new Set() })
 
   const copy = async (value: string) => {
-    try {
-      await navigator.clipboard.writeText(value)
-      toast.success(t('add_server.copied'))
-    } catch {}
+    await navigator.clipboard.writeText(value).then(
+      () => {
+        toast.success(t('add_server.copied'))
+      },
+      () => undefined
+    )
   }
 
   const reset = () => {
@@ -894,39 +1073,17 @@ export function AddServerDialog({
         </DialogHeader>
 
         {!inIssuedOrReplay && !sshDeployDevice && (
-          <Tabs
-            onValueChange={(value) => {
+          <AddServerModeTabs
+            activeTab={activeTab}
+            isAdmin={isAdmin}
+            onSelectTab={(tab) => {
               setSshDeployDevice(null)
               setUserPickedTab(true)
-              setActiveTab(value as 'baremetal' | 'manual' | 'tailscale')
+              setActiveTab(tab)
             }}
-            value={activeTab}
-          >
-            <TabsList className="w-full">
-              <TabsTrigger value="tailscale">
-                <Network aria-hidden="true" className="size-3.5" />
-                <span>{t('add_server.tab_tailscale', { defaultValue: 'Tailscale Discovery' })}</span>
-                {pendingKnocksCount > 0 && (
-                  <Badge
-                    className="ml-1 h-4 border-amber-500/40 bg-amber-500/15 px-1.5 text-[10px] text-amber-800 tabular-nums dark:text-amber-300"
-                    variant="outline"
-                  >
-                    {pendingKnocksCount}
-                  </Badge>
-                )}
-              </TabsTrigger>
-              {isAdmin && (
-                <TabsTrigger value="baremetal">
-                  <Box aria-hidden="true" className="size-3.5" />
-                  <span>{t('add_server.tab_bare_metal', { defaultValue: 'Bare-Metal (2-in-1)' })}</span>
-                </TabsTrigger>
-              )}
-              <TabsTrigger value="manual">
-                <Plus aria-hidden="true" className="size-3.5" />
-                <span>{t('add_server.tab_manual', { defaultValue: 'Manual' })}</span>
-              </TabsTrigger>
-            </TabsList>
-          </Tabs>
+            pendingKnocksCount={pendingKnocksCount}
+            t={t}
+          />
         )}
 
         {issued?.enrollment && (
@@ -945,37 +1102,19 @@ export function AddServerDialog({
           />
         )}
         {!issued?.enrollment && issued?.replayed && (
-          <>
-            <DialogBody className="space-y-4">
-              <p className="text-muted-foreground text-sm">
-                {t('add_server.replayed', { serverId: issued.server_id })}
-              </p>
-              {replayOffer ? (
-                <div className="space-y-3 rounded-md border border-amber-500/40 bg-amber-500/5 p-4">
-                  <p className="text-amber-700 text-sm dark:text-amber-400">{t('add_server.replay_code_lost')}</p>
-                  <Button
-                    disabled={replaceReplayOfferMutation.isPending}
-                    onClick={() =>
-                      replaceReplayOfferMutation.mutate({
-                        offerId: replayOffer.id,
-                        serverId: issued.server_id
-                      })
-                    }
-                    type="button"
-                  >
-                    {t('add_server.replace_offer')}
-                  </Button>
-                </div>
-              ) : (
-                <p className="text-muted-foreground text-sm">{t('add_server.replay_no_offer')}</p>
-              )}
-            </DialogBody>
-            <DialogFooter>
-              <Button onClick={handleClose} type="button">
-                {t('add_server.done')}
-              </Button>
-            </DialogFooter>
-          </>
+          <AddServerReplayView
+            isPending={replaceReplayOfferMutation.isPending}
+            onClose={handleClose}
+            onReplaceOffer={(offerId) =>
+              replaceReplayOfferMutation.mutate({
+                offerId,
+                serverId: issued.server_id
+              })
+            }
+            replayOffer={replayOffer}
+            serverId={issued.server_id}
+            t={t}
+          />
         )}
         {showTailscaleView && sshDeployDevice && (
           <TailscaleSshDeployPanel
@@ -1039,73 +1178,25 @@ export function AddServerDialog({
           </>
         )}
         {!inIssuedOrReplay && activeTab === 'manual' && (
-          <form className="flex min-h-0 flex-1 flex-col gap-4" onSubmit={handleSubmit}>
-            <DialogBody className="space-y-4">
-              {state.prefilledFromTailscale ? (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-xs">
-                  <div className="min-w-0 space-y-0.5">
-                    <p className="font-medium text-emerald-700 dark:text-emerald-400">
-                      {t('add_server.prefilled_banner_title', {
-                        defaultValue: 'Prefilled from Tailnet device'
-                      })}
-                    </p>
-                    {tailnetServerUrl && state.useTailnetUrl && (
-                      <p className="truncate font-mono text-[11px] text-muted-foreground">
-                        {t('add_server.prefilled_tailnet_url', {
-                          defaultValue: 'Tailnet Server URL enabled: {{url}}',
-                          url: tailnetServerUrl
-                        })}
-                      </p>
-                    )}
-                  </div>
-                  <Button
-                    onClick={() => {
-                      setUserPickedTab(true)
-                      setActiveTab('tailscale')
-                    }}
-                    size="xs"
-                    type="button"
-                    variant="ghost"
-                  >
-                    <ArrowLeft aria-hidden="true" className="size-3" />
-                    {t('add_server.back_to_tailscale', { defaultValue: 'Back to Tailscale' })}
-                  </Button>
-                </div>
-              ) : (
-                <p className="text-muted-foreground text-sm">{t('add_server.description')}</p>
-              )}
-
-              <AddServerBasicFields dispatch={dispatch} groups={groups} state={state} t={t} />
-              <AddServerBillingFields dispatch={dispatch} state={state} t={t} />
-              <AgentCapabilityPicker
-                hintKey="add_server.caps_hint"
-                idPrefix="add-server-cap"
-                labelKey="add_server.caps_label"
-                onReset={resetCapsToDefault}
-                onSelectAll={selectAllCaps}
-                onSelectNone={selectNoCaps}
-                onToggle={toggleCap}
-                selected={state.selectedCaps}
-                t={t}
-              />
-
-              <p className="text-muted-foreground text-xs">{t('add_server.ttl_tip')}</p>
-            </DialogBody>
-
-            <DialogFooter>
-              <Button onClick={handleClose} type="button" variant="outline">
-                {t('common:cancel')}
-              </Button>
-              <Button
-                className={cn(mutation.isPending && 'pointer-events-none opacity-70')}
-                disabled={submitDisabled}
-                type="submit"
-              >
-                <Plus className="size-4" />
-                {mutation.isPending ? t('add_server.generating') : t('add_server.generate')}
-              </Button>
-            </DialogFooter>
-          </form>
+          <AddServerManualForm
+            dispatch={dispatch}
+            groups={groups}
+            isPending={mutation.isPending}
+            onBackToTailscale={() => {
+              setUserPickedTab(true)
+              setActiveTab('tailscale')
+            }}
+            onClose={handleClose}
+            onResetCaps={resetCapsToDefault}
+            onSelectAllCaps={selectAllCaps}
+            onSelectNoCaps={selectNoCaps}
+            onSubmit={handleSubmit}
+            onToggleCap={toggleCap}
+            state={state}
+            submitDisabled={submitDisabled}
+            t={t}
+            tailnetServerUrl={tailnetServerUrl}
+          />
         )}
       </DialogContent>
     </Dialog>
