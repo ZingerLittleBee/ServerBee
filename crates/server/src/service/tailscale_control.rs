@@ -1695,7 +1695,12 @@ pub(crate) struct LocalPeerStatus {
     pub last_seen: Option<String>,
     #[serde(default, rename = "KeyExpiry")]
     pub key_expiry: Option<String>,
-    #[serde(default, rename = "SSH_HostKeys", deserialize_with = "null_to_default")]
+    #[serde(
+        default,
+        rename = "sshHostKeys",
+        alias = "SSH_HostKeys",
+        deserialize_with = "null_to_default"
+    )]
     pub ssh_host_keys: Vec<String>,
 }
 
