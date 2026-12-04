@@ -2,7 +2,7 @@
 
 ## Current route checklist
 
-Use [ADR-0001](../docs/adr/0001-network-detail-as-server-tab.md) and the [navigation policy](../apps/web/src/lib/server-detail-nav.ts) for current routes. Admin network detail lives in the server detail Network tab. The standalone admin route exists only as a compatibility redirect. Complete the setup in [README.md](README.md), then record the candidate commit, date, and result for each case below. These cases have not been run as part of the navigation-document update.
+Use the [navigation policy](../apps/web/src/lib/server-detail-nav.ts) for current routes. Admin network detail lives in the server detail Network tab. The standalone admin route exists only as a compatibility redirect. Complete the setup in [README.md](README.md), then record the candidate commit, date, and result for each case below. These cases have not been run as part of the navigation-document update.
 
 | Case | Steps | Expected result | Result |
 | --- | --- | --- | --- |
