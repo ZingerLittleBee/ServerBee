@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-beta.9] - 2026-12-04
+
 ### Added
 
 - **Tailscale zero-key discovery, auto-knock inbox, SSH deploy, and bare-metal 2-in-1 onboarding** -- Server reads Tailnet peers directly over the local `tailscaled.sock` with optional Web interactive login (supporting both Tailscale and Headscale) and zero API keys required. Agents launched with `--tailscale` auto-discover the Server over the Tailnet, stage their own run token locally, and knock for admin approval with LocalAPI `WhoIs` verification, a matching 6-character SAS verification code, batch approval, and explicit reinstall conflict handling. Also adds opt-in `russh`-based Tailscale SSH one-click remote deployment with pinned `sshHostKeys` and redacted SSE logs, Tailscale OAuth / Headscale single-use Pre-Auth Key bare-metal 2-in-1 onboarding, LocalAPI HTTPS Serve configuration, zero-preconfig Docker Sidecar bootstrap, iOS companion Tailnet QR pairing, and bilingual visual tutorials (#236)

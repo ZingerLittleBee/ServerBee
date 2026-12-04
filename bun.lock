@@ -79,7 +79,7 @@
     },
     "apps/web": {
       "name": "@serverbee/web",
-      "version": "1.0.0-beta.8",
+      "version": "1.0.0-beta.9",
       "dependencies": {
         "@base-ui/react": "^1.2.0",
         "@fontsource-variable/inter": "^5.2.8",
