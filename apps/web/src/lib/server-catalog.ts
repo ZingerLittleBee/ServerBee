@@ -278,7 +278,7 @@ function mergeWsUpdate(current: ServerMetrics[], incoming: LiveMetrics[]): Serve
   for (let i = 0; i < current.length; i += 1) {
     const server = current[i]
     const update = incomingById.get(server.id)
-    if (!update || !hasLiveMetricsChanged(server, update)) {
+    if (!(update && hasLiveMetricsChanged(server, update))) {
       continue
     }
     if (!next) {
@@ -618,10 +618,7 @@ export function useLiveServers<TData = ServerMetrics[]>(options: LiveServersQuer
 }
 
 export function useLiveServer(serverId: string, options: CatalogQueryOptions = {}) {
-  const select = useCallback(
-    (servers: ServerMetrics[]) => servers.find((server) => server.id === serverId),
-    [serverId]
-  )
+  const select = useCallback((servers: ServerMetrics[]) => servers.find((server) => server.id === serverId), [serverId])
   return useLiveServers({
     enabled: (options.enabled ?? true) && serverId.length > 0,
     select

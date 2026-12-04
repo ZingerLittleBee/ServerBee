@@ -63,57 +63,57 @@ function AdminBody({ overview, services, servers, isLoading }: AdminProps) {
   return (
     <div className="min-w-0 space-y-6 pb-4">
       <div>
-          <h1 className="font-bold text-2xl">{t('page_title')}</h1>
-          <p className="text-muted-foreground text-sm">{t('page_description')}</p>
-        </div>
-
-        {isLoading && (
-          <div className="space-y-3">
-            {Array.from({ length: 3 }, (_, i) => (
-              <Skeleton className="h-28 rounded-xl" key={`skel-${i.toString()}`} />
-            ))}
-          </div>
-        )}
-
-        {!(isLoading || hasServers) && (
-          <div className="flex min-h-[240px] items-center justify-center rounded-xl border border-dashed">
-            <div className="space-y-2 text-center">
-              <ShieldCheck aria-hidden="true" className="mx-auto size-8 text-muted-foreground" />
-              <p className="text-muted-foreground text-sm">{t('no_servers')}</p>
-            </div>
-          </div>
-        )}
-
-        {!isLoading && hasServers && !hasData && (
-          <div className="flex min-h-[240px] items-center justify-center rounded-xl border border-dashed">
-            <div className="space-y-2 text-center">
-              <ShieldCheck aria-hidden="true" className="mx-auto size-8 text-muted-foreground" />
-              <p className="font-medium text-sm">{t('no_data')}</p>
-              <p className="max-w-xs text-muted-foreground text-xs">
-                {t('no_data_overview_hint', { cap: 'ip_quality' })}
-              </p>
-            </div>
-          </div>
-        )}
-
-        {!isLoading && hasData && (
-          <>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {serversWithData.map((server) => {
-                const data = overviewByServerId.get(server.id)
-                return <IpQualityCard ipQuality={data?.ip_quality ?? null} key={server.id} serverName={server.name} />
-              })}
-            </div>
-
-            {enabledServices.length > 0 && (
-              <div className="space-y-2">
-                <h2 className="font-semibold text-base">{t('unlock_matrix')}</h2>
-                <UnlockMatrix overview={overview} servers={serversWithData} services={enabledServices} />
-              </div>
-            )}
-          </>
-        )}
+        <h1 className="font-bold text-2xl">{t('page_title')}</h1>
+        <p className="text-muted-foreground text-sm">{t('page_description')}</p>
       </div>
+
+      {isLoading && (
+        <div className="space-y-3">
+          {Array.from({ length: 3 }, (_, i) => (
+            <Skeleton className="h-28 rounded-xl" key={`skel-${i.toString()}`} />
+          ))}
+        </div>
+      )}
+
+      {!(isLoading || hasServers) && (
+        <div className="flex min-h-[240px] items-center justify-center rounded-xl border border-dashed">
+          <div className="space-y-2 text-center">
+            <ShieldCheck aria-hidden="true" className="mx-auto size-8 text-muted-foreground" />
+            <p className="text-muted-foreground text-sm">{t('no_servers')}</p>
+          </div>
+        </div>
+      )}
+
+      {!isLoading && hasServers && !hasData && (
+        <div className="flex min-h-[240px] items-center justify-center rounded-xl border border-dashed">
+          <div className="space-y-2 text-center">
+            <ShieldCheck aria-hidden="true" className="mx-auto size-8 text-muted-foreground" />
+            <p className="font-medium text-sm">{t('no_data')}</p>
+            <p className="max-w-xs text-muted-foreground text-xs">
+              {t('no_data_overview_hint', { cap: 'ip_quality' })}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {!isLoading && hasData && (
+        <>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {serversWithData.map((server) => {
+              const data = overviewByServerId.get(server.id)
+              return <IpQualityCard ipQuality={data?.ip_quality ?? null} key={server.id} serverName={server.name} />
+            })}
+          </div>
+
+          {enabledServices.length > 0 && (
+            <div className="space-y-2">
+              <h2 className="font-semibold text-base">{t('unlock_matrix')}</h2>
+              <UnlockMatrix overview={overview} servers={serversWithData} services={enabledServices} />
+            </div>
+          )}
+        </>
+      )}
+    </div>
   )
 }
 

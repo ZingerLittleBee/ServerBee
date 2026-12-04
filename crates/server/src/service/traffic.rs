@@ -563,9 +563,7 @@ impl TrafficService {
         }
 
         let mut result = Vec::with_capacity(ranges.len());
-        for ((range_start, range_end), (bytes_in, bytes_out)) in
-            ranges.into_iter().zip(totals.into_iter())
-        {
+        for ((range_start, range_end), (bytes_in, bytes_out)) in ranges.into_iter().zip(totals) {
             let start_str = range_start.format("%Y-%m-%d").to_string();
             let end_str = range_end.format("%Y-%m-%d").to_string();
             result.push(CycleTraffic {

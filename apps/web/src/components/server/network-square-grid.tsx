@@ -1,5 +1,5 @@
 import { Tooltip as TooltipPrimitive } from '@base-ui/react/tooltip'
-import { type CSSProperties, type FocusEvent, memo, type PointerEvent, useCallback, useMemo, useState } from 'react'
+import { type CSSProperties, memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   type CombinedSeverity,
@@ -123,12 +123,24 @@ function findMarkerAnchor(target: EventTarget | null): ActiveMarker | null {
   return { anchor: el, index }
 }
 
+function resolveNextActiveMarker(prev: ActiveMarker | null, target: EventTarget | null): ActiveMarker | null {
+  const next = findMarkerAnchor(target)
+  if (next === null) {
+    return null
+  }
+  if (prev?.index === next.index && prev.anchor === next.anchor) {
+    return prev
+  }
+  return next
+}
+
 export const NetworkSquareGrid = memo(function NetworkSquareGrid({
   points,
   kind,
   tooltips = true
 }: NetworkSquareGridProps) {
   const { t } = useTranslation(['servers'])
+  const gridRef = useRef<HTMLDivElement>(null)
   const [active, setActive] = useState<ActiveMarker | null>(null)
 
   const { summary, visible } = useMemo(() => {
@@ -158,35 +170,32 @@ export const NetworkSquareGrid = memo(function NetworkSquareGrid({
     return { summary: text, visible: items }
   }, [points, kind, t])
 
-  const handlePointerMove = useCallback((event: PointerEvent<HTMLDivElement>) => {
-    const next = findMarkerAnchor(event.target)
-    setActive((prev) => {
-      if (next === null) {
-        return prev === null ? prev : null
-      }
-      if (prev?.index === next.index && prev.anchor === next.anchor) {
-        return prev
-      }
-      return next
-    })
-  }, [])
-
-  const handleFocus = useCallback((event: FocusEvent<HTMLDivElement>) => {
-    const next = findMarkerAnchor(event.target)
-    setActive((prev) => {
-      if (next === null) {
-        return prev === null ? prev : null
-      }
-      if (prev?.index === next.index && prev.anchor === next.anchor) {
-        return prev
-      }
-      return next
-    })
-  }, [])
-
-  const handleLeave = useCallback(() => {
-    setActive((prev) => (prev === null ? prev : null))
-  }, [])
+  useEffect(() => {
+    if (!tooltips) {
+      setActive(null)
+      return
+    }
+    const node = gridRef.current
+    if (!node) {
+      return
+    }
+    const handleActivate = (event: Event) => {
+      setActive((prev) => resolveNextActiveMarker(prev, event.target))
+    }
+    const handleLeave = () => {
+      setActive(null)
+    }
+    node.addEventListener('pointermove', handleActivate)
+    node.addEventListener('pointerleave', handleLeave)
+    node.addEventListener('focusin', handleActivate)
+    node.addEventListener('focusout', handleLeave)
+    return () => {
+      node.removeEventListener('pointermove', handleActivate)
+      node.removeEventListener('pointerleave', handleLeave)
+      node.removeEventListener('focusin', handleActivate)
+      node.removeEventListener('focusout', handleLeave)
+    }
+  }, [tooltips])
 
   const activePoint = tooltips && active !== null ? visible[active.index]?.point : undefined
   const showTooltip = Boolean(active && activePoint && activePoint.targets.length > 0)
@@ -196,10 +205,7 @@ export const NetworkSquareGrid = memo(function NetworkSquareGrid({
       <div
         aria-label={summary}
         className="flex h-[18px] w-full flex-row-reverse overflow-hidden"
-        onBlur={handleLeave}
-        onFocus={tooltips ? handleFocus : undefined}
-        onPointerLeave={handleLeave}
-        onPointerMove={tooltips ? handlePointerMove : undefined}
+        ref={gridRef}
         role="img"
         style={GRID_STYLE}
       >

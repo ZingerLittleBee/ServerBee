@@ -19,7 +19,8 @@ import type {
   StatNumberConfig,
   TopNConfig,
   TrafficBarConfig,
-  UptimeTimelineConfig
+  UptimeTimelineConfig,
+  WidgetTypeId
 } from '@/lib/widget-types'
 import { ModuleWidgetHost } from './module-widget-host'
 import { areWidgetServerDependenciesEqual, parseCachedWidgetConfig } from './widget-render-dependencies'
@@ -83,6 +84,60 @@ function ErrorFallback() {
   )
 }
 
+interface BuiltinWidgetRenderContext {
+  config: Record<string, unknown>
+  servers: ServerMetrics[]
+  title: string | null
+}
+
+const BUILTIN_WIDGET_RENDERERS: Record<WidgetTypeId, (ctx: BuiltinWidgetRenderContext) => ReactNode> = {
+  'stat-number': ({ config, servers, title }) => (
+    <StatNumberWidget config={config as unknown as StatNumberConfig} servers={servers} title={title} />
+  ),
+  'metric-card': ({ config, servers }) => (
+    <MetricCardWidget config={config as unknown as MetricCardConfig} servers={servers} />
+  ),
+  'server-cards': ({ config, servers }) => (
+    <ServerCardsWidget config={config as unknown as ServerCardsConfig} servers={servers} />
+  ),
+  gauge: ({ config, servers }) => <GaugeWidget config={config as unknown as GaugeConfig} servers={servers} />,
+  'line-chart': ({ config, servers, title }) => (
+    <LineChartWidget config={config as unknown as LineChartConfig} servers={servers} title={title} />
+  ),
+  'multi-line': ({ config, servers, title }) => (
+    <MultiLineWidget config={config as unknown as MultiLineConfig} servers={servers} title={title} />
+  ),
+  'top-n': ({ config, servers }) => <TopNWidget config={config as unknown as TopNConfig} servers={servers} />,
+  'alert-list': ({ config, servers }) => (
+    <AlertListWidget config={config as unknown as AlertListConfig} servers={servers} />
+  ),
+  'service-status': ({ config }) => <ServiceStatusWidget config={config as unknown as ServiceStatusConfig} />,
+  'traffic-bar': ({ config, servers }) => (
+    <TrafficBarWidget config={config as unknown as TrafficBarConfig} servers={servers} />
+  ),
+  'disk-io': ({ config, servers }) => <DiskIoWidget config={config as unknown as DiskIoConfig} servers={servers} />,
+  'server-map': ({ config, servers }) => (
+    <ServerMapWidget config={config as unknown as ServerMapConfig} servers={servers} />
+  ),
+  markdown: ({ config }) => <MarkdownWidget config={config as unknown as MarkdownConfig} />,
+  'uptime-timeline': ({ config, servers }) => (
+    <UptimeTimelineWidget config={config as unknown as UptimeTimelineConfig} servers={servers} />
+  ),
+  'network-quality': ({ config, servers }) => (
+    <NetworkQualityWidget config={config as unknown as NetworkQualityConfig} servers={servers} />
+  ),
+  'network-latency': ({ config, servers }) => (
+    <NetworkLatencyWidget config={config as unknown as NetworkLatencyConfig} servers={servers} />
+  ),
+  'network-overview': ({ config, servers }) => (
+    <NetworkOverviewWidget config={config as unknown as NetworkOverviewConfig} servers={servers} />
+  )
+}
+
+function isBuiltinWidgetType(widgetType: string): widgetType is WidgetTypeId {
+  return Object.hasOwn(BUILTIN_WIDGET_RENDERERS, widgetType)
+}
+
 function WidgetContent({ isEditing = false, widget, servers }: WidgetRendererProps) {
   const config = useMemo(() => parseCachedWidgetConfig(widget.config_json), [widget.config_json])
 
@@ -90,48 +145,19 @@ function WidgetContent({ isEditing = false, widget, servers }: WidgetRendererPro
     return <ModuleWidgetHost isEditing={isEditing} servers={servers} widget={widget} />
   }
 
-  switch (widget.widget_type) {
-    case 'stat-number':
-      return <StatNumberWidget config={config as unknown as StatNumberConfig} servers={servers} title={widget.title} />
-    case 'metric-card':
-      return <MetricCardWidget config={config as unknown as MetricCardConfig} servers={servers} />
-    case 'server-cards':
-      return <ServerCardsWidget config={config as unknown as ServerCardsConfig} servers={servers} />
-    case 'gauge':
-      return <GaugeWidget config={config as unknown as GaugeConfig} servers={servers} />
-    case 'line-chart':
-      return <LineChartWidget config={config as unknown as LineChartConfig} servers={servers} title={widget.title} />
-    case 'multi-line':
-      return <MultiLineWidget config={config as unknown as MultiLineConfig} servers={servers} title={widget.title} />
-    case 'top-n':
-      return <TopNWidget config={config as unknown as TopNConfig} servers={servers} />
-    case 'alert-list':
-      return <AlertListWidget config={config as unknown as AlertListConfig} servers={servers} />
-    case 'service-status':
-      return <ServiceStatusWidget config={config as unknown as ServiceStatusConfig} />
-    case 'traffic-bar':
-      return <TrafficBarWidget config={config as unknown as TrafficBarConfig} servers={servers} />
-    case 'disk-io':
-      return <DiskIoWidget config={config as unknown as DiskIoConfig} servers={servers} />
-    case 'server-map':
-      return <ServerMapWidget config={config as unknown as ServerMapConfig} servers={servers} />
-    case 'markdown':
-      return <MarkdownWidget config={config as unknown as MarkdownConfig} />
-    case 'uptime-timeline':
-      return <UptimeTimelineWidget config={config as unknown as UptimeTimelineConfig} servers={servers} />
-    case 'network-quality':
-      return <NetworkQualityWidget config={config as unknown as NetworkQualityConfig} servers={servers} />
-    case 'network-latency':
-      return <NetworkLatencyWidget config={config as unknown as NetworkLatencyConfig} servers={servers} />
-    case 'network-overview':
-      return <NetworkOverviewWidget config={config as unknown as NetworkOverviewConfig} servers={servers} />
-    default:
-      return (
-        <DashboardCard className="flex h-full items-center justify-center bg-card text-muted-foreground text-sm">
-          Unknown widget type: {widget.widget_type}
-        </DashboardCard>
-      )
+  if (isBuiltinWidgetType(widget.widget_type)) {
+    return BUILTIN_WIDGET_RENDERERS[widget.widget_type]({
+      config,
+      servers,
+      title: widget.title
+    })
   }
+
+  return (
+    <DashboardCard className="flex h-full items-center justify-center bg-card text-muted-foreground text-sm">
+      Unknown widget type: {widget.widget_type}
+    </DashboardCard>
+  )
 }
 
 const MAX_FINGERPRINT_CACHE_SIZE = 200

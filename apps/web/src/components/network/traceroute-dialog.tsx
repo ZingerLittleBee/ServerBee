@@ -367,6 +367,90 @@ function TracerouteRecentChips({
   )
 }
 
+function resolveTracerouteResult<T extends { completed: boolean }, S>(
+  selectedRecordId: string | null,
+  stream: S | null,
+  polled: T | undefined
+): T | S | null {
+  if (selectedRecordId) {
+    return polled ?? null
+  }
+  if (polled?.completed) {
+    return polled
+  }
+  return stream ?? polled ?? null
+}
+
+interface TracerouteResultSectionProps {
+  isLoadingRecord: boolean
+  isRunning: boolean
+  result: { error: string | null; hops: TracerouteHop[] } | null
+  stream: { completed: boolean; round: number; total_rounds: number } | null
+  t: (key: string, opts?: Record<string, unknown>) => string
+}
+
+function TracerouteResultSection({ isLoadingRecord, isRunning, result, stream, t }: TracerouteResultSectionProps) {
+  return (
+    <>
+      {stream && !stream.completed && (
+        <span className="text-muted-foreground text-xs tabular-nums">
+          {t('round_progress', { current: stream.round, total: stream.total_rounds })}
+        </span>
+      )}
+
+      {result?.error && (
+        <div className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-destructive text-sm">
+          {result.error}
+        </div>
+      )}
+
+      {result && result.hops.length > 0 && (
+        <Table containerClassName="rounded-md border">
+          <TableHeader className="sticky top-0 z-10 bg-background">
+            <TableRow>
+              <TableHead className="w-12">{t('hop')}</TableHead>
+              <TableHead>{t('ip_address')}</TableHead>
+              <TableHead>{t('hostname')}</TableHead>
+              <TableHead>{t('asn')}</TableHead>
+              <TableHead className="text-right">{t('loss_pct')}</TableHead>
+              <TableHead className="text-right">{t('best')}</TableHead>
+              <TableHead className="text-right">{t('avg')}</TableHead>
+              <TableHead className="text-right">{t('worst')}</TableHead>
+              <TableHead className="text-right">{t('jitter')}</TableHead>
+              <TableHead className="text-right">{t('stddev')}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {result.hops.map((hop) => (
+              <HopRow hop={hop} key={hop.hop} />
+            ))}
+          </TableBody>
+        </Table>
+      )}
+
+      {isLoadingRecord && (
+        <div className="flex min-h-0 flex-1 items-center justify-center gap-2 rounded-md border border-dashed text-muted-foreground text-sm">
+          <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+          {t('traceroute_loading_record')}
+        </div>
+      )}
+
+      {isRunning && !(result || isLoadingRecord) && (
+        <div className="flex min-h-0 flex-1 items-center justify-center gap-2 rounded-md border border-dashed text-muted-foreground text-sm">
+          <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+          {t('traceroute_running')}
+        </div>
+      )}
+
+      {!(result || isRunning || isLoadingRecord) && (
+        <div className="flex min-h-0 flex-1 items-center justify-center rounded-md border border-dashed text-muted-foreground text-sm">
+          {t('traceroute_select_or_run')}
+        </div>
+      )}
+    </>
+  )
+}
+
 // Run state (request id, target, protocol, selected record, latest stream
 // frame) lives in the traceroute store so an in-flight run survives the
 // network tab unmounting; see `stores/traceroute-store.ts`.
@@ -394,16 +478,13 @@ function TracerouteContent({ serverId }: { serverId: string }) {
   const wsConnected = wsCtx?.connectionState === 'connected'
 
   const stream = liveStream ?? (streamSnapshot?.request_id === traceRequestId ? streamSnapshot : null)
-  const shouldPollRecord = !selectedRecordId && !wsConnected
+  const shouldPollRecord = !(selectedRecordId || wsConnected)
   const { data: polled, isFetching: isFetchingRecord } = useTracerouteRecord(
     serverId,
     selectedRecordId ?? (stream?.completed ? null : traceRequestId),
     shouldPollRecord ? undefined : { refetchInterval: false }
   )
-  // Prefer the completed DB record over a possibly stale resumed snapshot
-  // (the run may have finished while the tab was unmounted).
-  const streamOrRecord = polled?.completed ? polled : (stream ?? polled ?? null)
-  const result = selectedRecordId ? (polled ?? null) : streamOrRecord
+  const result = resolveTracerouteResult(selectedRecordId, stream, polled)
 
   const { data: history } = useTracerouteHistory(serverId)
   const deleteMutation = useDeleteTraceroute(serverId)
@@ -480,61 +561,13 @@ function TracerouteContent({ serverId }: { serverId: string }) {
         t={t}
       />
 
-      {stream && !stream.completed && (
-        <span className="text-muted-foreground text-xs tabular-nums">
-          {t('round_progress', { current: stream.round, total: stream.total_rounds })}
-        </span>
-      )}
-
-      {result?.error && (
-        <div className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-destructive text-sm">
-          {result.error}
-        </div>
-      )}
-
-      {result && result.hops.length > 0 && (
-        <Table containerClassName="rounded-md border">
-          <TableHeader className="sticky top-0 z-10 bg-background">
-            <TableRow>
-              <TableHead className="w-12">{t('hop')}</TableHead>
-              <TableHead>{t('ip_address')}</TableHead>
-              <TableHead>{t('hostname')}</TableHead>
-              <TableHead>{t('asn')}</TableHead>
-              <TableHead className="text-right">{t('loss_pct')}</TableHead>
-              <TableHead className="text-right">{t('best')}</TableHead>
-              <TableHead className="text-right">{t('avg')}</TableHead>
-              <TableHead className="text-right">{t('worst')}</TableHead>
-              <TableHead className="text-right">{t('jitter')}</TableHead>
-              <TableHead className="text-right">{t('stddev')}</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {result.hops.map((hop) => (
-              <HopRow hop={hop} key={hop.hop} />
-            ))}
-          </TableBody>
-        </Table>
-      )}
-
-      {isLoadingRecord && (
-        <div className="flex min-h-0 flex-1 items-center justify-center gap-2 rounded-md border border-dashed text-muted-foreground text-sm">
-          <Loader2 aria-hidden="true" className="size-4 animate-spin" />
-          {t('traceroute_loading_record')}
-        </div>
-      )}
-
-      {isRunning && !(result || isLoadingRecord) && (
-        <div className="flex min-h-0 flex-1 items-center justify-center gap-2 rounded-md border border-dashed text-muted-foreground text-sm">
-          <Loader2 aria-hidden="true" className="size-4 animate-spin" />
-          {t('traceroute_running')}
-        </div>
-      )}
-
-      {!(result || isRunning || isLoadingRecord) && (
-        <div className="flex min-h-0 flex-1 items-center justify-center rounded-md border border-dashed text-muted-foreground text-sm">
-          {t('traceroute_select_or_run')}
-        </div>
-      )}
+      <TracerouteResultSection
+        isLoadingRecord={isLoadingRecord}
+        isRunning={isRunning}
+        result={result}
+        stream={stream}
+        t={t}
+      />
     </div>
   )
 }

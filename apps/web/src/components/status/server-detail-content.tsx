@@ -492,8 +492,10 @@ function UptimeCard({
     staleTime: 300_000
   })
 
-  const isPending = isPublic ? (hasEmbeddedPublicDays ? false : isPublicPending) : isAdminPending
-  const uptimeDays = isPublic ? (hasEmbeddedPublicDays ? initialPublicDays : publicUptimeDays) : adminUptimeDays
+  const isPublicQueryPending = !hasEmbeddedPublicDays && isPublicPending
+  const isPending = isPublic ? isPublicQueryPending : isAdminPending
+  const resolvedPublicDays = hasEmbeddedPublicDays ? initialPublicDays : publicUptimeDays
+  const uptimeDays = isPublic ? resolvedPublicDays : adminUptimeDays
 
   if (isPending) {
     return (

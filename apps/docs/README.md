@@ -3,7 +3,7 @@
 This app serves the bilingual documentation with TanStack Start and Fumadocs. Published content lives in the
 [English](content/docs/en/) and [Chinese](content/docs/zh/) content directories. The app's
 [package manifest](package.json) and [Vite configuration](vite.config.ts) are the source of truth for its framework
-versions and build preset; dated specs under [docs/superpowers](../../docs/superpowers/) describe earlier designs.
+versions and build preset.
 
 The landing page is a separate site: see [apps/landing](../landing/README.md). Here, `/` and `/{lang}` redirect to
 the docs home at `/{lang}/docs`.

@@ -29,46 +29,44 @@ export function FirewallActivityLog() {
     <div className="rounded-md border">
       <Table containerClassName="max-h-[560px]">
         <TableHeader className="sticky top-0 z-10 bg-background">
-            <TableRow>
-              <TableHead className="w-[200px]">{t('settings:audit.col_time')}</TableHead>
-              <TableHead>{t('settings:audit.col_action')}</TableHead>
-              <TableHead className="w-[120px]">{t('settings:audit.col_user')}</TableHead>
-              <TableHead>{t('settings:audit.col_detail')}</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {isLoading &&
-              Array.from({ length: 4 }, (_, i) => (
-                <TableRow key={`fw-activity-skel-${i.toString()}`}>
-                  <TableCell colSpan={4}>
-                    <Skeleton className="h-6 w-full" />
-                  </TableCell>
-                </TableRow>
-              ))}
-            {!isLoading && entries.length === 0 && (
-              <TableRow>
-                <TableCell className="text-center text-muted-foreground" colSpan={4}>
-                  {t('activity.empty', { defaultValue: 'No firewall activity yet.' })}
+          <TableRow>
+            <TableHead className="w-[200px]">{t('settings:audit.col_time')}</TableHead>
+            <TableHead>{t('settings:audit.col_action')}</TableHead>
+            <TableHead className="w-[120px]">{t('settings:audit.col_user')}</TableHead>
+            <TableHead>{t('settings:audit.col_detail')}</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {isLoading &&
+            Array.from({ length: 4 }, (_, i) => (
+              <TableRow key={`fw-activity-skel-${i.toString()}`}>
+                <TableCell colSpan={4}>
+                  <Skeleton className="h-6 w-full" />
                 </TableCell>
               </TableRow>
-            )}
-            {!isLoading &&
-              entries.map((entry) => (
-                <TableRow key={entry.id}>
-                  <TableCell className="whitespace-nowrap font-mono text-xs">
-                    {formatDateTime(entry.created_at)}
-                  </TableCell>
-                  <TableCell>
-                    <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{entry.action}</span>
-                  </TableCell>
-                  <TableCell className="font-mono text-muted-foreground text-xs">{entry.user_id.slice(0, 8)}</TableCell>
-                  <TableCell className="max-w-md truncate text-muted-foreground text-xs">
-                    {entry.detail ?? '—'}
-                  </TableCell>
-                </TableRow>
-              ))}
-          </TableBody>
-        </Table>
+            ))}
+          {!isLoading && entries.length === 0 && (
+            <TableRow>
+              <TableCell className="text-center text-muted-foreground" colSpan={4}>
+                {t('activity.empty', { defaultValue: 'No firewall activity yet.' })}
+              </TableCell>
+            </TableRow>
+          )}
+          {!isLoading &&
+            entries.map((entry) => (
+              <TableRow key={entry.id}>
+                <TableCell className="whitespace-nowrap font-mono text-xs">
+                  {formatDateTime(entry.created_at)}
+                </TableCell>
+                <TableCell>
+                  <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{entry.action}</span>
+                </TableCell>
+                <TableCell className="font-mono text-muted-foreground text-xs">{entry.user_id.slice(0, 8)}</TableCell>
+                <TableCell className="max-w-md truncate text-muted-foreground text-xs">{entry.detail ?? '—'}</TableCell>
+              </TableRow>
+            ))}
+        </TableBody>
+      </Table>
     </div>
   )
 }

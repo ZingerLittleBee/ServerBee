@@ -2329,6 +2329,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/uptime-daily": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_uptime_daily_batch"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/users": {
         parameters: {
             query?: never;
@@ -2525,6 +2541,20 @@ export interface components {
             data: {
                 current: components["schemas"]["CycleTraffic"];
                 history: components["schemas"]["CycleTraffic"][];
+            };
+        };
+        ApiResponse_HashMap_String_Vec_UptimeDailyEntry: {
+            data: {
+                [key: string]: {
+                    /** Format: date */
+                    date: string;
+                    /** Format: int32 */
+                    downtime_incidents: number;
+                    /** Format: int32 */
+                    online_minutes: number;
+                    /** Format: int32 */
+                    total_minutes: number;
+                }[];
             };
         };
         ApiResponse_ServerCostInsights: {
@@ -9143,7 +9173,6 @@ export interface operations {
     get_uptime_daily: {
         parameters: {
             query?: {
-                /** @description Number of days to include (default: 90, min: 1, max: 365). */
                 days?: number | null;
             };
             header?: never;
@@ -10495,6 +10524,36 @@ export interface operations {
             };
             /** @description Server not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_uptime_daily_batch: {
+        parameters: {
+            query?: {
+                days?: number | null;
+                server_ids?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Daily uptime entries keyed by server ID */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_HashMap_String_Vec_UptimeDailyEntry"];
+                };
+            };
+            /** @description Invalid days parameter */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };

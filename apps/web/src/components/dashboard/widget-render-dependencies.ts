@@ -115,7 +115,7 @@ function areOptionalStringArraysEqual(a: string[] | undefined, b: string[] | und
   if (a === b) {
     return true
   }
-  if (!a || !b || a.length !== b.length) {
+  if (!(a && b) || a.length !== b.length) {
     return false
   }
   for (let i = 0; i < a.length; i += 1) {
@@ -133,10 +133,13 @@ function areEnrollmentSummariesEqual(
   if (a === b) {
     return true
   }
-  if (!a || !b) {
+  if (!(a && b)) {
     return false
   }
-  return a.id === b.id && a.code_prefix === b.code_prefix && a.created_at === b.created_at && a.expires_at === b.expires_at
+  if (a.id !== b.id || a.code_prefix !== b.code_prefix) {
+    return false
+  }
+  return a.created_at === b.created_at && a.expires_at === b.expires_at
 }
 
 function areAgentAuthoritiesEqual(
@@ -146,7 +149,7 @@ function areAgentAuthoritiesEqual(
   if (a === b) {
     return true
   }
-  if (!a || !b) {
+  if (!(a && b)) {
     return false
   }
   return a.status === b.status && areEnrollmentSummariesEqual(a.outstanding_offer, b.outstanding_offer)
@@ -156,7 +159,7 @@ function areTemporaryGrantsEqual(a: ServerMetrics['temporary'], b: ServerMetrics
   if (a === b) {
     return true
   }
-  if (!a || !b || a.length !== b.length) {
+  if (!(a && b) || a.length !== b.length) {
     return false
   }
   for (let i = 0; i < a.length; i += 1) {
@@ -228,7 +231,7 @@ function areServerSnapshotsEqual(
   if (prev === next) {
     return true
   }
-  if (!prev || !next) {
+  if (!(prev && next)) {
     return false
   }
   switch (kind) {
@@ -244,11 +247,7 @@ function areServerSnapshotsEqual(
       }
       return true
     case 'map':
-      return (
-        prev.id === next.id &&
-        prev.name === next.name &&
-        (prev.country_code ?? '') === (next.country_code ?? '')
-      )
+      return prev.id === next.id && prev.name === next.name && (prev.country_code ?? '') === (next.country_code ?? '')
     case 'name':
       return prev.id === next.id && prev.name === next.name
     default:
@@ -257,9 +256,9 @@ function areServerSnapshotsEqual(
 }
 
 function findServer(servers: ServerMetrics[], id: string): ServerMetrics | undefined {
-  for (let i = 0; i < servers.length; i += 1) {
-    if (servers[i].id === id) {
-      return servers[i]
+  for (const server of servers) {
+    if (server.id === id) {
+      return server
     }
   }
   return undefined
@@ -267,13 +266,34 @@ function findServer(servers: ServerMetrics[], id: string): ServerMetrics | undef
 
 function indexServersById(servers: ServerMetrics[]): Map<string, ServerMetrics> {
   const map = new Map<string, ServerMetrics>()
-  for (let i = 0; i < servers.length; i += 1) {
-    const server = servers[i]
+  for (const server of servers) {
     if (!map.has(server.id)) {
       map.set(server.id, server)
     }
   }
   return map
+}
+
+function areAllServersEqual(
+  prevServers: ServerMetrics[],
+  nextServers: ServerMetrics[],
+  snapshot: ServerSnapshotKind,
+  metric?: string
+): boolean {
+  if (prevServers.length !== nextServers.length) {
+    return false
+  }
+  for (let i = 0; i < prevServers.length; i += 1) {
+    const prev = prevServers[i]
+    const next = nextServers[i]
+    if (prev === next) {
+      continue
+    }
+    if (prev.id !== next.id || !areServerSnapshotsEqual(prev, next, snapshot, metric)) {
+      return false
+    }
+  }
+  return true
 }
 
 function areScopedServersEqual(
@@ -286,20 +306,7 @@ function areScopedServersEqual(
   }
 
   if (scope.ids === null) {
-    if (prevServers.length !== nextServers.length) {
-      return false
-    }
-    for (let i = 0; i < prevServers.length; i += 1) {
-      const prev = prevServers[i]
-      const next = nextServers[i]
-      if (prev === next) {
-        continue
-      }
-      if (prev.id !== next.id || !areServerSnapshotsEqual(prev, next, scope.snapshot, scope.metric)) {
-        return false
-      }
-    }
-    return true
+    return areAllServersEqual(prevServers, nextServers, scope.snapshot, scope.metric)
   }
 
   if (scope.ids.length === 0) {
@@ -318,8 +325,7 @@ function areScopedServersEqual(
 
   const prevById = indexServersById(prevServers)
   const nextById = indexServersById(nextServers)
-  for (let i = 0; i < scope.ids.length; i += 1) {
-    const id = scope.ids[i]
+  for (const id of scope.ids) {
     if (!areServerSnapshotsEqual(prevById.get(id), nextById.get(id), scope.snapshot, scope.metric)) {
       return false
     }

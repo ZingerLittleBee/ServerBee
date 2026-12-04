@@ -4,18 +4,12 @@ import { fileURLToPath } from 'node:url'
 
 const NAVIGATION_DOCUMENTS = [
   'AGENTS.md',
-  '.claude/commands/release-docs.md',
-  'docs/agents/navigation.md',
-  'docs/agents/domain.md',
   'apps/docs/README.md',
   'tests/README.md',
   'tests/network-quality.md'
 ] as const
 
-const HISTORICAL_DOCUMENTS = [
-  'docs/superpowers/specs/2026-03-12-serverbee-architecture-design.md',
-  'docs/superpowers/plans/PROGRESS.md'
-] as const
+const HISTORICAL_DOCUMENTS = [] as const
 
 const HISTORICAL_MARKER = '<!-- agent-navigation: historical -->'
 const MARKDOWN_LINK = /\[[^\]]*\]\((?:<([^>]+)>|([^\s)]+))(?:\s+["'][^"']*["'])?\)/g
