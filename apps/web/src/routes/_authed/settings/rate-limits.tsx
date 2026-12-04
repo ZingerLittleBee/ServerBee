@@ -228,9 +228,7 @@ function RateLimitsPage() {
                   <TableCell className="tabular-nums">
                     {entry.count} / {entry.max}
                   </TableCell>
-                  <TableCell className="text-muted-foreground text-xs">
-                    {formatTimestamp(entry.window_start)}
-                  </TableCell>
+                  <TableCell className="text-muted-foreground text-xs">{formatTimestamp(entry.window_start)}</TableCell>
                   <TableCell className="text-xs tabular-nums">
                     {formatSecondsRemaining(entry.seconds_remaining)}
                   </TableCell>

@@ -62,9 +62,7 @@ export function FirewallActivityLog() {
                   <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{entry.action}</span>
                 </TableCell>
                 <TableCell className="font-mono text-muted-foreground text-xs">{entry.user_id.slice(0, 8)}</TableCell>
-                <TableCell className="max-w-md truncate text-muted-foreground text-xs">
-                  {entry.detail ?? '—'}
-                </TableCell>
+                <TableCell className="max-w-md truncate text-muted-foreground text-xs">{entry.detail ?? '—'}</TableCell>
               </TableRow>
             ))}
         </TableBody>
