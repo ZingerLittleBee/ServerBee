@@ -42,14 +42,7 @@ import { buttonVariants } from '@/components/ui/button-variants'
 import { CollapsibleContent } from '@/components/ui/collapsible-content'
 import { Collapsible } from '@/components/ui/collapsible-root'
 import { CollapsibleTrigger } from '@/components/ui/collapsible-trigger'
-import {
-  Dialog,
-  DialogBody,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle
-} from '@/components/ui/dialog'
+import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -107,13 +100,7 @@ function nonRetryableErrorCodeForStatus(status: number): string {
   }
 }
 
-const DEPLOY_STEPS = [
-  'connecting',
-  'verifying_host_key',
-  'awaiting_check',
-  'installing',
-  'waiting_online'
-] as const
+const DEPLOY_STEPS = ['connecting', 'verifying_host_key', 'awaiting_check', 'installing', 'waiting_online'] as const
 
 interface ActiveDeployState {
   checkUrl: string | null
@@ -347,6 +334,41 @@ async function consumeSshDeploySse({
   return { finished: frame.finished, lastSeq: frame.lastSeq }
 }
 
+function getStepIndicatorClass({
+  isCancelledStep,
+  isCurrent,
+  isDone,
+  isErrorStep,
+  isSkippedCheck,
+  step
+}: {
+  isCancelledStep: boolean
+  isCurrent: boolean
+  isDone: boolean
+  isErrorStep: boolean
+  isSkippedCheck: boolean
+  step: (typeof DEPLOY_STEPS)[number]
+}): string {
+  if (isCurrent) {
+    return step === 'awaiting_check'
+      ? 'border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-300'
+      : 'border-primary/40 bg-primary/10 text-foreground'
+  }
+  if (isSkippedCheck) {
+    return 'border-border bg-muted/40 text-muted-foreground'
+  }
+  if (isDone) {
+    return 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+  }
+  if (isErrorStep) {
+    return 'border-destructive/50 bg-destructive/10 text-destructive'
+  }
+  if (isCancelledStep) {
+    return 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400'
+  }
+  return 'border-border bg-muted/20 text-muted-foreground'
+}
+
 function StepIndicator({
   lastActiveStep,
   sawCheckMode,
@@ -361,6 +383,7 @@ function StepIndicator({
   const isFailed = status === 'failed'
   const isCancelled = status === 'cancelled'
   const isSucceeded = status === 'succeeded'
+  const isAborted = isFailed || isCancelled
 
   const labels: Record<(typeof DEPLOY_STEPS)[number], string> = {
     connecting: t('sshDeploy.steps.connecting'),
@@ -373,11 +396,8 @@ function StepIndicator({
   return (
     <div className="grid grid-cols-5 gap-1.5">
       {DEPLOY_STEPS.map((step, index) => {
-        const isCurrent = !(isFailed || isCancelled || isSucceeded) && currentIdx === index
-        const isDone =
-          isSucceeded ||
-          (!(isFailed || isCancelled) && currentIdx > index) ||
-          ((isFailed || isCancelled) && index < lastActiveStep)
+        const isCurrent = !(isAborted || isSucceeded) && currentIdx === index
+        const isDone = isSucceeded || (!isAborted && currentIdx > index) || (isAborted && index < lastActiveStep)
         const isErrorStep = isFailed && index === lastActiveStep
         const isCancelledStep = isCancelled && index === lastActiveStep
         const isSkippedCheck = step === 'awaiting_check' && !sawCheckMode && isDone
@@ -386,18 +406,7 @@ function StepIndicator({
           <div
             className={cn(
               'flex items-center justify-center gap-1 rounded-md border px-1.5 py-1.5 text-center font-medium text-[11px] transition-colors',
-              isCurrent &&
-                step === 'awaiting_check' &&
-                'border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-300',
-              isCurrent && step !== 'awaiting_check' && 'border-primary/40 bg-primary/10 text-foreground',
-              isDone &&
-                !isSkippedCheck &&
-                'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400',
-              isSkippedCheck && 'border-border bg-muted/40 text-muted-foreground',
-              isErrorStep && 'border-destructive/50 bg-destructive/10 text-destructive',
-              isCancelledStep && 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400',
-              !(isCurrent || isDone || isErrorStep || isCancelledStep) &&
-                'border-border bg-muted/20 text-muted-foreground'
+              getStepIndicatorClass({ isCancelledStep, isCurrent, isDone, isErrorStep, isSkippedCheck, step })
             )}
             key={step}
           >
@@ -708,50 +717,57 @@ function useSshDeployStream({
       return false
     }
 
+    const connectStreamOnce = async (): Promise<'done' | 'retry' | 'reset_retry'> => {
+      try {
+        setStreamWarning(null)
+        const result = await consumeSshDeploySse({
+          jobId: activeJobId,
+          sinceSeq: lastSeqRef.current,
+          signal: controller.signal,
+          onStatus: (ev) => {
+            lastSeqRef.current = Math.max(lastSeqRef.current, ev.seq)
+            if (isSshDeployTerminalStatus(ev.status)) {
+              terminalRef.current = true
+            }
+            setActiveJob((prev) => mergeStatusIntoJob(prev, activeJobId, ev))
+          },
+          onLog: (line) => {
+            lastSeqRef.current = Math.max(lastSeqRef.current, line.seq)
+            setActiveJob((prev) =>
+              prev && prev.jobId === activeJobId ? { ...prev, logs: mergeLogs(prev.logs, [line]) } : prev
+            )
+          },
+          onDone: (ev) => {
+            lastSeqRef.current = Math.max(lastSeqRef.current, ev.seq)
+            terminalRef.current = true
+            setActiveJob((prev) => mergeDoneIntoJob(prev, activeJobId, ev))
+          }
+        })
+        lastSeqRef.current = Math.max(lastSeqRef.current, result.lastSeq)
+        return result.finished || shouldStop() ? 'done' : 'reset_retry'
+      } catch (err) {
+        if (shouldStop()) {
+          return 'done'
+        }
+        const httpStatus = getHttpErrorStatus(err)
+        if (isNonRetryableHttpStatus(httpStatus)) {
+          failNonRetryable(httpStatus, err)
+          return 'done'
+        }
+        setStreamWarning(t('sshDeploy.reconnectingHint'))
+        return 'retry'
+      }
+    }
+
     const runStream = async () => {
       while (!shouldStop()) {
-        try {
-          setStreamWarning(null)
-          const result = await consumeSshDeploySse({
-            jobId: activeJobId,
-            sinceSeq: lastSeqRef.current,
-            signal: controller.signal,
-            onStatus: (ev) => {
-              lastSeqRef.current = Math.max(lastSeqRef.current, ev.seq)
-              if (isSshDeployTerminalStatus(ev.status)) {
-                terminalRef.current = true
-              }
-              setActiveJob((prev) => mergeStatusIntoJob(prev, activeJobId, ev))
-            },
-            onLog: (line) => {
-              lastSeqRef.current = Math.max(lastSeqRef.current, line.seq)
-              setActiveJob((prev) =>
-                prev && prev.jobId === activeJobId ? { ...prev, logs: mergeLogs(prev.logs, [line]) } : prev
-              )
-            },
-            onDone: (ev) => {
-              lastSeqRef.current = Math.max(lastSeqRef.current, ev.seq)
-              terminalRef.current = true
-              setActiveJob((prev) => mergeDoneIntoJob(prev, activeJobId, ev))
-            }
-          })
-          lastSeqRef.current = Math.max(lastSeqRef.current, result.lastSeq)
-          if (result.finished || shouldStop()) {
-            break
-          }
-          retryDelayMs = 1500
-        } catch (err) {
-          if (shouldStop()) {
-            break
-          }
-          const httpStatus = getHttpErrorStatus(err)
-          if (isNonRetryableHttpStatus(httpStatus)) {
-            failNonRetryable(httpStatus, err)
-            break
-          }
-          setStreamWarning(t('sshDeploy.reconnectingHint'))
+        const outcome = await connectStreamOnce()
+        if (outcome === 'done') {
+          break
         }
-
+        if (outcome === 'reset_retry') {
+          retryDelayMs = 1500
+        }
         if (shouldStop() || (await pollSnapshot())) {
           break
         }
@@ -941,10 +957,7 @@ function SshDeployConfigForm({
             />
           }
         >
-          <ChevronDown
-            aria-hidden="true"
-            className={cn('size-3.5 transition-transform', capsOpen && 'rotate-180')}
-          />
+          <ChevronDown aria-hidden="true" className={cn('size-3.5 transition-transform', capsOpen && 'rotate-180')} />
           {t('sshDeploy.capabilitiesToggle')}
           {!capabilitySelection.isDefault && (
             <Badge className="ml-1 text-[10px]" variant="secondary">
@@ -1025,12 +1038,7 @@ function SshDeployProgressView({
                 <ExternalLink aria-hidden="true" className="size-3" />
                 {t('sshDeploy.openCheckUrl')}
               </a>
-              <Button
-                onClick={() => onCopyText(activeJob.checkUrl || '')}
-                size="xs"
-                type="button"
-                variant="outline"
-              >
+              <Button onClick={() => onCopyText(activeJob.checkUrl || '')} size="xs" type="button" variant="outline">
                 <Copy aria-hidden="true" className="size-3" />
                 {t('copy')}
               </Button>
@@ -1216,12 +1224,7 @@ function SshDeployFooterActions({
   if (!isTerminal) {
     return (
       <>
-        <Button
-          disabled={cancelPending}
-          onClick={() => onCancel(activeJob.jobId)}
-          type="button"
-          variant="destructive"
-        >
+        <Button disabled={cancelPending} onClick={() => onCancel(activeJob.jobId)} type="button" variant="destructive">
           {cancelPending ? (
             <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
           ) : (
@@ -1526,9 +1529,7 @@ export function TailscaleSshDeployPanel({
       tags: parsedTags.length > 0 ? parsedTags : undefined,
       remark: remark.trim() || undefined,
       capabilities:
-        !capabilitySelection.isDefault && capabilitySelection.keys.length > 0
-          ? capabilitySelection.keys
-          : undefined
+        !capabilitySelection.isDefault && capabilitySelection.keys.length > 0 ? capabilitySelection.keys : undefined
     }
     startMutation.mutate(payload)
   }
@@ -1642,9 +1643,9 @@ export function TailscaleSshDeployPanel({
             sshUser={sshUser}
             sshUserValid={sshUserValid}
             t={t}
-            tServers={tServers}
             tagsInput={tagsInput}
             trimmedSshUser={trimmedSshUser}
+            tServers={tServers}
           />
         )}
       </DialogBody>

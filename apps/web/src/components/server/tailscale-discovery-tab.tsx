@@ -243,7 +243,9 @@ function ConflictResolveDialog({
             </div>
             <div className="mt-2 flex flex-wrap items-center gap-2 border-t pt-2 text-muted-foreground">
               <span>{t('discovery.conflict.matchedExistingLabel')}</span>
-              <span className="font-medium text-foreground">{item.conflict_server_name || item.conflict_server_id}</span>
+              <span className="font-medium text-foreground">
+                {item.conflict_server_name || item.conflict_server_id}
+              </span>
               <Badge variant={item.conflict_server_online ? 'default' : 'secondary'}>
                 {item.conflict_server_online ? t('overview.online') : t('overview.offline')}
               </Badge>
@@ -456,6 +458,75 @@ function KnockInboxCustomizeFields({
   )
 }
 
+function KnockInboxCardActions({
+  customizeOpen,
+  expired,
+  hasConflict,
+  isApproving,
+  isRejecting,
+  onApprove,
+  onOpenConflict,
+  onReject,
+  onToggleCustomize,
+  t
+}: {
+  customizeOpen: boolean
+  expired: boolean
+  hasConflict: boolean
+  isApproving: boolean
+  isRejecting: boolean
+  onApprove: () => void
+  onOpenConflict: () => void
+  onReject: () => void
+  onToggleCustomize: () => void
+  t: TFunction
+}) {
+  return (
+    <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:justify-end">
+      {!hasConflict && (
+        <Button
+          aria-label={t('discovery.customizeToggle')}
+          onClick={onToggleCustomize}
+          size="icon-sm"
+          title={t('discovery.customizeToggle')}
+          type="button"
+          variant={customizeOpen ? 'secondary' : 'ghost'}
+        >
+          <SlidersHorizontal aria-hidden="true" className="size-3.5" />
+        </Button>
+      )}
+
+      {hasConflict ? (
+        <Button
+          className="border-amber-500/50 bg-amber-500/15 text-amber-800 hover:bg-amber-500/25 dark:text-amber-300"
+          disabled={isApproving || isRejecting || expired}
+          onClick={onOpenConflict}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          <AlertTriangle aria-hidden="true" className="size-3.5" />
+          {t('discovery.conflict.resolveButton')}
+        </Button>
+      ) : (
+        <Button disabled={isApproving || isRejecting || expired} onClick={onApprove} size="sm" type="button">
+          {isApproving ? (
+            <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
+          ) : (
+            <Check aria-hidden="true" className="size-3.5" />
+          )}
+          {isApproving ? t('discovery.approving') : t('discovery.approve')}
+        </Button>
+      )}
+
+      <Button disabled={isApproving || isRejecting} onClick={onReject} size="sm" type="button" variant="ghost">
+        <X aria-hidden="true" className="size-3.5" />
+        {t('discovery.reject')}
+      </Button>
+    </div>
+  )
+}
+
 function KnockInboxCard({
   groups,
   isApproving,
@@ -599,59 +670,18 @@ function KnockInboxCard({
           </div>
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:justify-end">
-          {!hasConflict && (
-            <Button
-              aria-label={t('discovery.customizeToggle')}
-              onClick={() => setCustomizeOpen((prev) => !prev)}
-              size="icon-sm"
-              title={t('discovery.customizeToggle')}
-              type="button"
-              variant={customizeOpen ? 'secondary' : 'ghost'}
-            >
-              <SlidersHorizontal aria-hidden="true" className="size-3.5" />
-            </Button>
-          )}
-
-          {hasConflict ? (
-            <Button
-              className="border-amber-500/50 bg-amber-500/15 text-amber-800 hover:bg-amber-500/25 dark:text-amber-300"
-              disabled={isApproving || isRejecting || countdown.expired}
-              onClick={() => onOpenConflict(item)}
-              size="sm"
-              type="button"
-              variant="outline"
-            >
-              <AlertTriangle aria-hidden="true" className="size-3.5" />
-              {t('discovery.conflict.resolveButton')}
-            </Button>
-          ) : (
-            <Button
-              disabled={isApproving || isRejecting || countdown.expired}
-              onClick={handleApproveClick}
-              size="sm"
-              type="button"
-            >
-              {isApproving ? (
-                <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
-              ) : (
-                <Check aria-hidden="true" className="size-3.5" />
-              )}
-              {isApproving ? t('discovery.approving') : t('discovery.approve')}
-            </Button>
-          )}
-
-          <Button
-            disabled={isApproving || isRejecting}
-            onClick={() => onReject(item.knock_id)}
-            size="sm"
-            type="button"
-            variant="ghost"
-          >
-            <X aria-hidden="true" className="size-3.5" />
-            {t('discovery.reject')}
-          </Button>
-        </div>
+        <KnockInboxCardActions
+          customizeOpen={customizeOpen}
+          expired={countdown.expired}
+          hasConflict={hasConflict}
+          isApproving={isApproving}
+          isRejecting={isRejecting}
+          onApprove={handleApproveClick}
+          onOpenConflict={() => onOpenConflict(item)}
+          onReject={() => onReject(item.knock_id)}
+          onToggleCustomize={() => setCustomizeOpen((prev) => !prev)}
+          t={t}
+        />
       </div>
 
       {!hasConflict && customizeOpen && (
@@ -1396,20 +1426,14 @@ export function TailscaleDiscoveryTab({
     () => filteredDevices.filter((d) => !d.matched_server_id && d.online && d.authorized),
     [filteredDevices]
   )
-  const sshReadyPeers = useMemo(
-    () => onlineUnlinked.filter((d) => isSshDeployEligibleDevice(d)),
-    [onlineUnlinked]
-  )
+  const sshReadyPeers = useMemo(() => onlineUnlinked.filter((d) => isSshDeployEligibleDevice(d)), [onlineUnlinked])
   const standardOnlineUnlinked = useMemo(
     () => onlineUnlinked.filter((d) => !isSshDeployEligibleDevice(d)),
     [onlineUnlinked]
   )
-  const linkedDevices = useMemo(
-    () => filteredDevices.filter((d) => Boolean(d.matched_server_id)),
-    [filteredDevices]
-  )
+  const linkedDevices = useMemo(() => filteredDevices.filter((d) => Boolean(d.matched_server_id)), [filteredDevices])
   const offlineOrAttention = useMemo(
-    () => filteredDevices.filter((d) => !d.matched_server_id && !(d.online && d.authorized)),
+    () => filteredDevices.filter((d) => !(d.matched_server_id || (d.online && d.authorized))),
     [filteredDevices]
   )
 

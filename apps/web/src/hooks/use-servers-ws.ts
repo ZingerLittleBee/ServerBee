@@ -406,6 +406,16 @@ function dispatchToSubscribers(type: string, msg: Record<string, unknown>): void
   }
 }
 
+function handleTailscaleDiscoveryMessage(raw: Record<string, unknown>, queryClient: QueryClient): void {
+  if (typeof raw.pending_count === 'number') {
+    useTailscaleDiscoveryStore.getState().setPendingCount(raw.pending_count)
+  }
+  dispatchToSubscribers('tailscale_discovery_changed', raw)
+  queryClient.invalidateQueries({ queryKey: ['tailscale', 'discoveries'] }).catch(() => undefined)
+  queryClient.invalidateQueries({ queryKey: ['tailscale', 'overview'] }).catch(() => undefined)
+  queryClient.invalidateQueries({ queryKey: ['tailscale', 'local-status'] }).catch(() => undefined)
+}
+
 export function handleWsMessage(raw: unknown, queryClient: QueryClient): void {
   if (!isWsMessageLike(raw)) {
     console.warn('WS: unexpected message shape', raw)
@@ -457,16 +467,9 @@ export function handleWsMessage(raw: unknown, queryClient: QueryClient): void {
     case 'ip_quality_update':
       handleIpQualityMessage(raw, queryClient)
       break
-    case 'tailscale_discovery_changed': {
-      if (typeof raw.pending_count === 'number') {
-        useTailscaleDiscoveryStore.getState().setPendingCount(raw.pending_count)
-      }
-      dispatchToSubscribers('tailscale_discovery_changed', raw)
-      queryClient.invalidateQueries({ queryKey: ['tailscale', 'discoveries'] }).catch(() => undefined)
-      queryClient.invalidateQueries({ queryKey: ['tailscale', 'overview'] }).catch(() => undefined)
-      queryClient.invalidateQueries({ queryKey: ['tailscale', 'local-status'] }).catch(() => undefined)
+    case 'tailscale_discovery_changed':
+      handleTailscaleDiscoveryMessage(raw, queryClient)
       break
-    }
     case 'blocklist_changed':
     case 'firewall_apply_state_changed':
       handleFirewallMessage(raw, queryClient)

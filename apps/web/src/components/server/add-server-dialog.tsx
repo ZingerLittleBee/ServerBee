@@ -842,6 +842,61 @@ function resolveTailscaleDiscoveryReady(
   }
 }
 
+function useAddServerTabSync({
+  dispatch,
+  initialPrefill,
+  initialTab,
+  open,
+  setActiveTab,
+  setUserPickedTab,
+  tailscaleDiscoveryReady,
+  userPickedTab
+}: {
+  dispatch: (action: AddServerFormAction) => void
+  initialPrefill: AddServerPrefill | null
+  initialTab?: 'baremetal' | 'manual' | 'tailscale'
+  open: boolean
+  setActiveTab: (tab: 'baremetal' | 'manual' | 'tailscale') => void
+  setUserPickedTab: (picked: boolean) => void
+  tailscaleDiscoveryReady: boolean
+  userPickedTab: boolean
+}) {
+  useEffect(() => {
+    if (!open) {
+      return
+    }
+    if (initialPrefill) {
+      dispatch({
+        type: 'patch',
+        value: {
+          name: initialPrefill.name ?? '',
+          tagsInput: (initialPrefill.tags ?? []).join(', '),
+          useTailnetUrl: Boolean(initialPrefill.useTailnetUrl),
+          prefilledFromTailscale: true
+        }
+      })
+      setActiveTab('manual')
+      setUserPickedTab(true)
+      return
+    }
+    if (initialTab) {
+      setActiveTab(initialTab)
+      setUserPickedTab(true)
+      return
+    }
+    setUserPickedTab(false)
+  }, [dispatch, initialPrefill, initialTab, open, setActiveTab, setUserPickedTab])
+
+  useEffect(() => {
+    if (!open || userPickedTab || initialPrefill || initialTab) {
+      return
+    }
+    if (tailscaleDiscoveryReady) {
+      setActiveTab('tailscale')
+    }
+  }, [initialPrefill, initialTab, open, setActiveTab, tailscaleDiscoveryReady, userPickedTab])
+}
+
 export function AddServerDialog({
   initialPrefill = null,
   initialTab,
@@ -915,40 +970,16 @@ export function AddServerDialog({
     tailscaleOverview
   )
 
-  useEffect(() => {
-    if (!open) {
-      return
-    }
-    if (initialPrefill) {
-      dispatch({
-        type: 'patch',
-        value: {
-          name: initialPrefill.name ?? '',
-          tagsInput: (initialPrefill.tags ?? []).join(', '),
-          useTailnetUrl: Boolean(initialPrefill.useTailnetUrl),
-          prefilledFromTailscale: true
-        }
-      })
-      setActiveTab('manual')
-      setUserPickedTab(true)
-      return
-    }
-    if (initialTab) {
-      setActiveTab(initialTab)
-      setUserPickedTab(true)
-      return
-    }
-    setUserPickedTab(false)
-  }, [initialPrefill, initialTab, open])
-
-  useEffect(() => {
-    if (!open || userPickedTab || initialPrefill || initialTab) {
-      return
-    }
-    if (tailscaleDiscoveryReady) {
-      setActiveTab('tailscale')
-    }
-  }, [initialPrefill, initialTab, open, tailscaleDiscoveryReady, userPickedTab])
+  useAddServerTabSync({
+    dispatch,
+    initialPrefill,
+    initialTab,
+    open,
+    setActiveTab,
+    setUserPickedTab,
+    tailscaleDiscoveryReady,
+    userPickedTab
+  })
 
   const mutation = useMutation({
     mutationFn: (body: CreateServerRequest) => api.post<CreateServerResponse>('/api/servers', body),

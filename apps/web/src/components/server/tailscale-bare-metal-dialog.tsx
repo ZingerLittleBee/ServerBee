@@ -20,7 +20,7 @@ import {
   ShieldCheck,
   Terminal
 } from 'lucide-react'
-import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react'
+import { type FormEvent, type RefObject, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import {
@@ -287,9 +287,7 @@ function BareMetalIssuedView({
           <Badge variant="secondary">
             {issued.provider === 'headscale' ? t('settings.providerHeadscale') : t('settings.providerTailscale')}
           </Badge>
-          <Badge variant="outline">
-            {isOfferMode ? t('bareMetal.modeOfferTitle') : t('bareMetal.modeKnockTitle')}
-          </Badge>
+          <Badge variant="outline">{isOfferMode ? t('bareMetal.modeOfferTitle') : t('bareMetal.modeKnockTitle')}</Badge>
           {issued.auth_key_id && (
             <Badge className="font-mono text-[10px]" variant="outline">
               Key ID: {issued.auth_key_id}
@@ -587,6 +585,139 @@ interface TailscaleBareMetalPanelProps {
   overview: TailnetOverviewResponse | undefined
 }
 
+function useBareMetalTracking({
+  baselineDeviceIdsRef,
+  baselineKnockIdsRef,
+  discoveries,
+  issued,
+  issuedHostname,
+  overview,
+  queryClient,
+  setNowMs,
+  setStageOnline,
+  setStagePeerJoined,
+  setStageRegisteredOrKnocked,
+  trackingActive
+}: {
+  baselineDeviceIdsRef: RefObject<Set<string>>
+  baselineKnockIdsRef: RefObject<Set<string>>
+  discoveries: TailscaleDiscoveryListResponse | undefined
+  issued: GenerateBareMetalScriptResponse | null
+  issuedHostname: string
+  overview: TailnetOverviewResponse | undefined
+  queryClient: ReturnType<typeof useQueryClient>
+  setNowMs: (ms: number) => void
+  setStageOnline: (value: boolean) => void
+  setStagePeerJoined: (value: boolean) => void
+  setStageRegisteredOrKnocked: (value: boolean) => void
+  trackingActive: boolean
+}) {
+  useEffect(() => {
+    if (!trackingActive) {
+      return
+    }
+    const timer = setInterval(() => setNowMs(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [setNowMs, trackingActive])
+
+  useEffect(() => {
+    if (!trackingActive) {
+      return
+    }
+    const poll = setInterval(() => {
+      queryClient.invalidateQueries({ queryKey: ['tailscale', 'overview'] }).catch(() => undefined)
+      if (issued?.onboarding_mode === 'knock') {
+        queryClient.invalidateQueries({ queryKey: ['tailscale', 'discoveries'] }).catch(() => undefined)
+      }
+    }, 4000)
+    return () => clearInterval(poll)
+  }, [issued?.onboarding_mode, queryClient, trackingActive])
+
+  useEffect(() => {
+    if (!issued) {
+      return
+    }
+    const markAllDone = () => {
+      setStagePeerJoined(true)
+      setStageRegisteredOrKnocked(true)
+      setStageOnline(true)
+    }
+    const unsubOnline = subscribeBrowserMessage('server_online', (msg) => {
+      if (issued.onboarding_mode === 'offer' && issued.server_id && msg.server_id === issued.server_id) {
+        markAllDone()
+      }
+    })
+    const unsubAuthority = subscribeBrowserMessage('agent_authority_changed', (msg) => {
+      const authority = msg.agent_authority as { status?: string } | undefined
+      if (
+        issued.onboarding_mode === 'offer' &&
+        issued.server_id &&
+        msg.server_id === issued.server_id &&
+        authority?.status === 'claimed'
+      ) {
+        markAllDone()
+      }
+    })
+    const unsubDiscovery = subscribeBrowserMessage('tailscale_discovery_changed', () => {
+      if (issued.onboarding_mode === 'knock') {
+        queryClient.invalidateQueries({ queryKey: ['tailscale', 'discoveries'] }).catch(() => undefined)
+        queryClient.invalidateQueries({ queryKey: ['tailscale', 'overview'] }).catch(() => undefined)
+      }
+    })
+    return () => {
+      unsubOnline()
+      unsubAuthority()
+      unsubDiscovery()
+    }
+  }, [issued, queryClient, setStageOnline, setStagePeerJoined, setStageRegisteredOrKnocked])
+
+  useEffect(() => {
+    if (!issued) {
+      return
+    }
+    const normalizedHost = issuedHostname.trim().toLowerCase()
+    const currentDevices = Array.isArray(overview?.devices) ? overview.devices : []
+    const matchedDevice = currentDevices.find((device) => {
+      const isNew = !baselineDeviceIdsRef.current.has(device.id)
+      const hostMatch =
+        Boolean(normalizedHost) &&
+        ((device.hostname ?? '').toLowerCase() === normalizedHost ||
+          device.name.toLowerCase().startsWith(normalizedHost))
+      return (isNew && (!normalizedHost || hostMatch)) || (hostMatch && Boolean(device.online))
+    })
+    if (matchedDevice) {
+      setStagePeerJoined(true)
+      if (issued.onboarding_mode === 'knock' && matchedDevice.matched_server_id && matchedDevice.online) {
+        setStageRegisteredOrKnocked(true)
+        setStageOnline(true)
+      }
+    }
+
+    if (issued.onboarding_mode === 'knock') {
+      const currentKnocks = Array.isArray(discoveries?.items) ? discoveries.items : []
+      const matchedKnock = currentKnocks.find((item) => {
+        const isNew = !baselineKnockIdsRef.current.has(item.knock_id)
+        const hostMatch = Boolean(normalizedHost) && item.hostname.toLowerCase() === normalizedHost
+        return isNew || hostMatch
+      })
+      if (matchedKnock) {
+        setStagePeerJoined(true)
+        setStageRegisteredOrKnocked(true)
+      }
+    }
+  }, [
+    baselineDeviceIdsRef,
+    baselineKnockIdsRef,
+    discoveries,
+    issued,
+    issuedHostname,
+    overview,
+    setStageOnline,
+    setStagePeerJoined,
+    setStageRegisteredOrKnocked
+  ])
+}
+
 export function TailscaleBareMetalPanel({
   config,
   discoveries,
@@ -638,99 +769,20 @@ export function TailscaleBareMetalPanel({
 
   const trackingActive = Boolean(issued && !(stageOnline || countdown.expired))
 
-  useEffect(() => {
-    if (!trackingActive) {
-      return
-    }
-    const timer = setInterval(() => setNowMs(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [trackingActive])
-
-  useEffect(() => {
-    if (!trackingActive) {
-      return
-    }
-    const poll = setInterval(() => {
-      queryClient.invalidateQueries({ queryKey: ['tailscale', 'overview'] }).catch(() => undefined)
-      if (issued?.onboarding_mode === 'knock') {
-        queryClient.invalidateQueries({ queryKey: ['tailscale', 'discoveries'] }).catch(() => undefined)
-      }
-    }, 4000)
-    return () => clearInterval(poll)
-  }, [issued?.onboarding_mode, queryClient, trackingActive])
-
-  useEffect(() => {
-    if (!issued) {
-      return
-    }
-    const unsubOnline = subscribeBrowserMessage('server_online', (msg) => {
-      if (issued.onboarding_mode === 'offer' && issued.server_id && msg.server_id === issued.server_id) {
-        setStagePeerJoined(true)
-        setStageRegisteredOrKnocked(true)
-        setStageOnline(true)
-      }
-    })
-    const unsubAuthority = subscribeBrowserMessage('agent_authority_changed', (msg) => {
-      const authority = msg.agent_authority as { status?: string } | undefined
-      if (
-        issued.onboarding_mode === 'offer' &&
-        issued.server_id &&
-        msg.server_id === issued.server_id &&
-        authority?.status === 'claimed'
-      ) {
-        setStagePeerJoined(true)
-        setStageRegisteredOrKnocked(true)
-        setStageOnline(true)
-      }
-    })
-    const unsubDiscovery = subscribeBrowserMessage('tailscale_discovery_changed', () => {
-      if (issued.onboarding_mode === 'knock') {
-        queryClient.invalidateQueries({ queryKey: ['tailscale', 'discoveries'] }).catch(() => undefined)
-        queryClient.invalidateQueries({ queryKey: ['tailscale', 'overview'] }).catch(() => undefined)
-      }
-    })
-    return () => {
-      unsubOnline()
-      unsubAuthority()
-      unsubDiscovery()
-    }
-  }, [issued, queryClient])
-
-  useEffect(() => {
-    if (!issued) {
-      return
-    }
-    const normalizedHost = issuedHostname.trim().toLowerCase()
-    const currentDevices = Array.isArray(overview?.devices) ? overview.devices : []
-    const matchedDevice = currentDevices.find((device) => {
-      const isNew = !baselineDeviceIdsRef.current.has(device.id)
-      const hostMatch =
-        Boolean(normalizedHost) &&
-        ((device.hostname ?? '').toLowerCase() === normalizedHost ||
-          device.name.toLowerCase().startsWith(normalizedHost))
-      return (isNew && (!normalizedHost || hostMatch)) || (hostMatch && Boolean(device.online))
-    })
-    if (matchedDevice) {
-      setStagePeerJoined(true)
-      if (issued.onboarding_mode === 'knock' && matchedDevice.matched_server_id && matchedDevice.online) {
-        setStageRegisteredOrKnocked(true)
-        setStageOnline(true)
-      }
-    }
-
-    if (issued.onboarding_mode === 'knock') {
-      const currentKnocks = Array.isArray(discoveries?.items) ? discoveries.items : []
-      const matchedKnock = currentKnocks.find((item) => {
-        const isNew = !baselineKnockIdsRef.current.has(item.knock_id)
-        const hostMatch = Boolean(normalizedHost) && item.hostname.toLowerCase() === normalizedHost
-        return isNew || hostMatch
-      })
-      if (matchedKnock) {
-        setStagePeerJoined(true)
-        setStageRegisteredOrKnocked(true)
-      }
-    }
-  }, [discoveries, issued, issuedHostname, overview])
+  useBareMetalTracking({
+    baselineDeviceIdsRef,
+    baselineKnockIdsRef,
+    discoveries,
+    issued,
+    issuedHostname,
+    overview,
+    queryClient,
+    setNowMs,
+    setStageOnline,
+    setStagePeerJoined,
+    setStageRegisteredOrKnocked,
+    trackingActive
+  })
 
   const controlConfigured = isTailscaleControlConfigured(config)
   const isOauthTailscale = config?.provider === 'tailscale' && config?.auth_mode === 'oauth'

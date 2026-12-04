@@ -472,10 +472,7 @@ const TAILSCALE_TAG_PREFIX_RE = /^tag:/i
 const SERVER_TAG_VALID_RE = /^[A-Za-z0-9_.-]+$/
 const TAG_SPLIT_RE = /[\s,]+/
 
-export function parseServerTags(
-  raw: string,
-  options?: { sort?: boolean }
-): { error: string | null; tags: string[] } {
+export function parseServerTags(raw: string, options?: { sort?: boolean }): { error: string | null; tags: string[] } {
   const parts = raw
     .split(TAG_SPLIT_RE)
     .map((item) => item.trim())
@@ -623,14 +620,33 @@ export const TAILSCALE_SSH_ACL_EXAMPLE = `{
   ]
 }`
 
-const LINUX_OS_TOKENS = ['linux', 'ubuntu', 'debian', 'alpine', 'centos', 'fedora', 'rocky', 'alma', 'arch', 'nixos', 'suse', 'rhel']
+const LINUX_OS_TOKENS = [
+  'linux',
+  'ubuntu',
+  'debian',
+  'alpine',
+  'centos',
+  'fedora',
+  'rocky',
+  'alma',
+  'arch',
+  'nixos',
+  'suse',
+  'rhel'
+]
 
 export function isLinuxTailnetOs(os?: string | null): boolean {
   const lowered = (os ?? '').trim().toLowerCase()
   if (!lowered) {
     return false
   }
-  if (lowered.includes('mac') || lowered.includes('darwin') || lowered.includes('win') || lowered.includes('ios') || lowered.includes('android')) {
+  if (
+    lowered.includes('mac') ||
+    lowered.includes('darwin') ||
+    lowered.includes('win') ||
+    lowered.includes('ios') ||
+    lowered.includes('android')
+  ) {
     return false
   }
   return LINUX_OS_TOKENS.some((token) => lowered.includes(token))
@@ -638,11 +654,7 @@ export function isLinuxTailnetOs(os?: string | null): boolean {
 
 export function isSshDeployEligibleDevice(device: TailnetDeviceItem): boolean {
   return Boolean(
-    !device.matched_server_id &&
-      device.online &&
-      device.authorized &&
-      device.ssh_ready &&
-      isLinuxTailnetOs(device.os)
+    !device.matched_server_id && device.online && device.authorized && device.ssh_ready && isLinuxTailnetOs(device.os)
   )
 }
 
