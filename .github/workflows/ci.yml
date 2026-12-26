@@ -103,6 +103,7 @@ jobs:
         if: needs.changes.outputs.rust == 'true'
         with:
           shared-key: parallel-tests-v2
+          key: ${{ github.sha }}
           add-job-id-key: "false"
           cache-workspace-crates: "true"
 
@@ -110,9 +111,13 @@ jobs:
 
       - name: Build frontend
         working-directory: apps/web
+        run: bun install --frozen-lockfile && bun run build
+
+      - name: Normalize workspace timestamps for cache reuse
         run: |
-          bun install --frozen-lockfile && bun run build
-          find dist -exec touch -d @1700000000 {} +
+          ts=$(git log -1 --format=%ct)
+          git ls-files -z crates Cargo.toml Cargo.lock | xargs -0 touch -d "@$ts"
+          find apps/web/dist -exec touch -d "@$ts" {} +
 
       - name: Upload frontend build
         if: needs.changes.outputs.rust == 'true'
@@ -170,14 +175,18 @@ jobs:
           name: web-dist
           path: apps/web/dist
 
-      - name: Normalize frontend build timestamps
-        run: find apps/web/dist -exec touch -d @1700000000 {} +
+      - name: Normalize workspace timestamps for cache reuse
+        run: |
+          ts=$(git log -1 --format=%ct)
+          git ls-files -z crates Cargo.toml Cargo.lock | xargs -0 touch -d "@$ts"
+          find apps/web/dist -exec touch -d "@$ts" {} +
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: parallel-tests-v2
+          key: ${{ github.sha }}
           add-job-id-key: "false"
           cache-workspace-crates: "true"
           save-if: "false"
@@ -213,14 +222,18 @@ jobs:
           name: web-dist
           path: apps/web/dist
 
-      - name: Normalize frontend build timestamps
-        run: find apps/web/dist -exec touch -d @1700000000 {} +
+      - name: Normalize workspace timestamps for cache reuse
+        run: |
+          ts=$(git log -1 --format=%ct)
+          git ls-files -z crates Cargo.toml Cargo.lock | xargs -0 touch -d "@$ts"
+          find apps/web/dist -exec touch -d "@$ts" {} +
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: parallel-tests-v2
+          key: ${{ github.sha }}
           add-job-id-key: "false"
           cache-workspace-crates: "true"
           save-if: "false"

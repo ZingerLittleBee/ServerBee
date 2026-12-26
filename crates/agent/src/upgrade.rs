@@ -345,11 +345,13 @@ mod tests {
 
     #[test]
     fn build_client_without_pin() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
         assert!(build_upgrade_client(None).is_ok());
     }
 
     #[test]
     fn build_client_with_pin() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let pin = "a".repeat(64);
         assert!(build_upgrade_client(Some(&pin)).is_ok());
     }
@@ -434,6 +436,7 @@ mod tests {
 
     #[test]
     fn spki_pin_verifier_delegates_supported_schemes() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
         // Build a verifier wrapping the standard WebPki verifier and confirm
         // the delegating methods route through `inner`.
         let inner = WebPkiServerVerifier::builder(Arc::new(webpki_root_store()))
