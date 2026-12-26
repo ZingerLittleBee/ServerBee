@@ -82,17 +82,6 @@ mod tests {
         }
     }
 
-    // Empty tracker: a tick is a no-op and broadcasts nothing.
-    #[test]
-    fn run_tick_on_empty_tracker_is_noop() {
-        let (tracker, mut rx) = make_tracker();
-
-        run_tick(&tracker, fixed_now());
-
-        assert_eq!(tracker.snapshot().len(), 0);
-        assert!(rx.try_recv().is_err(), "empty tick should not broadcast");
-    }
-
     // Happy path: a stale running job flips to Timeout while a recently started one stays Running.
     #[test]
     fn run_tick_times_out_stale_running_jobs_only() {

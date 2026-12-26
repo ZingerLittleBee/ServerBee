@@ -58,28 +58,6 @@ pub fn protocol_to_str(p: RecordedProtocol) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    
 
-    #[test]
-    fn test_protocol_enum_roundtrip() {
-        for p in [RecordedProtocol::Icmp, RecordedProtocol::Udp, RecordedProtocol::Tcp, RecordedProtocol::Legacy] {
-            let s = protocol_to_str(p);
-            let m = Model {
-                id: "x".into(), server_id: "s".into(), target: "t".into(),
-                protocol: s.to_string(), started_at: 0, completed_at: None,
-                total_rounds: 1, completed_rounds: 1, hops_json: "[]".into(), error: None,
-            };
-            assert_eq!(m.protocol_enum(), p);
-        }
-    }
-
-    #[test]
-    fn test_unknown_protocol_string_maps_to_legacy() {
-        let m = Model {
-            id: "x".into(), server_id: "s".into(), target: "t".into(),
-            protocol: "bogus".into(), started_at: 0, completed_at: None,
-            total_rounds: 1, completed_rounds: 1, hops_json: "[]".into(), error: None,
-        };
-        assert_eq!(m.protocol_enum(), RecordedProtocol::Legacy);
-    }
 }

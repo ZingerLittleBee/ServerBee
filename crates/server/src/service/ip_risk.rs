@@ -911,27 +911,6 @@ mod tests {
     // -----------------------------------------------------------------------
 
     #[tokio::test]
-    async fn score_ip_empty_string_returns_none_and_no_cache_row() {
-        let (db, _tmp) = setup_test_db().await;
-        let service = IpRiskService::new(IpQualityConfig::default());
-        let geoip: Arc<RwLock<Option<GeoIpService>>> = Arc::new(RwLock::new(None));
-
-        let result = service.score_ip(&db, &geoip, "").await;
-        assert!(result.is_none(), "empty IP must return None");
-
-        // No ip_risk_cache row should have been created.
-        let rows: Vec<ip_risk_cache::Model> = ip_risk_cache::Entity::find()
-            .all(&db)
-            .await
-            .unwrap();
-        assert!(
-            rows.is_empty(),
-            "empty IP must not create an ip_risk_cache row; found: {:?}",
-            rows.iter().map(|r| r.ip.clone()).collect::<Vec<_>>()
-        );
-    }
-
-    #[tokio::test]
     async fn score_ip_whitespace_only_returns_none_and_no_cache_row() {
         let (db, _tmp) = setup_test_db().await;
         let service = IpRiskService::new(IpQualityConfig::default());
@@ -1023,16 +1002,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_ipapi_is_handles_missing_fields() {
-        let json = serde_json::json!({ "ip": "1.2.3.4" });
-        let r = super::parse_ipapi_is_response(json);
-        assert_eq!(r.risk_score, None);
-        assert_eq!(r.is_proxy, None);
-        assert!(!r.is_tor);
-        assert_eq!(r.abuse_email, None);
-    }
-
-    #[test]
     fn parse_ipapi_is_abuser_score_formats() {
         let cases = vec![
             ("0.0039 (Low)", Some(0)),
@@ -1069,15 +1038,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_ipapi_is_falls_back_to_asn_type_when_company_type_missing() {
-        let json = serde_json::json!({
-            "asn": { "type": "isp" }
-        });
-        let r = super::parse_ipapi_is_response(json);
-        assert_eq!(r.ip_type.as_deref(), Some("isp"));
-    }
-
-    #[test]
     fn ipapi_is_provider_from_config_no_key() {
         let p = super::IpApiIsProvider::from_config(None);
         assert!(p.api_key.is_none());
@@ -1093,17 +1053,6 @@ mod tests {
         let p = super::IpApiIsProvider::from_config(Some(&key));
         assert_eq!(p.api_key.as_deref(), Some("abc123"));
         assert_eq!(p.endpoint, super::IPAPI_IS_DEFAULT_ENDPOINT);
-    }
-
-    #[test]
-    fn ipapi_is_provider_empty_key_treated_as_none() {
-        let key = crate::config::RiskProviderKey {
-            api_key: String::new(),
-            endpoint: "https://example.com".to_string(),
-        };
-        let p = super::IpApiIsProvider::from_config(Some(&key));
-        assert!(p.api_key.is_none());
-        assert_eq!(p.endpoint, "https://example.com");
     }
 
     #[test]

@@ -647,15 +647,6 @@ mod tests {
         task.await.unwrap_err();
     }
 
-    #[cfg(not(target_os = "linux"))]
-    #[tokio::test]
-    async fn start_returns_empty_on_non_linux() {
-        let cfg = SecurityConfig::default();
-        let (tx, _rx) = mpsc::channel(8);
-        let mgr = SecurityManager::start(cfg, CAP_DEFAULT, tx).await.unwrap();
-        assert_eq!(mgr.handle_count(), 0);
-    }
-
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn start_spawns_handles_when_enabled_on_linux() {

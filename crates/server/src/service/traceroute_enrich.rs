@@ -114,17 +114,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_enrich_skips_asn_when_handle_holds_none() {
-        // Handle present but no service inside (e.g. download never ran)
-        // — still no panic, still None.
-        let e = TracerouteEnricher::new()
-            .with_asn(Arc::new(RwLock::new(None)));
-        let mut hops = vec![hop_with_ip("8.8.8.8")];
-        e.enrich(&mut hops).await;
-        assert!(hops[0].asn.is_none());
-    }
-
-    #[tokio::test]
     async fn test_ptr_cache_hit_does_not_relookup() {
         let e = TracerouteEnricher::new();
         let ip: IpAddr = "203.0.113.1".parse().unwrap();

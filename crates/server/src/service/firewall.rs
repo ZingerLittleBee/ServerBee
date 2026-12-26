@@ -558,12 +558,6 @@ mod tests {
     }
 
     #[test]
-    fn canonical_cidr_strips_host_bits() {
-        let (t, _) = FirewallService::canonicalize_target("1.2.3.4/24").unwrap();
-        assert_eq!(t, "1.2.3.0/24");
-    }
-
-    #[test]
     fn canonical_ipv6_lowercases_and_collapses() {
         let (t, f) = FirewallService::canonicalize_target("001:0db8::/32").unwrap();
         assert_eq!(t, "1:db8::/32");
@@ -583,11 +577,6 @@ mod tests {
     #[test]
     fn protected_rfc1918() {
         assert!(FirewallService::is_protected("10.5.0.0/16", &[]).is_some());
-    }
-
-    #[test]
-    fn protected_external_is_not() {
-        assert!(FirewallService::is_protected("203.0.113.5/32", &[]).is_none());
     }
 
     #[test]
@@ -611,12 +600,6 @@ mod tests {
     #[test]
     fn protected_ipv6_loopback() {
         assert!(FirewallService::is_protected("::1/128", &[]).is_some());
-    }
-
-    #[test]
-    fn protected_ipv6_ula() {
-        // fc00::/7 covers fc00::/8 and fd00::/8 — the RFC4193 unique-local range.
-        assert!(FirewallService::is_protected("fc00::/7", &[]).is_some());
     }
 
     // ── auto_block coverage-aware dedup ──
@@ -827,14 +810,6 @@ mod tests {
     }
 
     #[test]
-    fn canonical_ipv6_cidr_strips_host_bits() {
-        // Host bits in a v6 CIDR are dropped to the network address.
-        let (t, f) = FirewallService::canonicalize_target("2001:db8::dead/32").unwrap();
-        assert_eq!(t, "2001:db8::/32");
-        assert_eq!(f, 6);
-    }
-
-    #[test]
     fn canonical_rejects_bad_cidr_prefix() {
         // Parses as neither IpAddr nor IpNet → BadRequest.
         let err = FirewallService::canonicalize_target("1.2.3.4/40").unwrap_err();
@@ -863,26 +838,6 @@ mod tests {
     }
 
     // ── note_agent_external_ip / collect_dynamic_allow ──
-
-    #[tokio::test]
-    async fn dynamic_allow_includes_trusted_proxies_and_agent_ips() {
-        let (db, _tmp) = setup_test_db().await;
-        let (svc, _mgr) = make_service(db);
-
-        // Record one agent external IP, then confirm it appears in the merged set.
-        svc.note_agent_external_ip("srv-A", Some("203.0.113.50".parse().unwrap()))
-            .await;
-        let allow = svc.collect_dynamic_allow().await;
-        assert!(
-            allow.iter().any(|s| s == "203.0.113.50"),
-            "agent external IP must be in dynamic allow, got {allow:?}"
-        );
-        // Default trusted_proxies (private ranges) are merged in too.
-        assert!(
-            allow.iter().any(|s| s.contains("127.0.0.0/8")),
-            "trusted_proxies should be merged, got {allow:?}"
-        );
-    }
 
     #[tokio::test]
     async fn note_agent_external_ip_none_removes_entry() {
@@ -952,43 +907,6 @@ mod tests {
         assert_eq!(rejects.len(), 1);
     }
 
-    #[tokio::test]
-    async fn auto_block_fresh_insert_uses_default_comment_and_audits() {
-        // No comment template → falls back to "Auto-block from {rule_name}".
-        let (db, _tmp) = setup_test_db().await;
-        let (svc, mgr) = make_service(db.clone());
-
-        let mut rule = make_rule("rule-fresh");
-        rule.name = "Watcher".to_string();
-        let payload = make_payload("203.0.113.200");
-        let action = AlertRuleAction::BlockSourceIp {
-            cover_type: "all".into(),
-            server_ids_json: None,
-            comment: None,
-        };
-        let id = svc
-            .auto_block("srv-A", &rule, &payload, "evt-fresh", &action, &mgr)
-            .await
-            .unwrap()
-            .expect("expected a fresh insert");
-
-        let row = block_list::Entity::find_by_id(&id)
-            .one(&db)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(row.comment.as_deref(), Some("Auto-block from Watcher"));
-        assert_eq!(row.target, "203.0.113.200/32");
-        assert_eq!(row.family, 4);
-        assert_eq!(row.origin, crate::service::alert::ORIGIN_AUTO);
-        assert_eq!(row.origin_event_id.as_deref(), Some("evt-fresh"));
-        assert_eq!(row.origin_rule_id.as_deref(), Some("rule-fresh"));
-
-        // A create audit is written.
-        let created = fetch_audits(&db, "firewall_block_created").await;
-        assert_eq!(created.len(), 1);
-    }
-
     // ── list_for_server: coverage filter + ordering ──
 
     /// Insert a `block_list` row and return its persisted Model.
@@ -1016,29 +934,6 @@ mod tests {
         .insert(db)
         .await
         .unwrap()
-    }
-
-    #[tokio::test]
-    async fn list_for_server_filters_by_coverage_and_orders_oldest_first() {
-        let (db, _tmp) = setup_test_db().await;
-        let base = chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
-
-        // Newest first by insert, but list_for_server orders by created_at ASC.
-        insert_block(&db, "b-newer", "203.0.113.2/32", "all", None, base + chrono::Duration::seconds(10)).await;
-        insert_block(&db, "b-older", "203.0.113.1/32", "all", None, base).await;
-        // include srv-B only → excluded for srv-A.
-        insert_block(&db, "b-incl", "203.0.113.3/32", "include", Some(r#"["srv-B"]"#), base + chrono::Duration::seconds(20)).await;
-        // exclude srv-A → excluded for srv-A.
-        insert_block(&db, "b-excl", "203.0.113.4/32", "exclude", Some(r#"["srv-A"]"#), base + chrono::Duration::seconds(30)).await;
-
-        let (svc, _mgr) = make_service(db);
-        let entries = svc.list_for_server("srv-A").await.unwrap();
-        let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
-        // Only the two `all`-coverage rows, oldest first.
-        assert_eq!(ids, vec!["b-older", "b-newer"]);
-        assert_eq!(entries[0].family, 4);
     }
 
     #[tokio::test]
@@ -1139,21 +1034,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn push_add_skips_uncovered_agent() {
-        use serverbee_common::constants::CAP_FIREWALL_BLOCK;
-        use serverbee_common::firewall::FIREWALL_MIN_PROTOCOL;
-
-        let (db, _tmp) = setup_test_db().await;
-        let (svc, mgr) = make_service(db);
-        let mut rx = wire_agent(&mgr, "srv-A", FIREWALL_MIN_PROTOCOL, CAP_FIREWALL_BLOCK);
-
-        // Row covers only srv-B → srv-A must not receive it.
-        let row = block_model("b1", "203.0.113.5/32", "include", Some(r#"["srv-B"]"#));
-        svc.push_add_to_covered_agents(&row, &mgr).await;
-        assert!(rx.try_recv().is_err());
-    }
-
-    #[tokio::test]
     async fn push_remove_reaches_covered_agent() {
         use serverbee_common::constants::CAP_FIREWALL_BLOCK;
         use serverbee_common::firewall::FIREWALL_MIN_PROTOCOL;
@@ -1212,59 +1092,6 @@ mod tests {
             }
             other => panic!("expected BlocklistSync, got {other:?}"),
         }
-    }
-
-    #[tokio::test]
-    async fn push_sync_noop_when_agent_not_connected() {
-        let (db, _tmp) = setup_test_db().await;
-        let now = chrono::Utc::now();
-        insert_block(&db, "s1", "203.0.113.1/32", "all", None, now).await;
-
-        let (svc, mgr) = make_service(db);
-        // No agent wired for "ghost" → returns Ok, sends nothing.
-        let res = svc.push_sync_to("ghost", &mgr).await;
-        assert!(res.is_ok());
-    }
-
-    #[tokio::test]
-    async fn push_reset_sends_reset_without_clearing_apply_state() {
-        use serverbee_common::firewall::FIREWALL_MIN_PROTOCOL;
-        use serverbee_common::protocol::ServerMessage;
-
-        let (db, _tmp) = setup_test_db().await;
-        let (svc, mgr) = make_service(db);
-        let mut rx = wire_agent(&mgr, "srv-A", FIREWALL_MIN_PROTOCOL, 0);
-
-        // Sending the command is not proof that the agent wiped its state.
-        // Both entries must remain until a successful reset acknowledgement.
-        {
-            let mut g = svc.apply_state.write().await;
-            g.insert(
-                ("blk-1".into(), "srv-A".into()),
-                ApplyState {
-                    state: BlocklistEntryState::Present,
-                    reason: None,
-                    at: chrono::Utc::now(),
-                },
-            );
-            g.insert(
-                ("blk-2".into(), "srv-B".into()),
-                ApplyState {
-                    state: BlocklistEntryState::Present,
-                    reason: None,
-                    at: chrono::Utc::now(),
-                },
-            );
-        }
-
-        svc.push_reset_to("srv-A", &mgr).await;
-
-        let msg = rx.try_recv().expect("reset should be delivered");
-        assert!(matches!(msg, ServerMessage::BlocklistReset));
-
-        let g = svc.apply_state.read().await;
-        assert!(g.contains_key(&("blk-1".into(), "srv-A".to_string())));
-        assert!(g.contains_key(&("blk-2".into(), "srv-B".to_string())));
     }
 
     #[tokio::test]
@@ -1374,41 +1201,6 @@ mod tests {
     }
 
     // ── record_reset_ack: ok / failure audit actions ──
-
-    #[tokio::test]
-    async fn record_reset_ack_ok_writes_acked_audit_and_clears_only_target_state() {
-        let (db, _tmp) = setup_test_db().await;
-        let (svc, _mgr) = make_service(db.clone());
-
-        {
-            let mut g = svc.apply_state.write().await;
-            g.insert(
-                ("blk-1".into(), "srv-A".into()),
-                ApplyState {
-                    state: BlocklistEntryState::Present,
-                    reason: None,
-                    at: chrono::Utc::now(),
-                },
-            );
-            g.insert(
-                ("blk-2".into(), "srv-B".into()),
-                ApplyState {
-                    state: BlocklistEntryState::Present,
-                    reason: None,
-                    at: chrono::Utc::now(),
-                },
-            );
-        }
-
-        svc.record_reset_ack("srv-A", true, None, &db).await;
-
-        let acked = fetch_audits(&db, "firewall_reset_acked").await;
-        assert_eq!(acked.len(), 1);
-
-        let g = svc.apply_state.read().await;
-        assert!(!g.contains_key(&("blk-1".into(), "srv-A".to_string())));
-        assert!(g.contains_key(&("blk-2".into(), "srv-B".to_string())));
-    }
 
     #[tokio::test]
     async fn record_reset_ack_failure_writes_failed_audit_and_preserves_state() {

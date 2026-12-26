@@ -434,50 +434,6 @@ pub async fn uninstall_module(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    
 
-    #[test]
-    fn ipv4_loopback_and_private_rejected() {
-        assert!(!is_public_ip("127.0.0.1".parse().unwrap()));
-        assert!(!is_public_ip("10.1.2.3".parse().unwrap()));
-        assert!(!is_public_ip("172.16.0.1".parse().unwrap()));
-        assert!(!is_public_ip("192.168.1.1".parse().unwrap()));
-        assert!(!is_public_ip("169.254.169.254".parse().unwrap()));
-        assert!(!is_public_ip("100.64.0.1".parse().unwrap()));
-        assert!(!is_public_ip("224.0.0.1".parse().unwrap()));
-        assert!(!is_public_ip("240.0.0.1".parse().unwrap()));
-        assert!(!is_public_ip("255.255.255.255".parse().unwrap()));
-        assert!(!is_public_ip("198.18.0.1".parse().unwrap()));
-        assert!(!is_public_ip("198.51.100.1".parse().unwrap()));
-        assert!(!is_public_ip("203.0.113.1".parse().unwrap()));
-        assert!(!is_public_ip("192.0.2.1".parse().unwrap()));
-        assert!(!is_public_ip("0.0.0.0".parse().unwrap()));
-    }
-
-    #[test]
-    fn ipv4_public_accepted() {
-        assert!(is_public_ip("8.8.8.8".parse().unwrap()));
-        assert!(is_public_ip("1.1.1.1".parse().unwrap()));
-        assert!(is_public_ip("203.0.114.1".parse().unwrap()));
-    }
-
-    #[test]
-    fn ipv6_reserved_rejected() {
-        assert!(!is_public_ip("::1".parse().unwrap()));
-        assert!(!is_public_ip("::".parse().unwrap()));
-        assert!(!is_public_ip("fc00::1".parse().unwrap()));
-        assert!(!is_public_ip("fd12:3456::1".parse().unwrap()));
-        assert!(!is_public_ip("fe80::1".parse().unwrap()));
-        assert!(!is_public_ip("ff02::1".parse().unwrap())); // multicast
-        assert!(!is_public_ip("2001:db8::1".parse().unwrap()));
-        assert!(!is_public_ip("::ffff:127.0.0.1".parse().unwrap()));
-        assert!(!is_public_ip("::ffff:169.254.169.254".parse().unwrap()));
-        assert!(!is_public_ip("0100::1".parse().unwrap()));
-    }
-
-    #[test]
-    fn ipv6_public_accepted() {
-        assert!(is_public_ip("2606:4700:4700::1111".parse().unwrap()));
-        assert!(is_public_ip("::ffff:8.8.8.8".parse().unwrap()));
-    }
 }

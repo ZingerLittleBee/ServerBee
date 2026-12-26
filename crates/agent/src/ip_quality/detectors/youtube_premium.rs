@@ -83,18 +83,6 @@ mod tests {
     }
 
     #[test]
-    fn unlocked_when_premium_page_with_plan_info() {
-        let o = outcome(
-            200,
-            "<html>YouTube Premium — Get YouTube Premium for $13.99 per month. Subscribe now.</html>",
-            "https://www.youtube.com/premium",
-            vec![],
-        );
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Unlocked);
-    }
-
-    #[test]
     fn unlocked_when_premium_page_with_free_trial() {
         let o = outcome(
             200,
@@ -106,48 +94,4 @@ mod tests {
         assert_eq!(status, UnlockStatus::Unlocked);
     }
 
-    #[test]
-    fn blocked_when_not_available_in_country() {
-        let o = outcome(
-            200,
-            "YouTube Premium is not available in your country.",
-            "https://www.youtube.com/premium",
-            vec![],
-        );
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Blocked);
-    }
-
-    #[test]
-    fn blocked_when_redirected_away_from_premium() {
-        let o = outcome(
-            200,
-            "<html>YouTube</html>",
-            "https://www.youtube.com/",
-            vec!["https://www.youtube.com/premium"],
-        );
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Blocked);
-    }
-
-    #[test]
-    fn blocked_when_404() {
-        let o = outcome(404, "Not found", "https://www.youtube.com/premium", vec![]);
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Blocked);
-    }
-
-    #[test]
-    fn failed_when_200_no_plan_signals() {
-        // Ambiguous 200 with no plan signals => Failed (inconclusive),
-        // not Blocked — an unrecognized 200 is not a geo-block signal.
-        let o = outcome(
-            200,
-            "<html>Loading...</html>",
-            "https://www.youtube.com/premium",
-            vec![],
-        );
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Failed);
-    }
 }

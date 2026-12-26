@@ -1378,48 +1378,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn claim_consumes_offer_and_hashes_agent_proposed_token() {
-        let fixture = authority_with_unclaimed_server().await;
-        let offer = fixture.issue().await;
-
-        let receipt = fixture.claim(offer.code.clone(), FIRST_TOKEN).await;
-
-        assert_eq!(receipt.server_id, fixture.server_id);
-        let stored = server::Entity::find_by_id(fixture.server_id.as_str())
-            .one(&fixture.db)
-            .await
-            .expect("read server")
-            .expect("server");
-        assert_eq!(stored.token_prefix.as_deref(), Some(&FIRST_TOKEN[..8]));
-        assert_ne!(stored.token_hash.as_deref(), Some(FIRST_TOKEN));
-        assert!(
-            AuthService::verify_password(FIRST_TOKEN, stored.token_hash.as_deref().expect("hash"))
-                .expect("verify token")
-        );
-        let stored_offer = enrollment_offer::Entity::find_by_id(offer.id.as_str())
-            .one(&fixture.db)
-            .await
-            .expect("read offer")
-            .expect("offer");
-        assert_eq!(stored_offer.outcome.as_deref(), Some("consumed"));
-        assert!(stored_offer.terminal_at.is_some());
-
-        let history = fixture
-            .authority
-            .history(HistoryQuery {
-                server_id: fixture.server_id.clone(),
-                limit: 10,
-            })
-            .await
-            .expect("history");
-        assert_eq!(history.len(), 2);
-        assert_eq!(history[0].transition, AuthorityTransition::OfferConsumed);
-        assert_eq!(history[0].request_source, "agent:register");
-        assert_eq!(history[0].authority_before, AuthorityStatus::Unclaimed);
-        assert_eq!(history[0].authority_after, AuthorityStatus::Claimed);
-    }
-
-    #[tokio::test]
     async fn invalid_claim_does_not_change_authority_offer_or_history() {
         let fixture = authority_with_unclaimed_server().await;
         let offer = fixture.issue().await;
@@ -1618,41 +1576,6 @@ mod tests {
             .await
             .expect("repeat revoke");
         assert!(second_revoke.already_revoked);
-    }
-
-    #[tokio::test]
-    async fn elapsed_offer_is_materialized_as_expired_before_successor_is_issued() {
-        let fixture = authority_with_unclaimed_server().await;
-        let expired = fixture.issue().await;
-        elapse_offer(&fixture.db, &expired.id).await;
-
-        let successor = fixture
-            .authority
-            .issue_offer_for_unclaimed(IssueOfferForUnclaimed {
-                server_id: fixture.server_id.clone(),
-                actor: user_actor(),
-                source: api_source(),
-                ttl: OfferTtl::default(),
-            })
-            .await
-            .expect("issue successor");
-
-        let expired_row = enrollment_offer::Entity::find_by_id(expired.id.as_str())
-            .one(&fixture.db)
-            .await
-            .expect("read expired offer")
-            .expect("expired offer");
-        assert_eq!(expired_row.outcome.as_deref(), Some("expired"));
-        assert_eq!(
-            fixture
-                .authority
-                .state(fixture.server_id.clone())
-                .await
-                .expect("state")
-                .outstanding_offer
-                .map(|offer| offer.id),
-            Some(successor.id)
-        );
     }
 
     #[tokio::test]

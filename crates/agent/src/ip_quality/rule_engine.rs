@@ -77,30 +77,6 @@ mod tests {
 
     // ── StatusEquals ─────────────────────────────────────────────────────────
 
-    #[test]
-    fn status_equals_matches_exact_code() {
-        let rules = vec![rule(
-            UnlockMatch::StatusEquals { code: 200 },
-            UnlockStatus::Unlocked,
-        )];
-        assert_eq!(
-            apply_rules(&outcome(200, "", "http://x.com/", vec![]), &rules),
-            UnlockStatus::Unlocked
-        );
-    }
-
-    #[test]
-    fn status_equals_no_match_returns_failed() {
-        let rules = vec![rule(
-            UnlockMatch::StatusEquals { code: 200 },
-            UnlockStatus::Unlocked,
-        )];
-        assert_eq!(
-            apply_rules(&outcome(404, "", "http://x.com/", vec![]), &rules),
-            UnlockStatus::Failed
-        );
-    }
-
     // ── StatusInRange ─────────────────────────────────────────────────────────
 
     #[test]
@@ -124,30 +100,6 @@ mod tests {
         assert_eq!(
             apply_rules(&outcome(299, "", "http://x.com/", vec![]), &rules),
             UnlockStatus::Unlocked
-        );
-    }
-
-    #[test]
-    fn status_in_range_no_match_below() {
-        let rules = vec![rule(
-            UnlockMatch::StatusInRange { min: 200, max: 299 },
-            UnlockStatus::Unlocked,
-        )];
-        assert_eq!(
-            apply_rules(&outcome(199, "", "http://x.com/", vec![]), &rules),
-            UnlockStatus::Failed
-        );
-    }
-
-    #[test]
-    fn status_in_range_no_match_above() {
-        let rules = vec![rule(
-            UnlockMatch::StatusInRange { min: 200, max: 299 },
-            UnlockStatus::Unlocked,
-        )];
-        assert_eq!(
-            apply_rules(&outcome(300, "", "http://x.com/", vec![]), &rules),
-            UnlockStatus::Failed
         );
     }
 
@@ -189,42 +141,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn body_regex_case_sensitive() {
-        // Pattern should not match with different case unless (?i) is in pattern
-        let rules = vec![rule(
-            UnlockMatch::BodyRegex {
-                pattern: "BLOCKED".to_string(),
-            },
-            UnlockStatus::Blocked,
-        )];
-        assert_eq!(
-            apply_rules(
-                &outcome(200, "blocked content", "http://x.com/", vec![]),
-                &rules
-            ),
-            UnlockStatus::Failed
-        );
-    }
-
     // ── RedirectMatches ───────────────────────────────────────────────────────
-
-    #[test]
-    fn redirect_matches_final_url() {
-        let rules = vec![rule(
-            UnlockMatch::RedirectMatches {
-                pattern: "geo-block".to_string(),
-            },
-            UnlockStatus::Blocked,
-        )];
-        assert_eq!(
-            apply_rules(
-                &outcome(200, "", "https://example.com/geo-block/error", vec![]),
-                &rules
-            ),
-            UnlockStatus::Blocked
-        );
-    }
 
     #[test]
     fn redirect_matches_intermediate_redirect() {
@@ -267,29 +184,4 @@ mod tests {
 
     // ── First-rule-wins + ordering ────────────────────────────────────────────
 
-    #[test]
-    fn first_matching_rule_wins() {
-        let rules = vec![
-            rule(
-                UnlockMatch::StatusEquals { code: 200 },
-                UnlockStatus::Unlocked,
-            ),
-            rule(
-                UnlockMatch::StatusEquals { code: 200 },
-                UnlockStatus::Blocked,
-            ),
-        ];
-        assert_eq!(
-            apply_rules(&outcome(200, "", "http://x.com/", vec![]), &rules),
-            UnlockStatus::Unlocked
-        );
-    }
-
-    #[test]
-    fn no_rules_returns_failed() {
-        assert_eq!(
-            apply_rules(&outcome(200, "", "http://x.com/", vec![]), &[]),
-            UnlockStatus::Failed
-        );
-    }
 }

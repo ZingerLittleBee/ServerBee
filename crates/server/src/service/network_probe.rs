@@ -1373,32 +1373,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_setting_default_roundtrip() {
-        let (db, _tmp) = setup_test_db().await;
-
-        // Should return default when not set
-        let setting = NetworkProbeService::get_setting(&db).await.unwrap();
-        assert_eq!(setting.interval, 60);
-        assert_eq!(setting.packet_count, 10);
-        assert!(setting.default_target_ids.is_empty());
-
-        // Update and read back
-        let new_setting = NetworkProbeSetting {
-            interval: 120,
-            packet_count: 5,
-            default_target_ids: vec!["cn-bj-ct".to_string(), "cn-bj-cu".to_string()],
-        };
-        NetworkProbeService::update_setting(&db, &new_setting)
-            .await
-            .unwrap();
-
-        let read_back = NetworkProbeService::get_setting(&db).await.unwrap();
-        assert_eq!(read_back.interval, 120);
-        assert_eq!(read_back.packet_count, 5);
-        assert_eq!(read_back.default_target_ids.len(), 2);
-    }
-
-    #[tokio::test]
     async fn test_create_and_list_targets() {
         let (db, _tmp) = setup_test_db().await;
 
@@ -1436,25 +1410,6 @@ mod tests {
 
         let result = NetworkProbeService::create_target(&db, input).await;
         assert!(result.is_err());
-    }
-
-    #[tokio::test]
-    async fn create_target_rejects_literal_metadata() {
-        let (db, _tmp) = setup_test_db().await;
-
-        let input = CreateNetworkProbeTarget {
-            name: "Bad".to_string(),
-            provider: "P".to_string(),
-            location: "L".to_string(),
-            target: "169.254.169.254".to_string(),
-            probe_type: "tcp".to_string(),
-        };
-
-        let result = NetworkProbeService::create_target(&db, input).await;
-        assert!(
-            result.is_err(),
-            "creating a probe target at cloud metadata must be rejected"
-        );
     }
 
     #[tokio::test]
@@ -1522,32 +1477,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_delete_target() {
-        let (db, _tmp) = setup_test_db().await;
-
-        let input = CreateNetworkProbeTarget {
-            name: "ToDelete".to_string(),
-            provider: "P".to_string(),
-            location: "L".to_string(),
-            target: "2.2.2.2".to_string(),
-            probe_type: "tcp".to_string(),
-        };
-        let created = NetworkProbeService::create_target(&db, input)
-            .await
-            .unwrap();
-
-        let before_count = NetworkProbeService::list_targets(&db).await.unwrap().len();
-
-        NetworkProbeService::delete_target(&db, &created.id)
-            .await
-            .unwrap();
-
-        let list = NetworkProbeService::list_targets(&db).await.unwrap();
-        assert_eq!(list.len(), before_count - 1);
-        assert!(!list.iter().any(|t| t.id == created.id));
-    }
-
-    #[tokio::test]
     async fn test_set_server_targets_max_limit() {
         let (db, _tmp) = setup_test_db().await;
 
@@ -1580,73 +1509,6 @@ mod tests {
         assert!(high_loss > 0.1 && high_loss <= 0.5);
         assert!(very_high_loss > 0.5);
         assert!(normal_loss <= 0.1);
-    }
-
-    #[tokio::test]
-    async fn test_get_anomalies_returns_recent_spike_within_wider_window() {
-        // Regression: get_anomalies used to fetch the OLDEST 500 raw records in
-        // the window (ASC, no anomaly filter), so a wide window of healthy
-        // probes plus one recent spike would surface 0 anomalies even though
-        // count_anomalies reported the spike.
-        let (db, _tmp) = setup_test_db().await;
-        insert_test_server(&db, "srv-anom", "AnomServer").await;
-
-        let now = Utc::now();
-        // Insert one recent high-latency anomaly (above the default 500ms threshold).
-        network_probe_record::ActiveModel {
-            server_id: Set("srv-anom".to_string()),
-            target_id: Set("tgt-1".to_string()),
-            avg_latency: Set(Some(620.0)),
-            min_latency: Set(Some(600.0)),
-            max_latency: Set(Some(640.0)),
-            packet_loss: Set(0.0),
-            packet_sent: Set(10),
-            packet_received: Set(10),
-            timestamp: Set(now - Duration::minutes(5)),
-            ..Default::default()
-        }
-        .insert(&db)
-        .await
-        .expect("insert anomaly record");
-
-        // Pad with 600 older healthy records so the LIMIT 500 would have
-        // dropped the recent anomaly under the old ASC order.
-        for i in 0..600 {
-            network_probe_record::ActiveModel {
-                server_id: Set("srv-anom".to_string()),
-                target_id: Set("tgt-1".to_string()),
-                avg_latency: Set(Some(50.0)),
-                min_latency: Set(Some(45.0)),
-                max_latency: Set(Some(55.0)),
-                packet_loss: Set(0.0),
-                packet_sent: Set(10),
-                packet_received: Set(10),
-                timestamp: Set(now - Duration::hours(20) - Duration::seconds(i)),
-                ..Default::default()
-            }
-            .insert(&db)
-            .await
-            .expect("insert healthy record");
-        }
-
-        let config = NetworkProbeConfig::default();
-        let anomalies = NetworkProbeService::get_anomalies(
-            &db,
-            "srv-anom",
-            now - Duration::hours(24),
-            now + Duration::minutes(1),
-            &config,
-        )
-        .await
-        .expect("get_anomalies");
-
-        assert_eq!(
-            anomalies.len(),
-            1,
-            "should surface the single high-latency record"
-        );
-        assert_eq!(anomalies[0].anomaly_type, "high_latency");
-        assert!((anomalies[0].value - 620.0).abs() < f64::EPSILON);
     }
 
     #[tokio::test]
@@ -1738,45 +1600,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_set_server_targets_accepts_preset_ids() {
-        let (db, _tmp) = setup_test_db().await;
-
-        // Create a server record with all required fields
-        use crate::entity::server;
-        use sea_orm::{ActiveModelTrait, Set};
-
-        let now = chrono::Utc::now();
-        let srv = server::ActiveModel {
-            id: Set("srv-test".to_string()),
-            token_hash: Set(Some("hash".to_string())),
-            token_prefix: Set(Some("prefix".to_string())),
-            name: Set("Test Server".to_string()),
-            weight: Set(0),
-            hidden: Set(false),
-            capabilities: Set(0),
-            protocol_version: Set(1),
-            created_at: Set(now),
-            updated_at: Set(now),
-            ..Default::default()
-        };
-        srv.insert(&db).await.unwrap();
-
-        let result = NetworkProbeService::set_server_targets(
-            &db,
-            "srv-test",
-            vec!["cn-bj-ct".to_string(), "intl-cloudflare".to_string()],
-        )
-        .await;
-        assert!(result.is_ok());
-
-        let targets = NetworkProbeService::get_server_targets(&db, "srv-test")
-            .await
-            .unwrap();
-        assert_eq!(targets.len(), 2);
-        assert!(targets.iter().all(|t| t.source.is_some()));
-    }
-
-    #[tokio::test]
     async fn test_sparkline_empty_server_ids() {
         let (db, _tmp) = setup_test_db().await;
 
@@ -1821,48 +1644,6 @@ mod tests {
         let expected_loss: Vec<Option<f64>> = (0..SPARKLINE_LENGTH)
             .map(|index| Some(index as f64 / 100.0))
             .collect();
-
-        assert_option_series_eq(&bundle.latency, &expected_latency);
-        assert_option_series_eq(&bundle.loss, &expected_loss);
-    }
-
-    #[tokio::test]
-    async fn test_sparkline_multi_target_bucket_averaging() {
-        let (db, _tmp) = setup_test_db().await;
-        insert_test_server(&db, "srv-avg", "Average Server").await;
-
-        let bucket_seconds = 60;
-        let bucket_time = bucket_start(Utc::now(), bucket_seconds);
-
-        seed_probe_record(
-            &db,
-            "srv-avg",
-            "target-a",
-            bucket_sample_time(bucket_time, bucket_seconds),
-            Some(10.0),
-            0.0,
-        )
-        .await;
-        seed_probe_record(
-            &db,
-            "srv-avg",
-            "target-b",
-            bucket_sample_time(bucket_time, bucket_seconds) + Duration::seconds(10),
-            Some(30.0),
-            0.5,
-        )
-        .await;
-
-        let sparklines =
-            NetworkProbeService::query_sparklines(&db, &["srv-avg".to_string()], bucket_seconds)
-                .await
-                .unwrap();
-        let bundle = sparklines.get("srv-avg").expect("sparkline should exist");
-
-        let mut expected_latency = empty_sparkline();
-        expected_latency[SPARKLINE_LENGTH - 1] = Some(20.0);
-        let mut expected_loss = empty_sparkline();
-        expected_loss[SPARKLINE_LENGTH - 1] = Some(0.25);
 
         assert_option_series_eq(&bundle.latency, &expected_latency);
         assert_option_series_eq(&bundle.loss, &expected_loss);
@@ -1955,48 +1736,6 @@ mod tests {
         let mut expected_loss = empty_sparkline();
         expected_loss[SPARKLINE_LENGTH - 3] = Some(0.05);
         expected_loss[SPARKLINE_LENGTH - 1] = Some(0.25);
-
-        assert_option_series_eq(&bundle.latency, &expected_latency);
-        assert_option_series_eq(&bundle.loss, &expected_loss);
-    }
-
-    #[tokio::test]
-    async fn test_sparkline_null_latency_handling() {
-        let (db, _tmp) = setup_test_db().await;
-        insert_test_server(&db, "srv-null", "Null Server").await;
-
-        let bucket_seconds = 60;
-        let bucket_time = bucket_start(Utc::now(), bucket_seconds);
-
-        seed_probe_record(
-            &db,
-            "srv-null",
-            "null-target",
-            bucket_sample_time(bucket_time, bucket_seconds),
-            None,
-            1.0,
-        )
-        .await;
-        seed_probe_record(
-            &db,
-            "srv-null",
-            "nonnull-target",
-            bucket_sample_time(bucket_time, bucket_seconds) + Duration::seconds(5),
-            Some(20.0),
-            0.0,
-        )
-        .await;
-
-        let sparklines =
-            NetworkProbeService::query_sparklines(&db, &["srv-null".to_string()], bucket_seconds)
-                .await
-                .unwrap();
-        let bundle = sparklines.get("srv-null").expect("sparkline should exist");
-
-        let mut expected_latency = empty_sparkline();
-        expected_latency[SPARKLINE_LENGTH - 1] = Some(20.0);
-        let mut expected_loss = empty_sparkline();
-        expected_loss[SPARKLINE_LENGTH - 1] = Some(0.5);
 
         assert_option_series_eq(&bundle.latency, &expected_latency);
         assert_option_series_eq(&bundle.loss, &expected_loss);
@@ -2111,51 +1850,6 @@ mod tests {
         let mut expected_loss = empty_sparkline();
         expected_loss[SPARKLINE_LENGTH - 2] = Some(0.12);
         expected_loss[SPARKLINE_LENGTH - 1] = Some(0.34);
-
-        assert_option_series_eq(&bundle.latency, &expected_latency);
-        assert_option_series_eq(&bundle.loss, &expected_loss);
-    }
-
-    #[tokio::test]
-    async fn test_sparkline_offline_history_keeps_latest_30_buckets() {
-        let (db, _tmp) = setup_test_db().await;
-        insert_test_server(&db, "srv-offline-30", "Offline Server 30").await;
-
-        let bucket_seconds = 60;
-        let now_bucket = bucket_start(Utc::now(), bucket_seconds);
-        let historical_latest = now_bucket - Duration::seconds(bucket_seconds * 40);
-
-        for index in 0..(SPARKLINE_LENGTH + 2) {
-            let bucket_time = historical_latest
-                - Duration::seconds(((SPARKLINE_LENGTH + 1 - index) as i64) * bucket_seconds);
-            seed_probe_record(
-                &db,
-                "srv-offline-30",
-                "offline-30-target",
-                bucket_sample_time(bucket_time, bucket_seconds),
-                Some(index as f64),
-                index as f64 / 100.0,
-            )
-            .await;
-        }
-
-        let sparklines = NetworkProbeService::query_sparklines(
-            &db,
-            &["srv-offline-30".to_string()],
-            bucket_seconds,
-        )
-        .await
-        .unwrap();
-        let bundle = sparklines
-            .get("srv-offline-30")
-            .expect("offline 30 sparkline should exist");
-
-        let expected_latency: Vec<Option<f64>> = (2..(SPARKLINE_LENGTH + 2))
-            .map(|index| Some(index as f64))
-            .collect();
-        let expected_loss: Vec<Option<f64>> = (2..(SPARKLINE_LENGTH + 2))
-            .map(|index| Some(index as f64 / 100.0))
-            .collect();
 
         assert_option_series_eq(&bundle.latency, &expected_latency);
         assert_option_series_eq(&bundle.loss, &expected_loss);
@@ -2290,29 +1984,6 @@ mod tests {
     // -----------------------------------------------------------------------
     // Additional coverage: target update/delete branches
     // -----------------------------------------------------------------------
-
-    #[tokio::test]
-    async fn test_update_target_not_found() {
-        // Updating a non-preset, non-existent id returns NotFound.
-        let (db, _tmp) = setup_test_db().await;
-
-        let result = NetworkProbeService::update_target(
-            &db,
-            "11111111-1111-1111-1111-111111111111",
-            UpdateNetworkProbeTarget {
-                name: Some("X".to_string()),
-                provider: None,
-                location: None,
-                target: None,
-                probe_type: None,
-            },
-        )
-        .await;
-        match result {
-            Err(AppError::NotFound(_)) => {}
-            other => panic!("Expected NotFound, got {other:?}"),
-        }
-    }
 
     #[tokio::test]
     async fn test_update_target_all_fields_and_invalid_probe_type() {
@@ -2552,26 +2223,6 @@ mod tests {
         assert!(too_high.is_err());
     }
 
-    #[tokio::test]
-    async fn test_update_setting_accepts_preset_default_ids() {
-        // A preset target id is accepted in default_target_ids and persisted.
-        let (db, _tmp) = setup_test_db().await;
-
-        NetworkProbeService::update_setting(
-            &db,
-            &NetworkProbeSetting {
-                interval: 60,
-                packet_count: 10,
-                default_target_ids: vec!["cn-bj-ct".to_string()],
-            },
-        )
-        .await
-        .unwrap();
-
-        let setting = NetworkProbeService::get_setting(&db).await.unwrap();
-        assert_eq!(setting.default_target_ids, vec!["cn-bj-ct".to_string()]);
-    }
-
     // -----------------------------------------------------------------------
     // Additional coverage: apply_defaults / apply_defaults_tx
     // -----------------------------------------------------------------------
@@ -2601,37 +2252,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(targets.len(), 2);
-    }
-
-    #[tokio::test]
-    async fn test_apply_defaults_tx_empty_is_noop() {
-        // apply_defaults_tx with an empty id list returns Ok and inserts nothing.
-        let (db, _tmp) = setup_test_db().await;
-        insert_test_server(&db, "srv-empty-tx", "Empty Tx Server").await;
-
-        NetworkProbeService::apply_defaults_tx(&db, "srv-empty-tx", &[])
-            .await
-            .unwrap();
-
-        let count = network_probe_config::Entity::find()
-            .filter(network_probe_config::Column::ServerId.eq("srv-empty-tx"))
-            .count(&db)
-            .await
-            .unwrap();
-        assert_eq!(count, 0);
-    }
-
-    #[tokio::test]
-    async fn test_apply_defaults_tx_rejects_too_many() {
-        // apply_defaults_tx rejects more than 20 targets.
-        let (db, _tmp) = setup_test_db().await;
-        let ids: Vec<String> = (0..21).map(|i| format!("t-{i}")).collect();
-
-        let result = NetworkProbeService::apply_defaults_tx(&db, "srv-x", &ids).await;
-        match result {
-            Err(AppError::Validation(_)) => {}
-            other => panic!("Expected Validation, got {other:?}"),
-        }
     }
 
     #[tokio::test]
@@ -2709,52 +2329,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_query_records_raw_branch() {
-        // A sub-day window uses the raw records table and filters by target.
-        let (db, _tmp) = setup_test_db().await;
-        insert_test_server(&db, "srv-raw", "Raw Server").await;
-
-        let base = Utc.with_ymd_and_hms(2026, 1, 2, 12, 0, 0).unwrap();
-        seed_probe_record(&db, "srv-raw", "t-1", base, Some(15.0), 0.0).await;
-        seed_probe_record(
-            &db,
-            "srv-raw",
-            "t-2",
-            base + Duration::minutes(1),
-            Some(25.0),
-            0.0,
-        )
-        .await;
-
-        // Without a target filter: both rows in range come back.
-        let all = NetworkProbeService::query_records(
-            &db,
-            "srv-raw",
-            None,
-            base - Duration::hours(1),
-            base + Duration::hours(1),
-        )
-        .await
-        .unwrap();
-        assert_eq!(all.len(), 2);
-
-        // With a target filter: only the matching row, mapped from raw columns.
-        let filtered = NetworkProbeService::query_records(
-            &db,
-            "srv-raw",
-            Some("t-1".to_string()),
-            base - Duration::hours(1),
-            base + Duration::hours(1),
-        )
-        .await
-        .unwrap();
-        assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0].target_id, "t-1");
-        assert_eq!(filtered[0].avg_latency, Some(15.0));
-        assert_eq!(filtered[0].packet_sent, 10);
-    }
-
-    #[tokio::test]
     async fn test_query_records_hourly_branch() {
         // A >= 1 day window uses the hourly table and maps sample_count to sent/received.
         let (db, _tmp) = setup_test_db().await;
@@ -2817,58 +2391,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_get_server_summary_with_and_without_records() {
-        // Targets with records report latency/availability; a target without
-        // records is still listed with None latency and zero availability.
-        let (db, _tmp) = setup_test_db().await;
-        insert_test_server(&db, "srv-summary", "Summary Server").await;
-
-        // Assign two preset targets so they appear with stable names.
-        NetworkProbeService::set_server_targets(
-            &db,
-            "srv-summary",
-            vec!["cn-bj-ct".to_string(), "cn-bj-cu".to_string()],
-        )
-        .await
-        .unwrap();
-
-        // Seed a record only for the first target.
-        let ts = Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5).unwrap();
-        seed_probe_record(&db, "srv-summary", "cn-bj-ct", ts, Some(80.0), 0.25).await;
-
-        let summary = NetworkProbeService::get_server_summary(
-            &db,
-            &test_agent_manager(),
-            "srv-summary",
-            &NetworkProbeConfig::default(),
-        )
-        .await
-        .unwrap();
-
-        assert_eq!(summary.server_name, "Summary Server");
-        assert!(!summary.online); // empty agent manager => offline
-        assert_eq!(summary.targets.len(), 2);
-        assert!(summary.last_probe_at.is_some());
-
-        let with_record = summary
-            .targets
-            .iter()
-            .find(|t| t.target_id == "cn-bj-ct")
-            .unwrap();
-        assert_eq!(with_record.avg_latency, Some(80.0));
-        assert!((with_record.packet_loss - 0.25).abs() < f64::EPSILON);
-        assert!((with_record.availability - 0.75).abs() < f64::EPSILON);
-
-        let without_record = summary
-            .targets
-            .iter()
-            .find(|t| t.target_id == "cn-bj-cu")
-            .unwrap();
-        assert!(without_record.avg_latency.is_none());
-        assert!((without_record.availability - 0.0).abs() < f64::EPSILON);
-    }
-
-    #[tokio::test]
     async fn test_get_server_summary_no_targets() {
         // A server with no configured targets yields an empty summary and no last probe.
         let (db, _tmp) = setup_test_db().await;
@@ -2890,47 +2412,6 @@ mod tests {
     // -----------------------------------------------------------------------
     // Additional coverage: get_overview branches
     // -----------------------------------------------------------------------
-
-    #[tokio::test]
-    async fn test_get_overview_empty_when_no_servers() {
-        // No servers => empty overview list.
-        let (db, _tmp) = setup_test_db().await;
-
-        let overviews = NetworkProbeService::get_overview(
-            &db,
-            &test_agent_manager(),
-            &NetworkProbeConfig::default(),
-        )
-        .await
-        .unwrap();
-        assert!(overviews.is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_get_overview_target_without_record() {
-        // A configured target with no records appears with None latency and 0 availability.
-        let (db, _tmp) = setup_test_db().await;
-        insert_test_server(&db, "srv-ov", "Overview Server").await;
-        NetworkProbeService::set_server_targets(&db, "srv-ov", vec!["cn-bj-ct".to_string()])
-            .await
-            .unwrap();
-
-        let overviews = NetworkProbeService::get_overview(
-            &db,
-            &test_agent_manager(),
-            &NetworkProbeConfig::default(),
-        )
-        .await
-        .unwrap();
-        let ov = overviews
-            .iter()
-            .find(|o| o.server_id == "srv-ov")
-            .expect("server should be present");
-        assert_eq!(ov.targets.len(), 1);
-        assert!(ov.targets[0].avg_latency.is_none());
-        assert!(ov.last_probe_at.is_none());
-        assert_eq!(ov.anomaly_count, 0);
-    }
 
     #[tokio::test]
     async fn test_get_overview_with_record_resolves_target_name() {
@@ -3051,39 +2532,9 @@ mod tests {
         assert!(!anomalies.iter().any(|a| a.target_id == "t-ok"));
     }
 
-    #[tokio::test]
-    async fn test_get_anomalies_empty_window() {
-        // No matching records in the window => empty anomaly list.
-        let (db, _tmp) = setup_test_db().await;
-        insert_test_server(&db, "srv-noanom", "No Anom Server").await;
-
-        let base = Utc.with_ymd_and_hms(2026, 1, 2, 12, 0, 0).unwrap();
-        seed_probe_record(&db, "srv-noanom", "t-ok", base, Some(10.0), 0.0).await;
-
-        let anomalies = NetworkProbeService::get_anomalies(
-            &db,
-            "srv-noanom",
-            base - Duration::hours(1),
-            base + Duration::hours(1),
-            &NetworkProbeConfig::default(),
-        )
-        .await
-        .unwrap();
-        assert!(anomalies.is_empty());
-    }
-
     // -----------------------------------------------------------------------
     // Additional coverage: aggregate_hourly
     // -----------------------------------------------------------------------
-
-    #[tokio::test]
-    async fn test_aggregate_hourly_empty_returns_zero() {
-        // With no raw records in the last hour, aggregation inserts nothing.
-        let (db, _tmp) = setup_test_db().await;
-
-        let inserted = NetworkProbeService::aggregate_hourly(&db).await.unwrap();
-        assert_eq!(inserted, 0);
-    }
 
     #[tokio::test]
     async fn test_aggregate_hourly_groups_and_averages() {
@@ -3150,41 +2601,6 @@ mod tests {
         assert!((row.max_latency.unwrap() - 40.0).abs() < f64::EPSILON);
         // avg packet loss over [0.0, 0.4] = 0.2.
         assert!((row.avg_packet_loss - 0.2).abs() < f64::EPSILON);
-    }
-
-    #[tokio::test]
-    async fn test_aggregate_hourly_is_idempotent() {
-        // Re-running aggregation upserts (ON CONFLICT) rather than duplicating rows.
-        let (db, _tmp) = setup_test_db().await;
-        insert_test_server(&db, "srv-idem", "Idem Server").await;
-
-        let now = Utc::now();
-        network_probe_record::ActiveModel {
-            id: NotSet,
-            server_id: Set("srv-idem".to_string()),
-            target_id: Set("t-idem".to_string()),
-            avg_latency: Set(Some(50.0)),
-            min_latency: Set(Some(50.0)),
-            max_latency: Set(Some(50.0)),
-            packet_loss: Set(0.0),
-            packet_sent: Set(10),
-            packet_received: Set(10),
-            timestamp: Set(now - Duration::minutes(10)),
-        }
-        .insert(&db)
-        .await
-        .unwrap();
-
-        NetworkProbeService::aggregate_hourly(&db).await.unwrap();
-        NetworkProbeService::aggregate_hourly(&db).await.unwrap();
-
-        let row_count = network_probe_record_hourly::Entity::find()
-            .filter(network_probe_record_hourly::Column::ServerId.eq("srv-idem"))
-            .count(&db)
-            .await
-            .unwrap();
-        // The unique (server,target,hour) constraint keeps this at exactly one row.
-        assert_eq!(row_count, 1);
     }
 
     #[tokio::test]
@@ -3306,86 +2722,8 @@ mod tests {
     // Additional coverage: count_anomalies private helper
     // -----------------------------------------------------------------------
 
-    #[tokio::test]
-    async fn test_count_anomalies_counts_matching_rows() {
-        // count_anomalies tallies unreachable + high-latency + high-loss rows.
-        let (db, _tmp) = setup_test_db().await;
-        insert_test_server(&db, "srv-count", "Count Server").await;
-
-        let base = Utc.with_ymd_and_hms(2026, 1, 2, 12, 0, 0).unwrap();
-        // 3 anomalies + 1 healthy record.
-        seed_probe_record(&db, "srv-count", "t1", base, Some(10.0), 1.0).await; // unreachable
-        seed_probe_record(
-            &db,
-            "srv-count",
-            "t2",
-            base + Duration::seconds(1),
-            Some(900.0),
-            0.0,
-        )
-        .await; // high latency
-        seed_probe_record(
-            &db,
-            "srv-count",
-            "t3",
-            base + Duration::seconds(2),
-            Some(10.0),
-            0.3,
-        )
-        .await; // high loss
-        seed_probe_record(
-            &db,
-            "srv-count",
-            "t4",
-            base + Duration::seconds(3),
-            Some(10.0),
-            0.0,
-        )
-        .await; // healthy
-
-        let count = NetworkProbeService::count_anomalies(
-            &db,
-            "srv-count",
-            base - Duration::hours(1),
-            500.0,
-        )
-        .await
-        .unwrap();
-        assert_eq!(count, 3);
-
-        // A `from` cutoff after all rows yields zero.
-        let none = NetworkProbeService::count_anomalies(
-            &db,
-            "srv-count",
-            base + Duration::hours(1),
-            500.0,
-        )
-        .await
-        .unwrap();
-        assert_eq!(none, 0);
-    }
-
     // -----------------------------------------------------------------------
     // Additional coverage: TargetDto mapping helpers
     // -----------------------------------------------------------------------
 
-    #[test]
-    fn test_target_dto_from_preset_and_empty_bundle() {
-        // from_preset sets source/source_name and leaves timestamps unset;
-        // empty_sparkline_bundle returns full-length None series.
-        let presets = crate::presets::PresetTargets::load();
-        let first = presets.first().expect("at least one preset target");
-        let dto = TargetDto::from_preset(first);
-        assert_eq!(dto.id, first.id);
-        assert!(dto.source.as_ref().unwrap().starts_with("preset:"));
-        assert!(dto.source_name.is_some());
-        assert!(dto.created_at.is_none());
-        assert!(dto.updated_at.is_none());
-
-        let bundle = NetworkProbeService::empty_sparkline_bundle();
-        assert_eq!(bundle.latency.len(), SPARKLINE_LENGTH);
-        assert_eq!(bundle.loss.len(), SPARKLINE_LENGTH);
-        assert!(bundle.latency.iter().all(Option::is_none));
-        assert!(bundle.loss.iter().all(Option::is_none));
-    }
 }

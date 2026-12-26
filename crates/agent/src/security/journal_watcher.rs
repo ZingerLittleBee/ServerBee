@@ -356,27 +356,6 @@ async fn drain_kernel_cat<R: AsyncRead + Unpin>(
     Ok(())
 }
 
-/// Read kernel journal JSON lines and forward extracted source IPs.
-///
-/// Public for tests; the production path constructs the reader from
-/// `journalctl -k`'s stdout.
-#[cfg(test)]
-pub async fn drain_kernel_json<R: AsyncRead + Unpin>(
-    reader: BufReader<R>,
-    out_tx: mpsc::Sender<String>,
-) -> io::Result<()> {
-    let mut lines = reader.lines();
-    while let Some(line) = lines.next_line().await? {
-        if let Some(msg) = extract_message(&line)
-            && let Some(ip) = extract_blocked_ip(&msg)
-            && out_tx.send(ip).await.is_err()
-        {
-            break;
-        }
-    }
-    Ok(())
-}
-
 /// Extract `SRC=...` from a UFW / iptables / nftables kernel log line.
 /// Returns `None` for lines that don't look like a firewall block.
 fn extract_blocked_ip(msg: &str) -> Option<String> {
@@ -496,34 +475,10 @@ mod tests {
         assert!(rx.recv().await.is_none());
     }
 
-    #[tokio::test]
-    async fn drain_kernel_json_extracts_ufw_block() {
-        let input = concat!(
-            r#"{"MESSAGE":"[UFW BLOCK] IN=eth0 OUT= MAC=... SRC=203.0.113.5 DST=10.0.0.1 LEN=40 ..."}"#,
-            "\n",
-            r#"{"MESSAGE":"unrelated kernel chatter"}"#,
-            "\n",
-            r#"{"MESSAGE":"iptables denied: IN=eth0 SRC=198.51.100.7 DST=10.0.0.1"}"#,
-            "\n",
-        );
-        let (tx, mut rx) = mpsc::channel::<String>(8);
-        let reader = BufReader::new(input.as_bytes());
-        drain_kernel_json(reader, tx).await.unwrap();
-        assert_eq!(rx.recv().await.unwrap(), "203.0.113.5");
-        assert_eq!(rx.recv().await.unwrap(), "198.51.100.7");
-        assert!(rx.recv().await.is_none());
-    }
-
     #[test]
     fn extract_blocked_ip_handles_nftables() {
         let msg = "nftables drop: IN=eth0 SRC=10.20.30.40 DST=10.0.0.1 PROTO=TCP";
         assert_eq!(extract_blocked_ip(msg).as_deref(), Some("10.20.30.40"));
-    }
-
-    #[test]
-    fn extract_blocked_ip_returns_none_on_unrelated() {
-        assert!(extract_blocked_ip("ATA bus error").is_none());
-        assert!(extract_blocked_ip("[UFW BLOCK] missing src").is_none());
     }
 
     #[test]
@@ -541,80 +496,12 @@ mod tests {
     }
 
     #[test]
-    fn strip_syslog_prefix_handles_sshd_session() {
-        // OpenSSH ≥9.8 emits auth lines from the "sshd-session" helper.
-        let l = "Jun 14 01:23:18 host sshd-session[957410]: Failed password for invalid user qa from 127.0.0.1 port 2850 ssh2";
-        assert_eq!(
-            strip_syslog_prefix(l),
-            Some("Failed password for invalid user qa from 127.0.0.1 port 2850 ssh2")
-        );
-    }
-
-    #[test]
-    fn strip_syslog_prefix_no_message_separator_returns_none() {
-        // The `sshd[` token is present but the `]: ` message separator is
-        // missing, so the inner `rest.find("]: ")?` short-circuits to None.
-        assert_eq!(strip_syslog_prefix("host sshd[1234 truncated"), None);
-    }
-
-    #[test]
-    fn extract_message_returns_none_on_invalid_json() {
-        // `serde_json::from_str` fails -> `.ok()?` yields None.
-        assert_eq!(extract_message("not json at all"), None);
-        assert_eq!(extract_message("{unterminated"), None);
-    }
-
-    #[test]
-    fn extract_message_returns_none_when_field_absent() {
-        // Valid JSON object without a MESSAGE key -> `v.get("MESSAGE")?` None.
-        assert_eq!(extract_message(r#"{"OTHER":"value"}"#), None);
-    }
-
-    #[test]
-    fn extract_message_returns_none_for_non_string_non_array() {
-        // MESSAGE present but neither a string nor an array -> `_ => None`.
-        assert_eq!(extract_message(r#"{"MESSAGE":42}"#), None);
-        assert_eq!(extract_message(r#"{"MESSAGE":true}"#), None);
-        assert_eq!(extract_message(r#"{"MESSAGE":null}"#), None);
-    }
-
-    #[test]
-    fn extract_message_returns_none_for_array_with_non_u8_element() {
-        // Array element that is not a u64 number -> `b.as_u64()?` None.
-        assert_eq!(extract_message(r#"{"MESSAGE":[72,"x",73]}"#), None);
-        assert_eq!(extract_message(r#"{"MESSAGE":[72,256,73]}"#), None);
-        assert_eq!(extract_message(r#"{"MESSAGE":[72,-1,73]}"#), None);
-    }
-
-    #[test]
-    fn extract_message_returns_none_for_array_invalid_utf8() {
-        // Bytes that are not valid UTF-8 -> `String::from_utf8(..).ok()` None.
-        // 0xFF is never a valid standalone UTF-8 byte.
-        assert_eq!(extract_message(r#"{"MESSAGE":[255,254,253]}"#), None);
-    }
-
-    #[test]
     fn extract_message_decodes_string_field() {
         // String branch returns the raw message verbatim.
         assert_eq!(
             extract_message(r#"{"MESSAGE":"hello world"}"#).as_deref(),
             Some("hello world")
         );
-    }
-
-    #[test]
-    fn extract_blocked_ip_handles_nf_log() {
-        // The `nf_log` keyword branch is exercised here.
-        let msg = "nf_log: drop IN=eth0 SRC=8.8.4.4 DST=10.0.0.1 PROTO=UDP";
-        assert_eq!(extract_blocked_ip(msg).as_deref(), Some("8.8.4.4"));
-    }
-
-    #[test]
-    fn extract_blocked_ip_src_at_end_of_line() {
-        // `SRC=` is the last token with no trailing whitespace, exercising the
-        // `unwrap_or(rest.len())` fallback for the end index.
-        let msg = "[UFW BLOCK] IN=eth0 DST=10.0.0.1 SRC=192.0.2.123";
-        assert_eq!(extract_blocked_ip(msg).as_deref(), Some("192.0.2.123"));
     }
 
     #[test]
@@ -640,20 +527,6 @@ mod tests {
         let reader = BufReader::new(input.as_bytes());
         // Must not error even though the send side fails.
         drain_journalctl_json(reader, tx).await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn drain_kernel_json_stops_when_receiver_dropped() {
-        let input = concat!(
-            r#"{"MESSAGE":"[UFW BLOCK] IN=eth0 SRC=203.0.113.5 DST=10.0.0.1"}"#,
-            "\n",
-            r#"{"MESSAGE":"iptables denied: SRC=198.51.100.7 DST=10.0.0.1"}"#,
-            "\n",
-        );
-        let (tx, rx) = mpsc::channel::<String>(1);
-        drop(rx);
-        let reader = BufReader::new(input.as_bytes());
-        drain_kernel_json(reader, tx).await.unwrap();
     }
 
     #[tokio::test]

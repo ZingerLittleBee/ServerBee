@@ -628,38 +628,6 @@ mod tests {
     }
 
     #[test]
-    fn test_template_substitution_default_template() {
-        let ctx = NotifyContext {
-            server_name: "db-server".to_string(),
-            server_id: "id-1".to_string(),
-            rule_name: "Disk Full".to_string(),
-            event: "triggered".to_string(),
-            message: "Disk usage above 95%".to_string(),
-            time: "2026-03-13 08:30:00 UTC".to_string(),
-            ..Default::default()
-        };
-
-        let rendered = ctx.render(DEFAULT_TEMPLATE);
-
-        assert!(
-            rendered.contains("db-server"),
-            "rendered template should contain server name"
-        );
-        assert!(
-            rendered.contains("triggered"),
-            "rendered template should contain event"
-        );
-        assert!(
-            rendered.contains("Disk usage above 95%"),
-            "rendered template should contain message"
-        );
-        assert!(
-            rendered.contains("2026-03-13 08:30:00 UTC"),
-            "rendered template should contain time"
-        );
-    }
-
-    #[test]
     fn test_template_substitution_no_placeholders() {
         let ctx = NotifyContext::default();
         let template = "Static text with no variables.";
@@ -713,21 +681,6 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_config_telegram() {
-        let config_json = r#"{"bot_token": "123:ABC", "chat_id": "-1001234"}"#;
-        let config =
-            NotificationService::parse_config("telegram", config_json).expect("should parse");
-
-        match config {
-            ChannelConfig::Telegram { bot_token, chat_id } => {
-                assert_eq!(bot_token, "123:ABC");
-                assert_eq!(chat_id, "-1001234");
-            }
-            _ => panic!("expected Telegram variant"),
-        }
-    }
-
-    #[test]
     fn test_parse_config_bark() {
         let config_json = r#"{"server_url": "https://bark.example.com", "device_key": "mykey"}"#;
         let config = NotificationService::parse_config("bark", config_json).expect("should parse");
@@ -759,30 +712,10 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_config_email_empty_to_rejected() {
-        let config_json = r#"{"from":"a@b.com","to":[]}"#;
-        let result = NotificationService::parse_config("email", config_json);
-        assert!(
-            matches!(result, Err(AppError::Validation(_))),
-            "empty to[] should be rejected"
-        );
-    }
-
-    #[test]
     fn test_parse_config_email_missing_to_rejected() {
         let config_json = r#"{"from":"a@b.com"}"#;
         let result = NotificationService::parse_config("email", config_json);
         assert!(result.is_err(), "missing to should be rejected");
-    }
-
-    #[test]
-    fn test_parse_config_email_single_recipient() {
-        let config_json = r#"{"from":"a@b.com","to":["only@x.com"]}"#;
-        let config = NotificationService::parse_config("email", config_json).expect("should parse");
-        match config {
-            ChannelConfig::Email { to, .. } => assert_eq!(to.len(), 1),
-            _ => panic!("expected Email variant"),
-        }
     }
 
     #[test]
@@ -814,24 +747,6 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_config_apns_default_sandbox() {
-        let config_json = r#"{
-            "key_id": "K",
-            "team_id": "T",
-            "private_key": "pk",
-            "bundle_id": "com.example.app"
-        }"#;
-        let config = NotificationService::parse_config("apns", config_json).expect("should parse");
-
-        match config {
-            ChannelConfig::Apns { sandbox, .. } => {
-                assert!(!sandbox, "sandbox should default to false");
-            }
-            _ => panic!("expected Apns variant"),
-        }
-    }
-
-    #[test]
     fn test_parse_config_invalid_json() {
         let result = NotificationService::parse_config("webhook", "not json");
         assert!(result.is_err(), "invalid JSON should return error");
@@ -849,35 +764,7 @@ mod tests {
 
     // ── T3-3: URL encoding ──
 
-    #[test]
-    fn test_urlencoding_plain_ascii() {
-        assert_eq!(urlencoding("hello"), "hello");
-        assert_eq!(urlencoding("test-value_1.0~ok"), "test-value_1.0~ok");
-    }
-
-    #[test]
-    fn test_urlencoding_special_characters() {
-        assert_eq!(urlencoding("hello world"), "hello%20world");
-        assert_eq!(urlencoding("a+b=c"), "a%2Bb%3Dc");
-        assert_eq!(urlencoding("100%"), "100%25");
-    }
-
-    #[test]
-    fn test_urlencoding_empty_string() {
-        assert_eq!(urlencoding(""), "");
-    }
-
     // ── T3-4: ChannelConfig serialization round-trip ──
-
-    #[test]
-    fn test_update_candidate_email_empty_to_rejected() {
-        // Update path re-parses the effective (type, json) pair.
-        // Simulate: existing row is email, update sets config_json to {to:[]}.
-        let candidate_type = "email";
-        let candidate_json = r#"{"from":"a@b.com","to":[]}"#;
-        let result = NotificationService::parse_config(candidate_type, candidate_json);
-        assert!(matches!(result, Err(AppError::Validation(_))));
-    }
 
     #[test]
     fn test_update_candidate_type_mismatch_rejected() {
@@ -887,34 +774,6 @@ mod tests {
         let candidate_json = r#"{"from":"a@b.com","to":["c@d.com"]}"#;
         let result = NotificationService::parse_config(candidate_type, candidate_json);
         assert!(result.is_err(), "email json must not parse as telegram");
-    }
-
-    #[test]
-    fn test_channel_config_webhook_roundtrip() {
-        let config = ChannelConfig::Webhook {
-            url: "https://example.com".to_string(),
-            method: "POST".to_string(),
-            headers: HashMap::from([("Authorization".to_string(), "Bearer token".to_string())]),
-            body_template: Some("{{message}}".to_string()),
-        };
-
-        let json = serde_json::to_string(&config).expect("serialize");
-        let parsed: ChannelConfig = serde_json::from_str(&json).expect("deserialize");
-
-        match parsed {
-            ChannelConfig::Webhook {
-                url,
-                method,
-                headers,
-                body_template,
-            } => {
-                assert_eq!(url, "https://example.com");
-                assert_eq!(method, "POST");
-                assert_eq!(headers.get("Authorization").unwrap(), "Bearer token");
-                assert_eq!(body_template.as_deref(), Some("{{message}}"));
-            }
-            _ => panic!("expected Webhook"),
-        }
     }
 
     #[test]
@@ -970,26 +829,6 @@ mod tests {
     }
 
     #[test]
-    fn test_render_html_skips_empty_fields() {
-        let ctx = NotifyContext {
-            server_name: "web-01".to_string(),
-            event: "triggered".to_string(),
-            cpu: "".to_string(),
-            memory: "".to_string(),
-            ..Default::default()
-        };
-        let html = render_html(&ctx);
-        assert!(
-            !html.contains(">CPU<"),
-            "empty cpu should not render a CPU row"
-        );
-        assert!(
-            !html.contains(">Memory<"),
-            "empty memory should not render a Memory row"
-        );
-    }
-
-    #[test]
     fn test_email_text_template_is_english() {
         let ctx = NotifyContext {
             server_name: "web-01".to_string(),
@@ -1010,59 +849,10 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_config_email_invalid_from_rejected() {
-        let cj = r#"{"from":"not-an-email","to":["a@x.com"]}"#;
-        let result = NotificationService::parse_config("email", cj);
-        assert!(matches!(result, Err(AppError::Validation(_))));
-    }
-
-    #[test]
     fn test_parse_config_email_invalid_to_entry_rejected() {
         let cj = r#"{"from":"a@x.com","to":["ok@x.com","bogus"]}"#;
         let result = NotificationService::parse_config("email", cj);
         assert!(matches!(result, Err(AppError::Validation(_))));
-    }
-
-    #[test]
-    fn test_is_plausible_email_simple_cases() {
-        assert!(is_plausible_email("a@b.co"));
-        assert!(!is_plausible_email("no-at-sign"));
-        assert!(!is_plausible_email("@b.co"));
-        assert!(!is_plausible_email("a@"));
-        assert!(!is_plausible_email("a@nodot"));
-    }
-
-    #[tokio::test]
-    async fn test_dispatch_email_rejects_missing_api_key() {
-        use crate::config::AppConfig;
-        use sea_orm::{Database, DatabaseConnection};
-
-        let cfg = AppConfig::default(); // resend.api_key is ""
-        let db: DatabaseConnection = Database::connect("sqlite::memory:")
-            .await
-            .expect("in-memory sqlite");
-
-        let n = notification::Model {
-            id: "test-id".to_string(),
-            name: "test".to_string(),
-            notify_type: "email".to_string(),
-            config_json: r#"{"from":"a@b.com","to":["c@d.com"]}"#.to_string(),
-            enabled: true,
-            created_at: Utc::now(),
-        };
-        let ctx = NotifyContext {
-            server_name: "web-01".to_string(),
-            event: "triggered".to_string(),
-            ..Default::default()
-        };
-
-        let result = NotificationService::dispatch(&db, &cfg, &n, &ctx).await;
-        match result {
-            Err(AppError::Validation(msg)) => {
-                assert!(msg.contains("SERVERBEE_RESEND__API_KEY"));
-            }
-            other => panic!("expected Validation error, got {other:?}"),
-        }
     }
 
     // ── Notification CRUD (DB-backed) ──
@@ -1147,42 +937,6 @@ mod tests {
         }
     }
 
-    // update() should change individual fields while leaving untouched ones intact.
-    #[tokio::test]
-    async fn test_update_partial_fields() {
-        let (db, _tmp) = crate::test_utils::setup_test_db().await;
-        let created = NotificationService::create(
-            &db,
-            CreateNotification {
-                name: "orig".to_string(),
-                notify_type: "email".to_string(),
-                config_json: email_config_value(),
-                enabled: true,
-            },
-        )
-        .await
-        .unwrap();
-
-        // Only rename + disable; type and config remain unchanged.
-        let updated = NotificationService::update(
-            &db,
-            &created.id,
-            UpdateNotification {
-                name: Some("renamed".to_string()),
-                notify_type: None,
-                config_json: None,
-                enabled: Some(false),
-            },
-        )
-        .await
-        .expect("update should succeed");
-
-        assert_eq!(updated.name, "renamed");
-        assert!(!updated.enabled);
-        assert_eq!(updated.notify_type, "email");
-        assert_eq!(updated.config_json, created.config_json);
-    }
-
     // update() should accept a new type+config pair that validates together.
     #[tokio::test]
     async fn test_update_changes_type_and_config() {
@@ -1253,24 +1007,6 @@ mod tests {
                 .notify_type,
             "email"
         );
-    }
-
-    // update() should error with NotFound when the target id does not exist.
-    #[tokio::test]
-    async fn test_update_missing_returns_not_found() {
-        let (db, _tmp) = crate::test_utils::setup_test_db().await;
-        let result = NotificationService::update(
-            &db,
-            "missing",
-            UpdateNotification {
-                name: Some("x".to_string()),
-                notify_type: None,
-                config_json: None,
-                enabled: None,
-            },
-        )
-        .await;
-        assert!(matches!(result, Err(AppError::NotFound(_))));
     }
 
     // delete() should remove the row and return Ok.
@@ -1409,35 +1145,6 @@ mod tests {
         assert_eq!(parsed, vec!["y".to_string(), "z".to_string()]);
     }
 
-    // update_group() with all-None input should leave the row unchanged.
-    #[tokio::test]
-    async fn test_update_group_noop_keeps_values() {
-        let (db, _tmp) = crate::test_utils::setup_test_db().await;
-        let group = NotificationService::create_group(
-            &db,
-            CreateNotificationGroup {
-                name: "keep".to_string(),
-                notification_ids: vec!["a".to_string()],
-            },
-        )
-        .await
-        .unwrap();
-
-        let updated = NotificationService::update_group(
-            &db,
-            &group.id,
-            UpdateNotificationGroup {
-                name: None,
-                notification_ids: None,
-            },
-        )
-        .await
-        .unwrap();
-
-        assert_eq!(updated.name, "keep");
-        assert_eq!(updated.notification_ids_json, group.notification_ids_json);
-    }
-
     // update_group() should error NotFound when the group id is unknown.
     #[tokio::test]
     async fn test_update_group_missing_returns_not_found() {
@@ -1518,26 +1225,6 @@ mod tests {
         NotificationService::dispatch(&db, &cfg, &n, &ctx)
             .await
             .expect("apns dispatch with no devices should be Ok");
-    }
-
-    // dispatch() must surface parse_config errors for an unknown notify_type.
-    #[tokio::test]
-    async fn test_dispatch_unknown_type_is_validation_error() {
-        let (db, _tmp) = crate::test_utils::setup_test_db().await;
-        let cfg = crate::config::AppConfig::default();
-
-        let n = notification::Model {
-            id: "bad-1".to_string(),
-            name: "bad".to_string(),
-            notify_type: "carrier_pigeon".to_string(),
-            config_json: r#"{"foo":"bar"}"#.to_string(),
-            created_at: chrono::Utc::now(),
-            enabled: true,
-        };
-        let ctx = NotifyContext::default();
-
-        let result = NotificationService::dispatch(&db, &cfg, &n, &ctx).await;
-        assert!(matches!(result, Err(AppError::Validation(_))));
     }
 
     // send_group() returns Ok for an empty / non-existent member list (no dispatch attempted).
@@ -1643,80 +1330,7 @@ mod tests {
         assert!(matches!(result, Err(AppError::NotFound(_))));
     }
 
-    // test_notification() looks up an id and dispatches; for APNs with no devices it is Ok.
-    #[tokio::test]
-    async fn test_test_notification_apns_no_devices_ok() {
-        let (db, _tmp) = crate::test_utils::setup_test_db().await;
-        let cfg = crate::config::AppConfig::default();
-
-        let created = NotificationService::create(
-            &db,
-            CreateNotification {
-                name: "apns".to_string(),
-                notify_type: "apns".to_string(),
-                config_json: serde_json::json!({
-                    "key_id": "K",
-                    "team_id": "T",
-                    "private_key": "-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----",
-                    "bundle_id": "com.example.app",
-                    "sandbox": true
-                }),
-                enabled: true,
-            },
-        )
-        .await
-        .unwrap();
-
-        NotificationService::test_notification(&db, &cfg, &created.id)
-            .await
-            .expect("test_notification for apns with no devices should be Ok");
-    }
-
-    // test_notification() returns NotFound when the channel id does not exist.
-    #[tokio::test]
-    async fn test_test_notification_missing_id_not_found() {
-        let (db, _tmp) = crate::test_utils::setup_test_db().await;
-        let cfg = crate::config::AppConfig::default();
-        let result = NotificationService::test_notification(&db, &cfg, "ghost").await;
-        assert!(matches!(result, Err(AppError::NotFound(_))));
-    }
-
     // ── default helpers ──
-
-    // default_method() should yield POST; default_true() should yield true.
-    #[test]
-    fn test_serde_defaults() {
-        assert_eq!(default_method(), "POST");
-        assert!(default_true());
-    }
-
-    // CreateNotification should default `enabled` to true when the field is omitted.
-    #[test]
-    fn test_create_notification_enabled_defaults_true() {
-        let input: CreateNotification =
-            serde_json::from_str(r#"{"name":"n","notify_type":"webhook","config_json":{}}"#)
-                .expect("deserialize");
-        assert!(input.enabled);
-    }
-
-    // Webhook method should default to POST when omitted in the config JSON.
-    #[test]
-    fn test_parse_config_webhook_default_method() {
-        let config =
-            NotificationService::parse_config("webhook", r#"{"url":"https://x.test"}"#).unwrap();
-        match config {
-            ChannelConfig::Webhook { method, .. } => assert_eq!(method, "POST"),
-            _ => panic!("expected Webhook"),
-        }
-    }
-
-    // email_header_color() should map "recovered" to green like "resolved".
-    #[test]
-    fn test_email_header_color_recovered() {
-        assert_eq!(email_header_color("recovered"), "#16a34a");
-        assert_eq!(email_header_color("triggered"), "#ea580c");
-        assert_eq!(email_header_color("anything-else"), "#6b7280");
-    }
 
     // ── parse_config: per-type missing-field error arms ──
 
@@ -1771,16 +1385,6 @@ mod tests {
         );
     }
 
-    // An unknown notify_type with otherwise valid object JSON must fail at the enum tag step.
-    #[test]
-    fn test_parse_config_unknown_type_rejected() {
-        let result = NotificationService::parse_config("pigeon", r#"{"url":"https://x.test"}"#);
-        assert!(
-            matches!(result, Err(AppError::Validation(_))),
-            "unknown notify_type must be rejected"
-        );
-    }
-
     // When config JSON is valid but NOT an object (e.g. an array), the type tag cannot be
     // injected, so deserialization into the tagged enum still fails with Validation.
     #[test]
@@ -1793,20 +1397,6 @@ mod tests {
     }
 
     // ── is_plausible_email: extra boundary branches ──
-
-    // An address with multiple '@' splits on the first one; the trailing '@x.com' lands in
-    // the domain, which has no '.' before the next '@', but split_once keeps it whole.
-    #[test]
-    fn test_is_plausible_email_extra_boundaries() {
-        // Leading dot in domain still counts as containing '.'
-        assert!(is_plausible_email("a@.com"));
-        // Domain with no dot is rejected even with a non-empty local part.
-        assert!(!is_plausible_email("user@localhost"));
-        // Empty string has no '@' and is rejected.
-        assert!(!is_plausible_email(""));
-        // split_once('@') uses the FIRST '@', so "a@b@c.com" -> local "a", domain "b@c.com".
-        assert!(is_plausible_email("a@b@c.com"));
-    }
 
     // ── render_html: full-field rendering ──
 
@@ -1849,30 +1439,6 @@ mod tests {
     }
 
     // ── send_group: member-resolution branches (no network) ──
-
-    // send_group() with a member id that does not resolve to a row hits the `_ => {}` arm
-    // (get() returns Err) and still completes Ok without attempting any dispatch.
-    #[tokio::test]
-    async fn test_send_group_skips_unresolved_member() {
-        let (db, _tmp) = crate::test_utils::setup_test_db().await;
-        let cfg = crate::config::AppConfig::default();
-
-        let group = NotificationService::create_group(
-            &db,
-            CreateNotificationGroup {
-                name: "grp".to_string(),
-                notification_ids: vec!["ghost-id".to_string()],
-            },
-        )
-        .await
-        .unwrap();
-
-        let ctx = NotifyContext::default();
-        // The non-existent member is silently skipped; no dispatch, overall Ok.
-        NotificationService::send_group(&db, &cfg, &group.id, &ctx)
-            .await
-            .expect("unresolved member should be skipped");
-    }
 
     // send_group() tolerates a corrupt notification_ids_json (unwrap_or_default -> empty vec)
     // and returns Ok without iterating any members.

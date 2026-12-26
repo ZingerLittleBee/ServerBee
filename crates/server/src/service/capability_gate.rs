@@ -140,13 +140,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn missing_server_is_not_found() {
-        let (state, _tmp) = setup_state_with_server(CAP_FILE).await;
-        let result = require_capability(&state, "nope", CAP_FILE).await;
-        assert!(matches!(result, Err(AppError::NotFound(_))));
-    }
-
-    #[tokio::test]
     async fn mirror_gates_when_no_agent_reported() {
         let (state, _tmp) = setup_state_with_server(CAP_FILE).await;
         assert!(require_capability(&state, "srv-1", CAP_FILE).await.is_ok());

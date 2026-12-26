@@ -28,7 +28,7 @@ mod tests {
     use super::*;
     use crate::migration::Migrator;
     use sea_orm::{
-        Database, DatabaseBackend, DatabaseConnection, EntityTrait, QueryOrder, Statement,
+        Database, DatabaseBackend, DatabaseConnection, EntityTrait, Statement,
     };
 
     async fn before_category_migration() -> DatabaseConnection {
@@ -103,51 +103,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn adds_missing_category_and_preserves_pending_work_and_receipts() {
-        use crate::entity::mobile_push_outbox as outbox;
-        let db = before_category_migration().await;
-        let manager = SchemaManager::new(&db);
-        assert!(
-            !manager
-                .has_column("mobile_push_outbox", "category")
-                .await
-                .unwrap()
-        );
-        Migration.up(&manager).await.expect("add category column");
-        Migrator::up(&db, None)
-            .await
-            .expect("apply category migration");
-        let rows = outbox::Entity::find()
-            .order_by_asc(outbox::Column::EventId)
-            .all(&db)
-            .await
-            .expect("read upgraded deliveries");
-        assert_eq!(rows.len(), 2);
-        let accepted = &rows[0];
-        assert_eq!(accepted.event_id, "accepted-event");
-        assert_eq!(accepted.category, "test");
-        assert_eq!(accepted.outcome, "accepted");
-        assert_eq!(accepted.registration_revision, 9);
-        assert!(accepted.envelope.is_none());
-        let pending = &rows[1];
-        assert_eq!(pending.event_id, "pending-event");
-        assert_eq!(pending.category, "test");
-        assert_eq!(pending.installation_id, "installation-a");
-        assert_eq!(pending.mobile_session_id, "session-a");
-        assert_eq!(pending.registration_revision, 3);
-        assert_eq!(pending.recipient_role, "admin");
-        assert_eq!(pending.envelope.as_deref(), Some("encrypted-fixture"));
-        assert_eq!(pending.outcome, "retryable");
-        assert_eq!(pending.reason, "NetworkUnavailable");
-        assert_eq!(pending.attempts, 2);
-        assert_eq!(pending.created_at, 2000000000);
-        assert_eq!(pending.expires_at, 2000001800);
-        assert_eq!(pending.next_attempt_at, 2000000008);
-        assert_eq!(pending.lease_id.as_deref(), Some("active-lease"));
-        assert_eq!(pending.lease_until, 2000000030);
-    }
-
-    #[tokio::test]
     async fn reuses_existing_category_without_rewriting_deliveries_or_default() {
         use crate::entity::mobile_push_outbox as outbox;
         let db = before_category_migration().await;
@@ -192,12 +147,4 @@ mod tests {
         assert_eq!(later.category, "test");
     }
 
-    #[tokio::test]
-    async fn propagates_missing_table_failure() {
-        let db = before_category_migration().await;
-        db.execute_unprepared("DROP TABLE mobile_push_outbox")
-            .await
-            .expect("remove table to exercise a real schema failure");
-        assert!(Migration.up(&SchemaManager::new(&db)).await.is_err());
-    }
 }

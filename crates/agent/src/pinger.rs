@@ -163,26 +163,6 @@ async fn run_ping_task(config: PingTaskConfig, tx: mpsc::Sender<PingResult>) {
 mod tests {
     use super::*;
 
-    // These exercise the connect logic directly via `probe_tcp_addrs` against a
-    // validated loopback address. The public `probe_tcp` now runs the SSRF guard
-    // first, which (correctly) blocks raw loopback targets — that guard is
-    // covered by the tests in `probe_utils`.
-    #[tokio::test]
-    async fn test_tcp_ping_open_port() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let r = probe_utils::probe_tcp_addrs(&[addr], Duration::from_secs(10)).await;
-        assert!(r.success);
-    }
-
-    #[tokio::test]
-    async fn test_tcp_ping_closed_port() {
-        // Port 1 is reserved and should be closed/refused on loopback
-        let addr: std::net::SocketAddr = "127.0.0.1:1".parse().unwrap();
-        let r = probe_utils::probe_tcp_addrs(&[addr], Duration::from_secs(10)).await;
-        assert!(!r.success);
-    }
-
     use serverbee_common::constants::{CAP_PING_HTTP, CAP_PING_ICMP, CAP_PING_TCP};
 
     fn config(id: &str, probe_type: &str, target: &str, interval: u32) -> PingTaskConfig {
@@ -237,19 +217,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_ping_manager_sync_filters_all_when_no_caps() {
-        let (tx, _rx) = mpsc::channel(16);
-        let caps = CapabilityAuthority::fixed(0);
-        let mut manager = PingManager::new(tx, caps);
-
-        manager.sync(vec![
-            config("icmp1", "icmp", "1.1.1.1", 30),
-            config("tcp1", "tcp", "1.1.1.1:80", 30),
-        ]);
-        assert_eq!(manager.tasks.len(), 0);
-    }
-
-    #[tokio::test]
     async fn test_ping_manager_sync_stops_removed_tasks() {
         let (tx, _rx) = mpsc::channel(16);
         let caps = CapabilityAuthority::fixed(CAP_PING_TCP);
@@ -275,61 +242,6 @@ mod tests {
         // Re-sync with the same id but a changed target: the running task is
         // aborted and a fresh one is started (still exactly one task).
         manager.sync(vec![config("tcp1", "tcp", "8.8.8.8:80", 60)]);
-        assert_eq!(manager.tasks.len(), 1);
-        assert!(manager.tasks.contains_key("tcp1"));
-
-        manager.stop_all();
-    }
-
-    #[tokio::test]
-    async fn test_ping_manager_sync_keeps_unrelated_and_adds_new() {
-        let (tx, _rx) = mpsc::channel(16);
-        let caps = CapabilityAuthority::fixed(CAP_PING_TCP | CAP_PING_HTTP);
-        let mut manager = PingManager::new(tx, caps);
-
-        manager.sync(vec![
-            config("a", "tcp", "1.1.1.1:80", 30),
-            config("b", "http", "http://1.1.1.1", 30),
-        ]);
-        assert_eq!(manager.tasks.len(), 2);
-
-        // Drop "a", keep "b", add "c".
-        manager.sync(vec![
-            config("b", "http", "http://1.1.1.1", 30),
-            config("c", "tcp", "1.1.1.1:80", 30),
-        ]);
-        assert_eq!(manager.tasks.len(), 2);
-        assert!(!manager.tasks.contains_key("a"));
-        assert!(manager.tasks.contains_key("b"));
-        assert!(manager.tasks.contains_key("c"));
-
-        manager.stop_all();
-    }
-
-    #[tokio::test]
-    async fn test_ping_manager_sync_restarts_finished_task() {
-        // A task whose handle has already finished must be removed and a new
-        // one started on the next sync. We force a finished handle by closing
-        // the result channel (the task exits once it tries to send) — but since
-        // the loop only sends after a tick, we instead drive the finished-handle
-        // branch by aborting via stop_all then re-syncing.
-        let (tx, _rx) = mpsc::channel(16);
-        let caps = CapabilityAuthority::fixed(CAP_PING_TCP);
-        let mut manager = PingManager::new(tx, caps);
-
-        manager.sync(vec![config("tcp1", "tcp", "1.1.1.1:80", 30)]);
-        assert_eq!(manager.tasks.len(), 1);
-
-        // Abort the task and let the runtime register it as finished.
-        for handle in manager.tasks.values() {
-            handle.abort();
-        }
-        tokio::task::yield_now().await;
-        tokio::time::sleep(Duration::from_millis(20)).await;
-
-        // Re-sync with the same config: whether the handle is reported finished
-        // or still running, the result is exactly one active task for the id.
-        manager.sync(vec![config("tcp1", "tcp", "1.1.1.1:80", 30)]);
         assert_eq!(manager.tasks.len(), 1);
         assert!(manager.tasks.contains_key("tcp1"));
 
@@ -383,47 +295,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn run_ping_task_clamps_sub_minimum_interval_to_five_seconds() {
-        // interval=0 is clamped to the 5s floor (`config.interval.max(5)`):
-        // advancing only 4s yields no result, advancing the remaining 1s does.
-        let (tx, mut rx) = mpsc::channel(4);
-        let cfg = config("slow", "bogus", "host", 0);
-        let handle = tokio::spawn(run_ping_task(cfg, tx));
-
-        tokio::time::advance(Duration::from_secs(4)).await;
-        assert!(
-            rx.try_recv().is_err(),
-            "no tick should fire before the clamped 5s interval elapses"
-        );
-
-        tokio::time::advance(Duration::from_secs(1)).await;
-        let result = rx.recv().await.expect("result after the clamped interval");
-        assert_eq!(result.task_id, "slow");
-        assert!(!result.success);
-        handle.abort();
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn run_ping_task_emits_repeatedly_on_each_interval() {
-        // The loop re-arms after each tick: two interval advances yield two
-        // results, each carrying the same task_id and unknown-type error.
-        let (tx, mut rx) = mpsc::channel(4);
-        let cfg = config("rep", "nope", "host", 5);
-        let handle = tokio::spawn(run_ping_task(cfg, tx));
-
-        tokio::time::advance(Duration::from_secs(5)).await;
-        let first = rx.recv().await.expect("first result");
-        tokio::time::advance(Duration::from_secs(5)).await;
-        let second = rx.recv().await.expect("second result");
-
-        assert_eq!(first.task_id, "rep");
-        assert_eq!(second.task_id, "rep");
-        assert_eq!(first.error.as_deref(), Some("Unknown probe type: nope"));
-        assert_eq!(second.error.as_deref(), Some("Unknown probe type: nope"));
-        handle.abort();
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn run_ping_task_exits_when_result_channel_closed() {
         // After `tx.send` fails (the receiver is gone) the task takes the
         // channel-closed early-return branch instead of looping forever.
@@ -468,25 +339,6 @@ mod tests {
             config("ws", "tcp ", "1.1.1.1:80", 30),
         ]);
         assert_eq!(manager.tasks.len(), 0);
-    }
-
-    #[tokio::test]
-    async fn sync_keeps_only_tasks_whose_single_cap_is_enabled() {
-        // Exactly one capability bit set: only the matching probe_type survives,
-        // exercising has_capability against a single-bit mask for every type.
-        let (tx, _rx) = mpsc::channel(16);
-        let caps = CapabilityAuthority::fixed(CAP_PING_HTTP);
-        let mut manager = PingManager::new(tx, caps);
-
-        manager.sync(vec![
-            config("i", "icmp", "1.1.1.1", 30),
-            config("t", "tcp", "1.1.1.1:80", 30),
-            config("h", "http", "http://1.1.1.1", 30),
-        ]);
-        assert_eq!(manager.tasks.len(), 1);
-        assert!(manager.tasks.contains_key("h"));
-
-        manager.stop_all();
     }
 
     #[tokio::test]

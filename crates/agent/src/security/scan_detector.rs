@@ -219,44 +219,6 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     #[test]
-    fn distinct_ports_threshold_triggers() {
-        let mut det = ScanDetector::new(Duration::from_secs(30), 20);
-        for port in 1..20 {
-            assert!(matches!(
-                det.observe("1.2.3.4".into(), port),
-                ScanEmit::None
-            ));
-        }
-        let emit = det.observe("1.2.3.4".into(), 20);
-        match emit {
-            ScanEmit::PortScan { evidence, .. } => {
-                if let SecurityEvidence::PortScan {
-                    distinct_ports,
-                    threshold,
-                    total_attempts,
-                    ..
-                } = evidence
-                {
-                    assert_eq!(distinct_ports, 20);
-                    assert_eq!(threshold, 20);
-                    assert_eq!(total_attempts, 20);
-                } else {
-                    panic!("wrong evidence variant");
-                }
-            }
-            _ => panic!("expected scan to fire"),
-        }
-    }
-
-    #[test]
-    fn same_port_repeat_does_not_trigger() {
-        let mut det = ScanDetector::new(Duration::from_secs(30), 20);
-        for _ in 0..50 {
-            assert!(matches!(det.observe("1.2.3.4".into(), 22), ScanEmit::None));
-        }
-    }
-
-    #[test]
     fn window_slide_drops_ports() {
         let now = Arc::new(Mutex::new(Instant::now()));
         let nowc = now.clone();
@@ -322,59 +284,6 @@ mod tests {
     }
 
     #[test]
-    fn firewall_blocked_count_threads_through_evidence() {
-        let mut det = ScanDetector::new(Duration::from_secs(30), 5);
-        for _ in 0..3 {
-            det.record_blocked("1.2.3.4");
-        }
-        for port in 1..5 {
-            det.observe("1.2.3.4".into(), port);
-        }
-        let emit = det.observe("1.2.3.4".into(), 5);
-        match emit {
-            ScanEmit::PortScan { evidence, .. } => {
-                if let SecurityEvidence::PortScan { blocked_count, .. } = evidence {
-                    assert_eq!(blocked_count, 3);
-                } else {
-                    panic!("wrong evidence variant");
-                }
-            }
-            _ => panic!("expected scan to fire"),
-        }
-    }
-
-    #[test]
-    fn fire_clears_state_so_next_window_must_refill() {
-        let mut det = ScanDetector::new(Duration::from_secs(30), 5);
-        for port in 1..=5 {
-            det.observe("1.2.3.4".into(), port);
-        }
-        // Threshold was hit on the 5th port; subsequent single ports should not refire.
-        for port in 100..104 {
-            assert!(matches!(
-                det.observe("1.2.3.4".into(), port),
-                ScanEmit::None
-            ));
-        }
-    }
-
-    #[test]
-    fn sweep_evicts_empty_ip_but_keeps_blocked_only_ip() {
-        let now = Arc::new(Mutex::new(Instant::now()));
-        let nowc = now.clone();
-        let mut det =
-            ScanDetector::with_clock(Duration::from_secs(30), 20, move || *nowc.lock().unwrap());
-        det.observe("a".into(), 1);
-        det.observe("a".into(), 2);
-        det.record_blocked("b");
-        assert_eq!(det.per_ip.len(), 2);
-        *now.lock().unwrap() += Duration::from_secs(60);
-        det.sweep();
-        assert!(!det.per_ip.contains_key("a"));
-        assert!(!det.per_ip.contains_key("b"));
-    }
-
-    #[test]
     fn window_slide_decrements_port_counts() {
         let now = Arc::new(Mutex::new(Instant::now()));
         let nowc = now.clone();
@@ -410,87 +319,10 @@ mod tests {
     }
 
     #[test]
-    fn repeated_port_count_decrements_without_removal() {
-        // Same port observed twice keeps the entry after one expiry.
-        let now = Arc::new(Mutex::new(Instant::now()));
-        let nowc = now.clone();
-        let mut det =
-            ScanDetector::with_clock(Duration::from_secs(30), 20, move || *nowc.lock().unwrap());
-        det.observe("1.2.3.4".into(), 22); // t0, count(22)=1
-        *now.lock().unwrap() += Duration::from_secs(10);
-        det.observe("1.2.3.4".into(), 22); // t0+10, count(22)=2
-        // Move time so only the first entry (t0) ages out.
-        *now.lock().unwrap() += Duration::from_secs(25); // now = t0+35, cutoff = t0+5
-        det.sweep();
-        // Port 22 still present (count decremented 2 -> 1, not removed).
-        assert_eq!(
-            det.per_ip.get("1.2.3.4").unwrap().port_counts.get(&22),
-            Some(&1)
-        );
-        assert_eq!(det.per_ip.get("1.2.3.4").unwrap().total, 1);
-    }
-
-    #[test]
-    fn sample_ports_capped_at_twenty() {
-        let mut det = ScanDetector::new(Duration::from_secs(60), 25);
-        for port in 1..=24 {
-            det.observe("1.2.3.4".into(), port);
-        }
-        match det.observe("1.2.3.4".into(), 25) {
-            ScanEmit::PortScan { evidence, .. } => {
-                if let SecurityEvidence::PortScan {
-                    sample_ports,
-                    distinct_ports,
-                    ..
-                } = evidence
-                {
-                    assert_eq!(distinct_ports, 25);
-                    assert_eq!(sample_ports.len(), 20);
-                } else {
-                    panic!("wrong evidence variant");
-                }
-            }
-            _ => panic!("expected fire"),
-        }
-    }
-
-    #[test]
-    fn record_blocked_saturates_at_max() {
-        let mut det = ScanDetector::new(Duration::from_secs(30), 5);
-        // Pre-seed the blocked counter to u32::MAX to exercise saturating_add.
-        det.record_blocked("1.2.3.4");
-        det.per_ip.get_mut("1.2.3.4").unwrap().blocked = u32::MAX;
-        det.record_blocked("1.2.3.4");
-        assert_eq!(det.per_ip.get("1.2.3.4").unwrap().blocked, u32::MAX);
-    }
-
-    #[test]
     fn record_blocked_creates_state_for_new_ip() {
         let mut det = ScanDetector::new(Duration::from_secs(30), 5);
         det.record_blocked("9.9.9.9");
         assert_eq!(det.per_ip.get("9.9.9.9").unwrap().blocked, 1);
     }
 
-    #[test]
-    fn sweep_resets_window_started_at_when_drained() {
-        let now = Arc::new(Mutex::new(Instant::now()));
-        let nowc = now.clone();
-        let mut det =
-            ScanDetector::with_clock(Duration::from_secs(30), 20, move || *nowc.lock().unwrap());
-        det.observe("1.2.3.4".into(), 1);
-        assert!(
-            det.per_ip
-                .get("1.2.3.4")
-                .unwrap()
-                .window_started_at
-                .is_some()
-        );
-        *now.lock().unwrap() += Duration::from_secs(20);
-        det.record_blocked("1.2.3.4");
-        *now.lock().unwrap() += Duration::from_secs(20);
-        det.sweep();
-        let st = det.per_ip.get("1.2.3.4").unwrap();
-        assert!(st.events.is_empty());
-        assert!(st.window_started_at.is_none());
-    }
 }

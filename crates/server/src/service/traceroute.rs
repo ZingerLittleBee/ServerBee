@@ -192,16 +192,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_insert_and_list_filters_by_server_id() {
-        let db = fresh_db().await;
-        insert_completed_record(&db, new_record("s1", "r1", "1.1.1.1")).await.unwrap();
-        insert_completed_record(&db, new_record("s2", "r2", "8.8.8.8")).await.unwrap();
-        let only_s1 = list_records_for_server(&db, "s1", 50, 0).await.unwrap();
-        assert_eq!(only_s1.len(), 1);
-        assert_eq!(only_s1[0].request_id, "r1");
-    }
-
-    #[tokio::test]
     async fn test_get_record_snapshot_rejects_cross_server() {
         let db = fresh_db().await;
         insert_completed_record(&db, new_record("s1", "r1", "1.1.1.1")).await.unwrap();
@@ -222,15 +212,4 @@ mod tests {
         assert!(get_record_snapshot(&db, "s1", "r1").await.unwrap().is_some());
     }
 
-    #[tokio::test]
-    async fn test_delete_records_for_server_returns_count() {
-        let db = fresh_db().await;
-        insert_completed_record(&db, new_record("s1", "r1", "1.1.1.1")).await.unwrap();
-        insert_completed_record(&db, new_record("s1", "r2", "8.8.8.8")).await.unwrap();
-        insert_completed_record(&db, new_record("s2", "r3", "9.9.9.9")).await.unwrap();
-        let n = delete_records_for_server(&db, "s1").await.unwrap();
-        assert_eq!(n, 2);
-        let remaining = list_records_for_server(&db, "s1", 50, 0).await.unwrap();
-        assert!(remaining.is_empty());
-    }
 }

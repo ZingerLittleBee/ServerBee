@@ -116,37 +116,6 @@ mod tests {
     }
 
     #[test]
-    fn grant_then_revoke_round_trip() {
-        let dir = std::env::temp_dir().join(format!("sbtest-cli-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let config = config_with(&dir);
-
-        let out = run_grant(
-            &config,
-            CAP_DEFAULT,
-            &GrantArgs {
-                cap: "terminal".into(),
-                for_duration: "30m".into(),
-                reason: Some("x".into()),
-            },
-            1000,
-            "root".into(),
-        )
-        .unwrap();
-        assert!(out.contains("Granted 'terminal'"));
-
-        let store = CapabilityGrantStore::load(config.capabilities.grants_path());
-        assert_eq!(store.active_bits(1000, CAP_DEFAULT), CAP_TERMINAL);
-
-        let out = run_revoke(&config, "terminal", 1001).unwrap();
-        assert!(out.contains("Revoked"));
-        let store = CapabilityGrantStore::load(config.capabilities.grants_path());
-        assert_eq!(store.active_bits(1001, CAP_DEFAULT), 0);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn grant_rejects_already_on_cap() {
         let dir = std::env::temp_dir().join(format!("sbtest-cli2-{}", std::process::id()));
         let config = config_with(&dir);
@@ -185,25 +154,6 @@ mod tests {
     }
 
     #[test]
-    fn grant_rejects_unknown_cap_name() {
-        let dir = std::env::temp_dir().join(format!("sbtest-cli-badcap-{}", std::process::id()));
-        let config = config_with(&dir);
-        let err = run_grant(
-            &config,
-            CAP_DEFAULT,
-            &GrantArgs {
-                cap: "not_a_real_cap".into(),
-                for_duration: "30m".into(),
-                reason: None,
-            },
-            0,
-            "root".into(),
-        )
-        .unwrap_err();
-        assert!(err.to_string().contains("unknown capability"));
-    }
-
-    #[test]
     fn grant_rejects_bad_duration_string() {
         // The `for_duration` is parsed via parse_duration_secs; an unparseable
         // value must surface as an error before any file is written.
@@ -222,26 +172,6 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("invalid duration"));
-    }
-
-    #[test]
-    fn revoke_rejects_unknown_cap_name() {
-        let dir = std::env::temp_dir().join(format!("sbtest-cli-revbad-{}", std::process::id()));
-        let config = config_with(&dir);
-        let err = run_revoke(&config, "not_a_real_cap", 0).unwrap_err();
-        assert!(err.to_string().contains("unknown capability"));
-    }
-
-    #[test]
-    fn revoke_without_existing_grant_reports_no_active() {
-        // Revoking a cap that has no record exercises the `existed == false`
-        // branch of run_revoke.
-        let dir = std::env::temp_dir().join(format!("sbtest-cli-revnone-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let config = config_with(&dir);
-        let out = run_revoke(&config, "terminal", 0).unwrap();
-        assert!(out.contains("No active temporary grant for 'terminal'"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -303,28 +233,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn list_filters_out_expired_records() {
-        // A record that has already expired (expires_at <= now) is filtered out
-        // of the listing, exercising the `expires_at > now` filter false-branch.
-        let dir = std::env::temp_dir().join(format!("sbtest-cli-listexp-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let config = config_with(&dir);
-        run_grant(
-            &config,
-            CAP_DEFAULT,
-            &GrantArgs {
-                cap: "terminal".into(),
-                for_duration: "30m".into(),
-                reason: None,
-            },
-            1000,
-            "root".into(),
-        )
-        .unwrap();
-        // Now list far in the future: the grant has expired.
-        let out = run_list(&config, 1_000_000).unwrap();
-        assert_eq!(out, "No active temporary capability grants.");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

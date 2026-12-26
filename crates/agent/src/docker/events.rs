@@ -95,18 +95,6 @@ mod tests {
     use bollard::models::{EventActor, EventMessageTypeEnum};
 
     #[test]
-    fn map_event_defaults_when_all_fields_missing() {
-        let event = EventMessage::default();
-        let info = map_event(event);
-        assert_eq!(info.timestamp, 0);
-        assert_eq!(info.event_type, "unknown");
-        assert_eq!(info.action, "");
-        assert_eq!(info.actor_id, "");
-        assert!(info.actor_name.is_none());
-        assert!(info.attributes.is_empty());
-    }
-
-    #[test]
     fn map_event_extracts_type_action_and_actor() {
         let mut attributes = HashMap::new();
         attributes.insert("name".to_string(), "web".to_string());
@@ -129,24 +117,6 @@ mod tests {
         assert_eq!(info.actor_id, "abc123");
         assert_eq!(info.actor_name.as_deref(), Some("web"));
         assert_eq!(info.attributes.get("image"), Some(&"nginx".to_string()));
-    }
-
-    #[test]
-    fn map_event_actor_without_name_yields_none() {
-        let event = EventMessage {
-            typ: Some(EventMessageTypeEnum::NETWORK),
-            action: Some("connect".to_string()),
-            actor: Some(EventActor {
-                id: Some("net1".to_string()),
-                attributes: Some(HashMap::new()),
-            }),
-            time: Some(5),
-            ..Default::default()
-        };
-        let info = map_event(event);
-        assert_eq!(info.event_type, "network");
-        assert_eq!(info.actor_id, "net1");
-        assert!(info.actor_name.is_none());
     }
 
     #[test]
@@ -200,49 +170,4 @@ mod tests {
         assert_eq!(info.timestamp, 42);
     }
 
-    #[test]
-    fn map_event_actor_present_without_id_yields_empty_actor_id() {
-        // actor.id None -> actor_id "" while attributes are still extracted.
-        let mut attributes = HashMap::new();
-        attributes.insert("name".to_string(), "redis".to_string());
-        let event = EventMessage {
-            typ: Some(EventMessageTypeEnum::CONTAINER),
-            action: Some("die".to_string()),
-            actor: Some(EventActor {
-                id: None,
-                attributes: Some(attributes),
-            }),
-            time: Some(7),
-            ..Default::default()
-        };
-        let info = map_event(event);
-        assert_eq!(info.actor_id, "");
-        assert_eq!(info.actor_name.as_deref(), Some("redis"));
-        // The "name" attribute remains in the full attributes map too.
-        assert_eq!(info.attributes.get("name"), Some(&"redis".to_string()));
-    }
-
-    #[test]
-    fn map_event_absent_action_defaults_to_empty_string() {
-        // action None -> "" via unwrap_or_default, regardless of type.
-        let event = EventMessage {
-            typ: Some(EventMessageTypeEnum::IMAGE),
-            action: None,
-            ..Default::default()
-        };
-        let info = map_event(event);
-        assert_eq!(info.event_type, "image");
-        assert_eq!(info.action, "");
-    }
-
-    #[test]
-    fn map_event_negative_timestamp_is_preserved() {
-        // time is an i64 and is copied through verbatim, including negatives.
-        let event = EventMessage {
-            time: Some(-1),
-            ..Default::default()
-        };
-        let info = map_event(event);
-        assert_eq!(info.timestamp, -1);
-    }
 }

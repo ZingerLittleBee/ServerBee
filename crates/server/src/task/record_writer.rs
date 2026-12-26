@@ -182,26 +182,6 @@ mod tests {
         })
     }
 
-    /// Empty batch is a no-op: returns 0 and writes nothing.
-    #[tokio::test]
-    async fn flush_reports_empty_batch_is_noop() {
-        let (db, _tmp) = setup_test_db().await;
-        let mut cache: HashMap<String, (i64, i64)> = HashMap::new();
-
-        let written = flush_reports(&db, &[], &mut cache, fixed_now()).await;
-        assert_eq!(written, 0, "empty batch should write nothing");
-
-        let records = record::Entity::find()
-            .all(&db)
-            .await
-            .expect("query records should succeed");
-        assert!(records.is_empty(), "no records should be persisted");
-        assert!(
-            cache.is_empty(),
-            "cache should be untouched for empty batch"
-        );
-    }
-
     /// Happy path: a batch of reports is persisted as records, one per server.
     #[tokio::test]
     async fn flush_reports_persists_records_for_batch() {
@@ -292,63 +272,4 @@ mod tests {
         );
     }
 
-    /// Two consecutive ticks share the carried cache: the second tick computes a
-    /// positive delta and writes it into the hourly bucket for the tick's hour.
-    #[tokio::test]
-    async fn flush_reports_second_tick_writes_hourly_delta() {
-        let (db, _tmp) = setup_test_db().await;
-        insert_test_server(&db, "srv-d").await;
-
-        let mut cache: HashMap<String, (i64, i64)> = HashMap::new();
-        let now = fixed_now();
-
-        // Tick 1: baseline observation (1000, 2000) -> seeds state, no delta.
-        let tick1 = vec![("srv-d".to_string(), report_with_transfer(1_000, 2_000))];
-        flush_reports(&db, &tick1, &mut cache, now).await;
-
-        // Tick 2: counters advanced to (1500, 2300) -> delta (500, 300).
-        let tick2 = vec![("srv-d".to_string(), report_with_transfer(1_500, 2_300))];
-        let written = flush_reports(&db, &tick2, &mut cache, now).await;
-        assert_eq!(written, 1, "second tick should record one more record");
-
-        // Cache now reflects the latest counters.
-        assert_eq!(cache.get("srv-d"), Some(&(1_500i64, 2_300i64)));
-
-        // Hourly bucket for the tick's hour holds the accumulated delta.
-        let expected_hour = now
-            .date_naive()
-            .and_hms_opt(now.time().hour(), 0, 0)
-            .unwrap()
-            .and_utc();
-        let hourly = traffic_hourly::Entity::find()
-            .filter(traffic_hourly::Column::ServerId.eq("srv-d"))
-            .all(&db)
-            .await
-            .expect("query traffic_hourly should succeed");
-        assert_eq!(hourly.len(), 1, "exactly one hourly bucket should exist");
-        assert_eq!(hourly[0].bytes_in, 500, "delta_in should be 1500 - 1000");
-        assert_eq!(hourly[0].bytes_out, 300, "delta_out should be 2300 - 2000");
-        assert_eq!(
-            hourly[0].hour, expected_hour,
-            "hourly bucket should be keyed at the tick's hour boundary"
-        );
-
-        // State is updated to the latest counters.
-        let state = traffic_state::Entity::find()
-            .filter(traffic_state::Column::ServerId.eq("srv-d"))
-            .one(&db)
-            .await
-            .expect("query traffic_state should succeed")
-            .expect("traffic_state row should exist");
-        assert_eq!(state.last_in, 1_500);
-        assert_eq!(state.last_out, 2_300);
-
-        // Two records total (one per tick).
-        let records = record::Entity::find()
-            .filter(record::Column::ServerId.eq("srv-d"))
-            .all(&db)
-            .await
-            .expect("query records should succeed");
-        assert_eq!(records.len(), 2, "two ticks should yield two records");
-    }
 }

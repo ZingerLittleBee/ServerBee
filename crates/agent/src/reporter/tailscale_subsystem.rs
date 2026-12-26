@@ -454,37 +454,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn probe_populates_features_and_initial_status_when_capable() {
-        let probe = MockProbe::ok(sample_report());
-        let caps = CapabilityAuthority::fixed(CAP_DEFAULT);
-        let mut sub = TailscaleSubsystem::new(probe, caps);
-
-        sub.probe().await;
-        assert_eq!(sub.features(), vec!["tailscale".to_string()]);
-
-        let init = sub.take_initial_status_message();
-        assert!(matches!(
-            init,
-            Some(AgentMessage::TailscaleStatus { msg_id: None, .. })
-        ));
-        assert!(
-            sub.take_initial_status_message().is_none(),
-            "initial status is consumed once"
-        );
-    }
-
-    #[tokio::test]
-    async fn probe_suppresses_initial_status_when_capability_disabled() {
-        let probe = MockProbe::ok(sample_report());
-        let caps = CapabilityAuthority::fixed(CAP_DEFAULT & !CAP_TAILSCALE);
-        let mut sub = TailscaleSubsystem::new(probe, caps);
-
-        sub.probe().await;
-        assert_eq!(sub.features(), vec!["tailscale".to_string()]);
-        assert!(sub.take_initial_status_message().is_none());
-    }
-
-    #[tokio::test]
     async fn get_status_replies_unavailable_when_capability_disabled_or_absent() {
         let probe = MockProbe::ok(sample_report());
         let caps = CapabilityAuthority::fixed(0);

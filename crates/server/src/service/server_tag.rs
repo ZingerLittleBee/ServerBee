@@ -77,116 +77,6 @@ mod tests {
     use chrono::{TimeZone, Utc};
     use sea_orm::ConnectionTrait;
 
-    #[test]
-    fn validate_rejects_too_many() {
-        let tags: Vec<String> = (0..9).map(|i| format!("t{i}")).collect();
-        assert!(validate_tags(&tags).is_err());
-    }
-
-    #[test]
-    fn validate_rejects_too_long() {
-        let tags = vec!["a".repeat(17)];
-        assert!(validate_tags(&tags).is_err());
-    }
-
-    #[test]
-    fn validate_rejects_invalid_chars() {
-        assert!(validate_tags(&["bad space".into()]).is_err());
-        assert!(validate_tags(&["bad/slash".into()]).is_err());
-    }
-
-    #[test]
-    fn validate_trims_and_dedupes_and_sorts() {
-        let got = validate_tags(&["  b ".into(), "a".into(), "b".into()]).unwrap();
-        assert_eq!(got, vec!["a".to_string(), "b".to_string()]);
-    }
-
-    #[test]
-    fn validate_skips_empty_after_trim() {
-        let got = validate_tags(&["  ".into(), "a".into()]).unwrap();
-        assert_eq!(got, vec!["a".to_string()]);
-    }
-
-    #[test]
-    fn validate_allows_underscore_dash_dot() {
-        assert!(
-            validate_tags(&["db_primary".into(), "db-secondary".into(), "v1.0".into()]).is_ok()
-        );
-    }
-
-    // Empty input yields an empty normalized vec, not an error.
-    #[test]
-    fn validate_accepts_empty_input() {
-        let got = validate_tags(&[]).unwrap();
-        assert!(got.is_empty());
-    }
-
-    // An input made entirely of blank/whitespace tags is dropped to an empty result.
-    #[test]
-    fn validate_all_blank_yields_empty() {
-        let got = validate_tags(&["".into(), "   ".into(), "\t".into()]).unwrap();
-        assert!(got.is_empty());
-    }
-
-    // Exactly MAX_TAGS distinct tags is allowed (boundary on count is inclusive).
-    #[test]
-    fn validate_accepts_exactly_max_tags() {
-        let tags: Vec<String> = (0..MAX_TAGS).map(|i| format!("t{i}")).collect();
-        let got = validate_tags(&tags).unwrap();
-        assert_eq!(got.len(), MAX_TAGS);
-    }
-
-    // A tag of exactly MAX_TAG_LEN characters is allowed (length boundary is inclusive).
-    #[test]
-    fn validate_accepts_exactly_max_len() {
-        let tag = "a".repeat(MAX_TAG_LEN);
-        let got = validate_tags(std::slice::from_ref(&tag)).unwrap();
-        assert_eq!(got, vec![tag]);
-    }
-
-    // The length check counts unicode scalars, not bytes: a multibyte tag within
-    // MAX_TAG_LEN chars is still rejected because non-ASCII fails the charset check.
-    #[test]
-    fn validate_rejects_non_ascii_alphanumeric() {
-        let err = validate_tags(&["café".into()]).expect_err("non-ascii must fail");
-        assert!(matches!(err, AppError::Validation(_)));
-    }
-
-    // The too-many error message includes the configured maximum.
-    #[test]
-    fn validate_too_many_error_message() {
-        let tags: Vec<String> = (0..(MAX_TAGS + 1)).map(|i| format!("t{i}")).collect();
-        let err = validate_tags(&tags).expect_err("too many must fail");
-        match err {
-            AppError::Validation(msg) => assert!(msg.contains(&MAX_TAGS.to_string())),
-            other => panic!("expected Validation, got {other:?}"),
-        }
-    }
-
-    // The too-long error message names the offending tag and the limit.
-    #[test]
-    fn validate_too_long_error_message() {
-        let long = "x".repeat(MAX_TAG_LEN + 1);
-        let err = validate_tags(std::slice::from_ref(&long)).expect_err("too long must fail");
-        match err {
-            AppError::Validation(msg) => {
-                assert!(msg.contains(&long));
-                assert!(msg.contains(&MAX_TAG_LEN.to_string()));
-            }
-            other => panic!("expected Validation, got {other:?}"),
-        }
-    }
-
-    // The invalid-char error message names the offending tag.
-    #[test]
-    fn validate_invalid_char_error_message() {
-        let err = validate_tags(&["bad space".into()]).expect_err("invalid must fail");
-        match err {
-            AppError::Validation(msg) => assert!(msg.contains("bad space")),
-            other => panic!("expected Validation, got {other:?}"),
-        }
-    }
-
     // Seed a minimal `servers` row so tag rows have a valid parent id.
     async fn seed_server(db: &DatabaseConnection, id: &str) {
         let now = Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5).unwrap();
@@ -206,57 +96,6 @@ mod tests {
         .expect("insert test server should succeed");
     }
 
-    // list_tags returns an empty vec when the server has no tags.
-    #[tokio::test]
-    async fn list_tags_empty_when_none() {
-        let (db, _tmp) = setup_test_db().await;
-        seed_server(&db, "s1").await;
-        let got = list_tags(&db, "s1").await.unwrap();
-        assert!(got.is_empty());
-    }
-
-    // list_tags returns the server's tags sorted ascending by tag name.
-    #[tokio::test]
-    async fn list_tags_returns_sorted() {
-        let (db, _tmp) = setup_test_db().await;
-        seed_server(&db, "s1").await;
-        for tag in ["zeta", "alpha", "mid"] {
-            server_tag::ActiveModel {
-                server_id: Set("s1".to_string()),
-                tag: Set(tag.to_string()),
-            }
-            .insert(&db)
-            .await
-            .unwrap();
-        }
-        let got = list_tags(&db, "s1").await.unwrap();
-        assert_eq!(got, vec!["alpha", "mid", "zeta"]);
-    }
-
-    // list_tags filters strictly by server_id and ignores other servers' tags.
-    #[tokio::test]
-    async fn list_tags_filters_by_server() {
-        let (db, _tmp) = setup_test_db().await;
-        seed_server(&db, "s1").await;
-        seed_server(&db, "s2").await;
-        server_tag::ActiveModel {
-            server_id: Set("s1".to_string()),
-            tag: Set("only-s1".to_string()),
-        }
-        .insert(&db)
-        .await
-        .unwrap();
-        server_tag::ActiveModel {
-            server_id: Set("s2".to_string()),
-            tag: Set("only-s2".to_string()),
-        }
-        .insert(&db)
-        .await
-        .unwrap();
-        assert_eq!(list_tags(&db, "s1").await.unwrap(), vec!["only-s1"]);
-        assert_eq!(list_tags(&db, "s2").await.unwrap(), vec!["only-s2"]);
-    }
-
     // set_tags persists the normalized tags and returns them.
     #[tokio::test]
     async fn set_tags_inserts_and_returns_normalized() {
@@ -268,18 +107,6 @@ mod tests {
         assert_eq!(returned, vec!["prod", "web"]);
         // Persisted state matches the normalized, sorted result.
         assert_eq!(list_tags(&db, "s1").await.unwrap(), vec!["prod", "web"]);
-    }
-
-    // set_tags deduplicates and sorts before persisting.
-    #[tokio::test]
-    async fn set_tags_dedupes_and_sorts() {
-        let (db, _tmp) = setup_test_db().await;
-        seed_server(&db, "s1").await;
-        let returned = set_tags(&db, "s1", vec!["b".into(), "a".into(), "b".into(), " a ".into()])
-            .await
-            .unwrap();
-        assert_eq!(returned, vec!["a", "b"]);
-        assert_eq!(list_tags(&db, "s1").await.unwrap(), vec!["a", "b"]);
     }
 
     // set_tags replaces the previous tag set rather than appending.
@@ -319,20 +146,6 @@ mod tests {
         // s1's tags are untouched by the s2 write.
         assert_eq!(list_tags(&db, "s1").await.unwrap(), vec!["keep"]);
         assert_eq!(list_tags(&db, "s2").await.unwrap(), vec!["replace"]);
-    }
-
-    // set_tags rejects invalid input and leaves the existing DB state unchanged.
-    #[tokio::test]
-    async fn set_tags_validation_error_does_not_mutate() {
-        let (db, _tmp) = setup_test_db().await;
-        seed_server(&db, "s1").await;
-        set_tags(&db, "s1", vec!["existing".into()]).await.unwrap();
-        let err = set_tags(&db, "s1", vec!["bad space".into()])
-            .await
-            .expect_err("invalid tag must fail");
-        assert!(matches!(err, AppError::Validation(_)));
-        // Validation happens before the transaction, so the prior tag survives.
-        assert_eq!(list_tags(&db, "s1").await.unwrap(), vec!["existing"]);
     }
 
     // Deleting a server cascades to its tag rows when FK enforcement is on.

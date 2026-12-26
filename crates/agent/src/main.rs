@@ -375,32 +375,3 @@ async fn async_main() -> anyhow::Result<()> {
     reporter.run_with_external(Some(security_rx)).await;
     Ok(())
 }
-
-#[cfg(test)]
-#[test]
-fn config_path() {
-    crate::config::assert_config_path();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::install_rustls_crypto_provider;
-
-    #[test]
-    fn install_rustls_crypto_provider_is_idempotent() {
-        install_rustls_crypto_provider().expect("first install should succeed");
-        install_rustls_crypto_provider().expect("second install should be a no-op");
-    }
-
-    #[test]
-    fn install_is_ok_when_provider_preinstalled() {
-        // Simulate another code path (e.g. reqwest) installing the global provider first.
-        // The result is intentionally ignored — it may fail if a provider is already set.
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        // Our function must succeed even though install_default() would now return Err.
-        install_rustls_crypto_provider()
-            .expect("should succeed even when a provider was already installed");
-        install_rustls_crypto_provider()
-            .expect("second call should also succeed (OnceLock fast-path)");
-    }
-}

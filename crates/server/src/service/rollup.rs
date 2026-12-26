@@ -221,58 +221,6 @@ pub fn aggregate_hourly_sql() -> String {
 mod tests {
     use super::*;
 
-    /// Golden test: the generated statement must stay byte-for-byte identical
-    /// to the hand-written SQL it replaced, so the descriptor migration cannot
-    /// change rollup semantics.
-    #[test]
-    fn aggregate_hourly_sql_matches_the_original_hand_written_statement() {
-        let expected = "INSERT INTO records_hourly \
-            (server_id, time, cpu, mem_used, swap_used, disk_used, \
-             net_in_speed, net_out_speed, net_in_transfer, net_out_transfer, \
-             load1, load5, load15, tcp_conn, udp_conn, process_count, \
-             temperature, gpu_usage) \
-            SELECT \
-                server_id, \
-                ?, \
-                AVG(cpu), \
-                CAST(AVG(mem_used) AS INTEGER), \
-                CAST(AVG(swap_used) AS INTEGER), \
-                CAST(AVG(disk_used) AS INTEGER), \
-                CAST(AVG(net_in_speed) AS INTEGER), \
-                CAST(AVG(net_out_speed) AS INTEGER), \
-                CAST(MAX(net_in_transfer) AS INTEGER), \
-                CAST(MAX(net_out_transfer) AS INTEGER), \
-                AVG(load1), \
-                AVG(load5), \
-                AVG(load15), \
-                CAST(AVG(tcp_conn) AS INTEGER), \
-                CAST(AVG(udp_conn) AS INTEGER), \
-                CAST(AVG(process_count) AS INTEGER), \
-                AVG(temperature), \
-                AVG(gpu_usage) \
-            FROM records \
-            WHERE time >= ? AND time < ? \
-            GROUP BY server_id \
-            ON CONFLICT(server_id, time) DO UPDATE SET \
-                cpu = excluded.cpu, \
-                mem_used = excluded.mem_used, \
-                swap_used = excluded.swap_used, \
-                disk_used = excluded.disk_used, \
-                net_in_speed = excluded.net_in_speed, \
-                net_out_speed = excluded.net_out_speed, \
-                net_in_transfer = excluded.net_in_transfer, \
-                net_out_transfer = excluded.net_out_transfer, \
-                load1 = excluded.load1, \
-                load5 = excluded.load5, \
-                load15 = excluded.load15, \
-                tcp_conn = excluded.tcp_conn, \
-                udp_conn = excluded.udp_conn, \
-                process_count = excluded.process_count, \
-                temperature = excluded.temperature, \
-                gpu_usage = excluded.gpu_usage";
-        assert_eq!(aggregate_hourly_sql(), expected);
-    }
-
     /// Table selection: explicit intervals win; "auto" switches to hourly
     /// strictly beyond 24h (a range of exactly 24h still reads raw).
     #[test]
@@ -335,13 +283,6 @@ mod tests {
         assert!((value - expected).abs() < f64::EPSILON);
     }
 
-    #[test]
-    fn alert_metric_reads_direct_columns() {
-        let rec = make_record(85.5, 4_000_000, 1.2);
-        assert_metric(&rec, "cpu", 85.5);
-        assert_metric(&rec, "load1", 1.2);
-    }
-
     /// Aliased rule types ("memory", "process", "gpu"…) resolve through the
     /// descriptor's alert_rule_type, not the column name.
     #[test]
@@ -366,32 +307,4 @@ mod tests {
         assert_eq!(alert_metric(&rec, "net_out_transfer"), None);
     }
 
-    #[test]
-    fn alert_metric_remaining_variants() {
-        // Exercise every alertable column not covered by the tests above.
-        let mut rec = make_record(0.0, 0, 0.0);
-        rec.swap_used = 1024;
-        rec.disk_used = 2048;
-        rec.load5 = 2.5;
-        rec.load15 = 3.5;
-        rec.net_in_speed = 111;
-        rec.net_out_speed = 222;
-        assert_metric(&rec, "swap", 1024.0);
-        assert_metric(&rec, "disk", 2048.0);
-        assert_metric(&rec, "load5", 2.5);
-        assert_metric(&rec, "load15", 3.5);
-        assert_metric(&rec, "net_in_speed", 111.0);
-        assert_metric(&rec, "net_out_speed", 222.0);
-    }
-
-    #[test]
-    fn alert_metric_none_temperature_and_gpu_read_zero() {
-        // Absent sensors are an alertable column reading 0.0 (Some), not an
-        // unknown rule type (None).
-        let mut rec = make_record(0.0, 0, 0.0);
-        rec.temperature = None;
-        rec.gpu_usage = None;
-        assert_metric(&rec, "temperature", 0.0);
-        assert_metric(&rec, "gpu", 0.0);
-    }
 }

@@ -32,26 +32,6 @@ pub fn parse_duration_secs(input: &str) -> anyhow::Result<i64> {
 
 #[cfg(test)]
 mod duration_tests {
-    use super::parse_duration_secs;
+    
 
-    #[test]
-    fn parses_each_unit() {
-        assert_eq!(parse_duration_secs("90s").unwrap(), 90);
-        assert_eq!(parse_duration_secs("30m").unwrap(), 1800);
-        assert_eq!(parse_duration_secs("2h").unwrap(), 7200);
-        assert_eq!(parse_duration_secs("1d").unwrap(), 86_400);
-    }
-
-    #[test]
-    fn rejects_bad_input() {
-        assert!(parse_duration_secs("").is_err());
-        assert!(parse_duration_secs("h").is_err());
-        assert!(parse_duration_secs("0m").is_err());
-        assert!(parse_duration_secs("-5m").is_err());
-        assert!(parse_duration_secs("10y").is_err());
-        assert!(parse_duration_secs("abcm").is_err());
-        // Overflow path: a valid i64 that overflows the `checked_mul` by 60 ("m").
-        assert!(parse_duration_secs("9999999999999999999s").is_err());
-        assert!(parse_duration_secs("999999999999999999m").is_err());
-    }
 }

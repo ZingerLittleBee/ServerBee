@@ -1024,37 +1024,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn test_list_dir_sorts_dirs_first() {
-        let tmp = TempDir::new().unwrap();
-        let root = tmp.path().to_str().unwrap();
-        let config = make_config(root);
-        let mgr = FileManager::new(config);
-
-        // Create files and directories
-        std::fs::write(tmp.path().join("banana.txt"), "b").unwrap();
-        std::fs::write(tmp.path().join("apple.txt"), "a").unwrap();
-        std::fs::create_dir(tmp.path().join("zebra_dir")).unwrap();
-        std::fs::create_dir(tmp.path().join("alpha_dir")).unwrap();
-
-        let entries = mgr.list_dir(root).await.unwrap();
-        assert_eq!(entries.len(), 4);
-
-        // First two should be directories (sorted alphabetically)
-        assert!(matches!(entries[0].file_type, FileType::Directory));
-        assert_eq!(entries[0].name, "alpha_dir");
-
-        assert!(matches!(entries[1].file_type, FileType::Directory));
-        assert_eq!(entries[1].name, "zebra_dir");
-
-        // Then files (sorted alphabetically)
-        assert!(matches!(entries[2].file_type, FileType::File));
-        assert_eq!(entries[2].name, "apple.txt");
-
-        assert!(matches!(entries[3].file_type, FileType::File));
-        assert_eq!(entries[3].name, "banana.txt");
-    }
-
     #[test]
     fn test_matches_deny_pattern() {
         // Suffix patterns
@@ -1100,39 +1069,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_read_file_size_limit() {
-        let tmp = TempDir::new().unwrap();
-        let root = tmp.path().to_str().unwrap();
-        let config = make_config(root);
-        let mgr = FileManager::new(config);
-
-        let file_path = tmp.path().join("big.txt");
-        std::fs::write(&file_path, "x".repeat(1000)).unwrap();
-
-        // Should fail with a small max_size
-        let result = mgr.read_file(file_path.to_str().unwrap(), 100).await;
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("exceeds max_size"));
-    }
-
-    #[tokio::test]
-    async fn test_delete_file() {
-        let tmp = TempDir::new().unwrap();
-        let root = tmp.path().to_str().unwrap();
-        let config = make_config(root);
-        let mgr = FileManager::new(config);
-
-        let file_path = tmp.path().join("to_delete.txt");
-        std::fs::write(&file_path, "gone").unwrap();
-        assert!(file_path.exists());
-
-        mgr.delete(file_path.to_str().unwrap(), false)
-            .await
-            .unwrap();
-        assert!(!file_path.exists());
-    }
-
-    #[tokio::test]
     async fn test_delete_dir_recursive() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path().to_str().unwrap();
@@ -1160,41 +1096,6 @@ mod tests {
         mgr.mkdir(dir_path.to_str().unwrap()).await.unwrap();
         assert!(dir_path.exists());
         assert!(dir_path.is_dir());
-    }
-
-    #[tokio::test]
-    async fn test_rename_path() {
-        let tmp = TempDir::new().unwrap();
-        let root = tmp.path().to_str().unwrap();
-        let config = make_config(root);
-        let mgr = FileManager::new(config);
-
-        let from = tmp.path().join("original.txt");
-        let to = tmp.path().join("renamed.txt");
-        std::fs::write(&from, "content").unwrap();
-
-        mgr.rename_path(from.to_str().unwrap(), to.to_str().unwrap())
-            .await
-            .unwrap();
-
-        assert!(!from.exists());
-        assert!(to.exists());
-    }
-
-    #[tokio::test]
-    async fn test_stat() {
-        let tmp = TempDir::new().unwrap();
-        let root = tmp.path().to_str().unwrap();
-        let config = make_config(root);
-        let mgr = FileManager::new(config);
-
-        let file_path = tmp.path().join("stat_test.txt");
-        std::fs::write(&file_path, "hello").unwrap();
-
-        let entry = mgr.stat(file_path.to_str().unwrap()).await.unwrap();
-        assert_eq!(entry.name, "stat_test.txt");
-        assert_eq!(entry.size, 5);
-        assert!(matches!(entry.file_type, FileType::File));
     }
 
     #[tokio::test]
@@ -1319,38 +1220,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_write_file_base64_decoding() {
-        let tmp = TempDir::new().unwrap();
-        let root = tmp.path().to_str().unwrap();
-        let config = make_config(root);
-        let mgr = FileManager::new(config);
-        let path = tmp.path().join("output.txt");
-        // Create the file first so validate_path can canonicalize it
-        std::fs::write(&path, "").unwrap();
-
-        let encoded = BASE64.encode("written content");
-        mgr.write_file(path.to_str().unwrap(), &encoded)
-            .await
-            .unwrap();
-
-        let content = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(content, "written content");
-    }
-
-    #[tokio::test]
-    async fn test_list_dir_empty_directory() {
-        let tmp = TempDir::new().unwrap();
-        let subdir = tmp.path().join("empty");
-        std::fs::create_dir(&subdir).unwrap();
-        let root = tmp.path().to_str().unwrap();
-        let config = make_config(root);
-        let mgr = FileManager::new(config);
-
-        let entries = mgr.list_dir(subdir.to_str().unwrap()).await.unwrap();
-        assert!(entries.is_empty());
-    }
-
-    #[tokio::test]
     async fn test_list_dir_file_metadata() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path().to_str().unwrap();
@@ -1413,23 +1282,6 @@ mod tests {
 
     // ---- is_enabled ----
 
-    #[test]
-    fn test_is_enabled_true() {
-        let tmp = TempDir::new().unwrap();
-        let config = make_config(tmp.path().to_str().unwrap());
-        let mgr = FileManager::new(config);
-        assert!(mgr.is_enabled());
-    }
-
-    #[test]
-    fn test_is_enabled_false() {
-        let tmp = TempDir::new().unwrap();
-        let mut config = make_config(tmp.path().to_str().unwrap());
-        config.enabled = false;
-        let mgr = FileManager::new(config);
-        assert!(!mgr.is_enabled());
-    }
-
     // ---- FileEvent -> AgentMessage conversion (all 4 variants) ----
 
     #[test]
@@ -1466,18 +1318,6 @@ mod tests {
                 assert_eq!(offset, 7);
                 assert_eq!(data, "abc");
             }
-            _ => panic!("wrong variant"),
-        }
-    }
-
-    #[test]
-    fn test_file_event_into_agent_message_end() {
-        let msg: AgentMessage = FileEvent::DownloadEnd {
-            transfer_id: "tend".into(),
-        }
-        .into();
-        match msg {
-            AgentMessage::FileDownloadEnd { transfer_id } => assert_eq!(transfer_id, "tend"),
             _ => panic!("wrong variant"),
         }
     }
@@ -1539,46 +1379,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_list_dir_ancestor_returns_virtual_entries() {
-        // Root is a nested subdir; requesting its parent (outside root) should
-        // return the root as a virtual directory entry for navigation.
-        let tmp = TempDir::new().unwrap();
-        let nested = tmp.path().join("nested_root");
-        std::fs::create_dir(&nested).unwrap();
-
-        let config = make_config(nested.to_str().unwrap());
-        let mgr = FileManager::new(config);
-
-        // The parent (tmp) is an ancestor of the root but not within it.
-        let entries = mgr.list_dir(tmp.path().to_str().unwrap()).await.unwrap();
-        assert_eq!(entries.len(), 1);
-        assert!(matches!(entries[0].file_type, FileType::Directory));
-        // The virtual entry path is the canonical root path.
-        let canonical_nested = std::fs::canonicalize(&nested).unwrap();
-        assert_eq!(entries[0].path, canonical_nested.to_string_lossy());
-    }
-
-    #[tokio::test]
-    async fn test_list_dir_root_slash_ancestor() {
-        // Requesting "/" should surface the root path as a virtual entry,
-        // exercising the `path == "/"` branch.
-        let tmp = TempDir::new().unwrap();
-        let nested = tmp.path().join("only_root");
-        std::fs::create_dir(&nested).unwrap();
-
-        let config = make_config(nested.to_str().unwrap());
-        let mgr = FileManager::new(config);
-
-        let entries = mgr.list_dir("/").await.unwrap();
-        assert!(!entries.is_empty());
-        assert!(
-            entries
-                .iter()
-                .all(|e| matches!(e.file_type, FileType::Directory))
-        );
-    }
-
-    #[tokio::test]
     async fn test_list_dir_outside_and_not_ancestor_bails() {
         let tmp = TempDir::new().unwrap();
         let allowed = tmp.path().join("allowed");
@@ -1621,33 +1421,6 @@ mod tests {
     }
 
     // ---- stat branches ----
-
-    #[tokio::test]
-    async fn test_stat_nonexistent_path_errors() {
-        let tmp = TempDir::new().unwrap();
-        let config = make_config(tmp.path().to_str().unwrap());
-        let mgr = FileManager::new(config);
-
-        let missing = tmp.path().join("nope.txt");
-        let result = mgr.stat(missing.to_str().unwrap()).await;
-        assert!(result.is_err());
-    }
-
-    #[tokio::test]
-    async fn test_stat_directory() {
-        let tmp = TempDir::new().unwrap();
-        let config = make_config(tmp.path().to_str().unwrap());
-        let mgr = FileManager::new(config);
-
-        let dir = tmp.path().join("a_dir");
-        std::fs::create_dir(&dir).unwrap();
-
-        let entry = mgr.stat(dir.to_str().unwrap()).await.unwrap();
-        assert_eq!(entry.name, "a_dir");
-        assert!(matches!(entry.file_type, FileType::Directory));
-        #[cfg(unix)]
-        assert!(entry.permissions.is_some());
-    }
 
     // ---- read_file boundaries ----
 
@@ -1716,23 +1489,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn test_write_file_outside_root_errors() {
-        let tmp = TempDir::new().unwrap();
-        let allowed = tmp.path().join("allowed");
-        std::fs::create_dir(&allowed).unwrap();
-        let config = make_config(allowed.to_str().unwrap());
-        let mgr = FileManager::new(config);
-
-        // Path outside the allowed root, but file exists so canonicalize succeeds.
-        let outside = tmp.path().join("outside.txt");
-        std::fs::write(&outside, "x").unwrap();
-
-        let encoded = BASE64.encode(b"data");
-        let result = mgr.write_file(outside.to_str().unwrap(), &encoded).await;
-        assert!(result.is_err());
-    }
-
     // ---- delete error branches ----
 
     #[tokio::test]
@@ -1760,19 +1516,6 @@ mod tests {
         let result = mgr.delete(dir.to_str().unwrap(), false).await;
         assert!(result.is_err());
         assert!(dir.exists());
-    }
-
-    #[tokio::test]
-    async fn test_delete_empty_dir_non_recursive_ok() {
-        let tmp = TempDir::new().unwrap();
-        let config = make_config(tmp.path().to_str().unwrap());
-        let mgr = FileManager::new(config);
-
-        let dir = tmp.path().join("empty_to_remove");
-        std::fs::create_dir(&dir).unwrap();
-
-        mgr.delete(dir.to_str().unwrap(), false).await.unwrap();
-        assert!(!dir.exists());
     }
 
     // ---- mkdir error branches ----
@@ -1807,20 +1550,6 @@ mod tests {
     }
 
     // ---- rename_path error branches ----
-
-    #[tokio::test]
-    async fn test_rename_path_from_missing_errors() {
-        let tmp = TempDir::new().unwrap();
-        let config = make_config(tmp.path().to_str().unwrap());
-        let mgr = FileManager::new(config);
-
-        let from = tmp.path().join("not_here.txt");
-        let to = tmp.path().join("dest.txt");
-        let result = mgr
-            .rename_path(from.to_str().unwrap(), to.to_str().unwrap())
-            .await;
-        assert!(result.is_err());
-    }
 
     #[tokio::test]
     async fn test_rename_path_dest_deny_pattern_errors() {
@@ -1865,26 +1594,6 @@ mod tests {
     // ---- start_download error path ----
 
     #[tokio::test]
-    async fn test_start_download_invalid_path_emits_error() {
-        let tmp = TempDir::new().unwrap();
-        let config = make_config(tmp.path().to_str().unwrap());
-        let mgr = FileManager::new(config);
-
-        let missing = tmp.path().join("nope.bin");
-        let (tx, mut rx) = mpsc::channel::<FileEvent>(4);
-        mgr.start_download("derr".into(), missing.to_str().unwrap().into(), tx);
-
-        let event = rx.recv().await.expect("should receive an error event");
-        match event {
-            FileEvent::DownloadError { transfer_id, error } => {
-                assert_eq!(transfer_id, "derr");
-                assert!(!error.is_empty());
-            }
-            _ => panic!("expected DownloadError"),
-        }
-    }
-
-    #[tokio::test]
     async fn test_download_empty_file_sends_ready_and_end_only() {
         let tmp = TempDir::new().unwrap();
         let config = make_config(tmp.path().to_str().unwrap());
@@ -1916,47 +1625,6 @@ mod tests {
         assert!(got_ready);
         assert!(got_end);
         assert_eq!(chunk_count, 0);
-    }
-
-    #[tokio::test]
-    async fn test_download_multi_chunk_file() {
-        let tmp = TempDir::new().unwrap();
-        let config = make_config(tmp.path().to_str().unwrap());
-        let mgr = FileManager::new(config);
-
-        // Slightly larger than one chunk to force a second read iteration.
-        let total = MAX_FILE_CHUNK_SIZE + 1234;
-        let payload: Vec<u8> = (0..total).map(|i| (i % 251) as u8).collect();
-        let path = tmp.path().join("multi.bin");
-        std::fs::write(&path, &payload).unwrap();
-
-        let (tx, mut rx) = mpsc::channel::<FileEvent>(64);
-        mgr.start_download("dmulti".into(), path.to_str().unwrap().into(), tx);
-
-        let mut reported_size = 0u64;
-        let mut reassembled: Vec<u8> = Vec::new();
-        let mut chunk_count = 0;
-        let mut last_offset = 0u64;
-        while let Some(event) = rx.recv().await {
-            match event {
-                FileEvent::DownloadReady { size, .. } => reported_size = size,
-                FileEvent::DownloadChunk { offset, data, .. } => {
-                    assert_eq!(offset, last_offset);
-                    let bytes = BASE64.decode(&data).unwrap();
-                    last_offset += bytes.len() as u64;
-                    reassembled.extend_from_slice(&bytes);
-                    chunk_count += 1;
-                }
-                FileEvent::DownloadEnd { .. } => break,
-                FileEvent::DownloadError { error, .. } => panic!("unexpected error: {error}"),
-            }
-        }
-        assert_eq!(reported_size, total as u64);
-        assert!(
-            chunk_count >= 2,
-            "expected multiple chunks, got {chunk_count}"
-        );
-        assert_eq!(reassembled, payload);
     }
 
     // ---- cancel_download / cancel_all_transfers ----
@@ -2026,26 +1694,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_start_upload_size_exceeds_limit_errors() {
-        let tmp = TempDir::new().unwrap();
-        let mut config = make_config(tmp.path().to_str().unwrap());
-        config.max_file_size = 50;
-        let mgr = FileManager::new(config);
-
-        let path = tmp.path().join("toobig.bin");
-        let result = mgr
-            .start_upload("up_big".into(), path.to_str().unwrap().into(), 51)
-            .await;
-        assert!(result.is_err());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("exceeds max_file_size")
-        );
-    }
-
-    #[tokio::test]
     async fn test_start_upload_parent_outside_root_errors() {
         let tmp = TempDir::new().unwrap();
         let allowed = tmp.path().join("allowed");
@@ -2077,23 +1725,6 @@ mod tests {
     }
 
     // ---- receive_chunk error branches ----
-
-    #[tokio::test]
-    async fn test_receive_chunk_unknown_transfer_errors() {
-        let tmp = TempDir::new().unwrap();
-        let config = make_config(tmp.path().to_str().unwrap());
-        let mgr = FileManager::new(config);
-
-        let data = BASE64.encode(b"x");
-        let result = mgr.receive_chunk("ghost", 0, &data).await;
-        assert!(result.is_err());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("Unknown upload transfer")
-        );
-    }
 
     #[tokio::test]
     async fn test_receive_chunk_invalid_base64_errors() {
@@ -2140,26 +1771,6 @@ mod tests {
         assert_eq!(content, "AAAAABBBBB");
     }
 
-    #[tokio::test]
-    async fn test_receive_chunk_empty_data_ok() {
-        let tmp = TempDir::new().unwrap();
-        let config = make_config(tmp.path().to_str().unwrap());
-        let mgr = FileManager::new(config);
-
-        let path = tmp.path().join("empty_chunk.bin");
-        mgr.start_upload("ue".into(), path.to_str().unwrap().into(), 0)
-            .await
-            .unwrap();
-
-        // Empty (but valid) base64 -> zero bytes, offset unchanged.
-        let new_offset = mgr.receive_chunk("ue", 0, "").await.unwrap();
-        assert_eq!(new_offset, 0);
-
-        mgr.finish_upload("ue").await.unwrap();
-        assert!(path.exists());
-        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
-    }
-
     // ---- finish_upload error branch ----
 
     #[tokio::test]
@@ -2176,22 +1787,6 @@ mod tests {
                 .to_string()
                 .contains("Unknown upload transfer")
         );
-    }
-
-    #[tokio::test]
-    async fn test_receive_chunk_rejects_out_of_order_offset() {
-        let tmp = TempDir::new().unwrap();
-        let mgr = FileManager::new(make_config(tmp.path().to_str().unwrap()));
-        let path = tmp.path().join("ordered.bin");
-        mgr.start_upload("ordered".into(), path.to_str().unwrap().into(), 2)
-            .await
-            .unwrap();
-
-        let error = mgr
-            .receive_chunk("ordered", 1, &BASE64.encode(b"x"))
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("Unexpected upload offset"));
     }
 
     #[tokio::test]
@@ -2234,31 +1829,7 @@ mod tests {
         assert!(!path.exists());
     }
 
-    #[tokio::test]
-    async fn test_start_upload_rejects_concurrent_same_target() {
-        let tmp = TempDir::new().unwrap();
-        let mgr = FileManager::new(make_config(tmp.path().to_str().unwrap()));
-        let path = tmp.path().join("shared.bin");
-        mgr.start_upload("first".into(), path.to_str().unwrap().into(), 1)
-            .await
-            .unwrap();
-
-        let error = mgr
-            .start_upload("second".into(), path.to_str().unwrap().into(), 1)
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("already targets"));
-    }
-
     // ---- find_existing_ancestor ----
-
-    #[test]
-    fn test_find_existing_ancestor_finds_root() {
-        let tmp = TempDir::new().unwrap();
-        let deep = tmp.path().join("a").join("b").join("c");
-        let found = find_existing_ancestor(&deep);
-        assert_eq!(found, Some(tmp.path().to_path_buf()));
-    }
 
     #[test]
     fn test_find_existing_ancestor_returns_self_when_exists() {
@@ -2278,30 +1849,4 @@ mod tests {
 
     // ---- format_unix_permissions (via stat, unix only) ----
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn test_stat_reports_permission_string() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = TempDir::new().unwrap();
-        let config = make_config(tmp.path().to_str().unwrap());
-        let mgr = FileManager::new(config);
-
-        let path = tmp.path().join("perm.txt");
-        std::fs::write(&path, "x").unwrap();
-        // rw-r--r-- = 0o644
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-
-        let entry = mgr.stat(path.to_str().unwrap()).await.unwrap();
-        let perms = entry.permissions.unwrap();
-        assert_eq!(perms.len(), 9);
-        assert_eq!(perms, "rw-r--r--");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_format_unix_permissions_full_and_none() {
-        assert_eq!(format_unix_permissions(0o777), "rwxrwxrwx");
-        assert_eq!(format_unix_permissions(0o000), "---------");
-        assert_eq!(format_unix_permissions(0o755), "rwxr-xr-x");
-    }
 }

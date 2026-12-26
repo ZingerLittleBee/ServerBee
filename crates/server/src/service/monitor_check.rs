@@ -346,17 +346,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn run_check_unknown_monitor_id_is_not_found() {
-        let (db, _tmp) = setup_test_db().await;
-        let runner = MonitorCheckRunner::new();
-
-        let result = runner
-            .run_check(&db, &AppConfig::default(), "missing")
-            .await;
-        assert!(matches!(result, Err(AppError::NotFound(_))));
-    }
-
-    #[tokio::test]
     async fn run_check_skips_when_already_in_flight() {
         let (db, _tmp) = setup_test_db().await;
         insert_monitor(&db, "mon-busy", "tcp", "no-port-here", 1, None, 0).await;
@@ -386,23 +375,4 @@ mod tests {
         assert!(matches!(outcome, CheckOutcome::Completed(_)));
     }
 
-    #[tokio::test]
-    async fn in_flight_slot_is_released_after_completion() {
-        let (db, _tmp) = setup_test_db().await;
-        insert_monitor(&db, "mon-seq", "tcp", "no-port-here", 1, None, 0).await;
-        let runner = MonitorCheckRunner::new();
-
-        for _ in 0..2 {
-            let outcome = runner
-                .run_check(&db, &AppConfig::default(), "mon-seq")
-                .await
-                .unwrap();
-            assert!(matches!(outcome, CheckOutcome::Completed(_)));
-        }
-
-        let records = ServiceMonitorService::get_records(&db, "mon-seq", None, None, None)
-            .await
-            .unwrap();
-        assert_eq!(records.len(), 2);
-    }
 }

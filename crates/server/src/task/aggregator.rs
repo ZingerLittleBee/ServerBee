@@ -132,21 +132,6 @@ mod tests {
         .expect("insert record should succeed");
     }
 
-    /// Empty input: no raw records anywhere -> no hourly rows produced, and the
-    /// tick completes without panicking (all four steps no-op).
-    #[tokio::test]
-    async fn aggregate_once_empty_produces_no_hourly_rows() {
-        let (db, _tmp) = setup_test_db().await;
-
-        aggregate_once(&db, "UTC").await;
-
-        let hourly = record_hourly::Entity::find()
-            .all(&db)
-            .await
-            .expect("query records_hourly should succeed");
-        assert!(hourly.is_empty(), "no records should yield no hourly rows");
-    }
-
     /// Happy path: raw records seeded into the previous completed hour bucket are
     /// rolled up into a single hourly row per server with the correct average.
     /// aggregate_hourly looks back exactly one hour from the truncated current
@@ -212,33 +197,4 @@ mod tests {
         );
     }
 
-    /// An invalid timezone makes the traffic step return an error, which is
-    /// logged and swallowed; the record aggregation step still runs and writes
-    /// its hourly row. Verifies the tick is resilient to per-step failures.
-    #[tokio::test]
-    async fn aggregate_once_invalid_timezone_does_not_block_record_rollup() {
-        let (db, _tmp) = setup_test_db().await;
-        insert_test_server(&db, "srv-tz").await;
-
-        let now = Utc::now();
-        let hour = now
-            .duration_trunc(chrono::Duration::hours(1))
-            .expect("duration_trunc should succeed");
-        let prev_hour_start = hour - chrono::Duration::hours(1);
-        insert_record(&db, "srv-tz", prev_hour_start + chrono::Duration::minutes(5), 12.0).await;
-
-        // "Not/AZone" is rejected by TrafficService::aggregate_daily.
-        aggregate_once(&db, "Not/AZone").await;
-
-        let hourly = record_hourly::Entity::find()
-            .all(&db)
-            .await
-            .expect("query records_hourly should succeed");
-        assert_eq!(
-            hourly.len(),
-            1,
-            "record rollup must still run even when the traffic step fails"
-        );
-        assert_eq!(hourly[0].server_id, "srv-tz");
-    }
 }

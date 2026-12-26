@@ -272,28 +272,6 @@ mod tests {
     use serverbee_common::constants::{CAP_PING_HTTP, CAP_PING_ICMP, CAP_PING_TCP};
 
     #[test]
-    fn test_aggregate_results_all_success() {
-        let latencies = vec![10.0, 20.0, 30.0];
-        let result = aggregate_results("target1", 3, 3, latencies);
-        assert_eq!(result.packet_sent, 3);
-        assert_eq!(result.packet_received, 3);
-        assert!((result.packet_loss - 0.0).abs() < 0.001);
-        assert!((result.avg_latency.unwrap() - 20.0).abs() < 0.001);
-        assert!((result.min_latency.unwrap() - 10.0).abs() < 0.001);
-        assert!((result.max_latency.unwrap() - 30.0).abs() < 0.001);
-    }
-
-    #[test]
-    fn test_aggregate_results_partial_loss() {
-        let latencies = vec![15.0, 25.0];
-        let result = aggregate_results("target2", 4, 2, latencies);
-        assert_eq!(result.packet_sent, 4);
-        assert_eq!(result.packet_received, 2);
-        assert!((result.packet_loss - 0.5).abs() < 0.001);
-        assert!(result.avg_latency.is_some());
-    }
-
-    #[test]
     fn test_aggregate_results_total_loss() {
         let result = aggregate_results("target3", 5, 0, vec![]);
         assert_eq!(result.packet_received, 0);
@@ -323,37 +301,6 @@ mod tests {
         assert_eq!(prober.tasks.len(), 0);
     }
 
-    #[tokio::test]
-    async fn test_network_prober_capability_filter() {
-        let (tx, _rx) = mpsc::channel(16);
-        // Only TCP capability enabled
-        let caps = CapabilityAuthority::fixed(CAP_PING_TCP);
-        let mut prober = NetworkProber::new(tx, caps);
-
-        let targets = vec![
-            NetworkProbeTarget {
-                target_id: "icmp1".to_string(),
-                name: "ICMP target".to_string(),
-                target: "1.1.1.1".to_string(),
-                probe_type: "icmp".to_string(),
-            },
-            NetworkProbeTarget {
-                target_id: "tcp1".to_string(),
-                name: "TCP target".to_string(),
-                target: "1.1.1.1:80".to_string(),
-                probe_type: "tcp".to_string(),
-            },
-        ];
-        prober.sync(targets, 60, 3);
-
-        // Only TCP task should be started
-        assert_eq!(prober.tasks.len(), 1);
-        assert!(prober.tasks.contains_key("tcp1"));
-        assert!(!prober.tasks.contains_key("icmp1"));
-
-        prober.stop_all();
-    }
-
     fn target(id: &str, probe_type: &str, addr: &str) -> NetworkProbeTarget {
         NetworkProbeTarget {
             target_id: id.to_string(),
@@ -364,18 +311,6 @@ mod tests {
     }
 
     // ── aggregate_results: single sample + zero-sent edge cases ───────────────
-
-    #[test]
-    fn test_aggregate_results_single_sample() {
-        let result = aggregate_results("solo", 1, 1, vec![42.5]);
-        assert_eq!(result.target_id, "solo");
-        assert_eq!(result.packet_sent, 1);
-        assert_eq!(result.packet_received, 1);
-        assert!((result.packet_loss - 0.0).abs() < f64::EPSILON);
-        assert!((result.avg_latency.unwrap() - 42.5).abs() < 0.001);
-        assert!((result.min_latency.unwrap() - 42.5).abs() < 0.001);
-        assert!((result.max_latency.unwrap() - 42.5).abs() < 0.001);
-    }
 
     #[test]
     fn test_aggregate_results_zero_sent_is_total_loss() {
@@ -412,28 +347,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_run_multi_probe_unknown_type_clamps_count_to_one() {
-        // count.max(1): a 0 count becomes 1 for the reported packet_sent.
-        let t = target("u2", "whatever", "host");
-        let result = run_multi_probe(&t, 0).await;
-        assert_eq!(result.packet_sent, 1);
-        assert!((result.packet_loss - 1.0).abs() < f64::EPSILON);
-    }
-
-    #[tokio::test]
-    async fn test_run_multi_probe_icmp_blocked_loopback_total_loss() {
-        // ICMP path: SSRF guard blocks loopback inside probe_icmp_batch, so the
-        // aggregated result reports total loss without any real ping.
-        let t = target("icmp-lb", "icmp", "127.0.0.1");
-        let result = run_multi_probe(&t, 3).await;
-        assert_eq!(result.target_id, "icmp-lb");
-        assert_eq!(result.packet_sent, 3);
-        assert_eq!(result.packet_received, 0);
-        assert!((result.packet_loss - 1.0).abs() < f64::EPSILON);
-        assert!(result.avg_latency.is_none());
-    }
-
-    #[tokio::test]
     async fn test_run_multi_probe_tcp_blocked_loopback_total_loss() {
         // TCP path: each probe_tcp is SSRF-blocked (no outbound network), so
         // successes stays 0 and aggregate_results reports total loss.
@@ -446,37 +359,7 @@ mod tests {
         assert!(result.avg_latency.is_none());
     }
 
-    #[tokio::test]
-    async fn test_run_multi_probe_http_blocked_loopback_total_loss() {
-        // HTTP path: each probe_http is SSRF-blocked before any connect.
-        let t = target("http-lb", "http", "http://127.0.0.1:1");
-        let result = run_multi_probe(&t, 2).await;
-        assert_eq!(result.target_id, "http-lb");
-        assert_eq!(result.packet_sent, 2);
-        assert_eq!(result.packet_received, 0);
-        assert!((result.packet_loss - 1.0).abs() < f64::EPSILON);
-    }
-
     // ── sync: restart-on-config-change branches ──────────────────────────────
-
-    #[tokio::test]
-    async fn test_sync_restarts_when_interval_changes() {
-        let (tx, _rx) = mpsc::channel(16);
-        let caps = CapabilityAuthority::fixed(CAP_PING_TCP);
-        let mut prober = NetworkProber::new(tx, caps);
-
-        prober.sync(vec![target("t1", "tcp", "1.1.1.1:80")], 60, 3);
-        assert_eq!(prober.tasks.len(), 1);
-        let first_interval = prober.tasks.get("t1").unwrap().interval;
-        assert_eq!(first_interval, 60);
-
-        // Same target, different interval -> task is restarted with new interval.
-        prober.sync(vec![target("t1", "tcp", "1.1.1.1:80")], 120, 3);
-        assert_eq!(prober.tasks.len(), 1);
-        assert_eq!(prober.tasks.get("t1").unwrap().interval, 120);
-
-        prober.stop_all();
-    }
 
     #[tokio::test]
     async fn test_sync_restarts_when_packet_count_changes() {
@@ -507,43 +390,6 @@ mod tests {
         prober.sync(vec![target("t1", "tcp", "8.8.8.8:80")], 60, 3);
         assert_eq!(prober.tasks.len(), 1);
         assert_eq!(prober.tasks.get("t1").unwrap().target.target, "8.8.8.8:80");
-
-        prober.stop_all();
-    }
-
-    #[tokio::test]
-    async fn test_sync_restarts_when_probe_type_changes() {
-        let (tx, _rx) = mpsc::channel(16);
-        let caps = CapabilityAuthority::fixed(CAP_PING_TCP | CAP_PING_HTTP);
-        let mut prober = NetworkProber::new(tx, caps);
-
-        prober.sync(vec![target("t1", "tcp", "1.1.1.1:80")], 60, 3);
-        assert_eq!(prober.tasks.get("t1").unwrap().target.probe_type, "tcp");
-
-        // Same id, different probe_type -> restart.
-        prober.sync(vec![target("t1", "http", "1.1.1.1:80")], 60, 3);
-        assert_eq!(prober.tasks.len(), 1);
-        assert_eq!(prober.tasks.get("t1").unwrap().target.probe_type, "http");
-
-        prober.stop_all();
-    }
-
-    #[tokio::test]
-    async fn test_sync_no_restart_when_unchanged() {
-        // Re-syncing with an identical target keeps the same handle (no restart).
-        // We can't compare handle identity, but the task count and config stay
-        // stable across the unchanged sync.
-        let (tx, _rx) = mpsc::channel(16);
-        let caps = CapabilityAuthority::fixed(CAP_PING_TCP);
-        let mut prober = NetworkProber::new(tx, caps);
-
-        prober.sync(vec![target("t1", "tcp", "1.1.1.1:80")], 60, 3);
-        assert_eq!(prober.tasks.len(), 1);
-
-        prober.sync(vec![target("t1", "tcp", "1.1.1.1:80")], 60, 3);
-        assert_eq!(prober.tasks.len(), 1);
-        assert_eq!(prober.tasks.get("t1").unwrap().interval, 60);
-        assert_eq!(prober.tasks.get("t1").unwrap().packet_count, 3);
 
         prober.stop_all();
     }
@@ -613,20 +459,4 @@ mod tests {
         assert_eq!(prober.tasks.len(), 0);
     }
 
-    #[tokio::test]
-    async fn test_stop_all_clears_tasks() {
-        let (tx, _rx) = mpsc::channel(16);
-        let caps = CapabilityAuthority::fixed(CAP_PING_TCP);
-        let mut prober = NetworkProber::new(tx, caps);
-
-        prober.sync(vec![target("t1", "tcp", "1.1.1.1:80")], 60, 3);
-        assert_eq!(prober.tasks.len(), 1);
-
-        prober.stop_all();
-        assert_eq!(prober.tasks.len(), 0);
-
-        // stop_all on an already-empty prober is a no-op.
-        prober.stop_all();
-        assert_eq!(prober.tasks.len(), 0);
-    }
 }

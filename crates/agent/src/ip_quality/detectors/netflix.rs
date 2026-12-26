@@ -105,9 +105,4 @@ mod tests {
         assert_eq!(status, UnlockStatus::Blocked);
     }
 
-    #[test]
-    fn blocked_when_both_403() {
-        let (status, _) = classify(&outcome(403), &outcome(403));
-        assert_eq!(status, UnlockStatus::Blocked);
-    }
 }

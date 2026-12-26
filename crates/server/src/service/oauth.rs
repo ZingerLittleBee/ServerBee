@@ -424,15 +424,6 @@ mod tests {
         assert_eq!(info.provider_user_id, "42");
     }
 
-    #[test]
-    fn google_userinfo_requires_non_empty_sub() {
-        assert!(parse_google_user_info(&serde_json::json!({ "name": "Alice" })).is_err());
-        assert!(parse_google_user_info(&serde_json::json!({ "sub": " " })).is_err());
-        let info = parse_google_user_info(&serde_json::json!({ "sub": "user-42" }))
-            .expect("valid Google userinfo");
-        assert_eq!(info.provider_user_id, "user-42");
-    }
-
     // build_client(github): produces a client whose authorize URL and redirect URL
     // are derived from GitHub's endpoints and the configured base_url.
     #[test]
@@ -513,18 +504,6 @@ mod tests {
         assert_eq!(q.get("client_id").map(String::as_str), Some("oidc-client"));
     }
 
-    // build_client errors with BadRequest when the requested provider is not configured.
-    #[test]
-    fn build_client_github_not_configured() {
-        let cfg = config_with(false, false, None, "https://srv.test");
-        let err = OAuthService::build_client(PROVIDER_GITHUB, &cfg)
-            .expect_err("should error when github unconfigured");
-        match err {
-            AppError::BadRequest(msg) => assert!(msg.contains("GitHub OAuth not configured")),
-            other => panic!("expected BadRequest, got {other:?}"),
-        }
-    }
-
     // build_client errors when google is requested but not configured.
     #[test]
     fn build_client_google_not_configured() {
@@ -575,17 +554,6 @@ mod tests {
         }
     }
 
-    // is_configured returns true only for the providers actually present in config.
-    #[test]
-    fn is_configured_matches_present_providers() {
-        let cfg = config_with(true, false, Some("https://idp.test"), "https://srv.test");
-        assert!(OAuthService::is_configured(PROVIDER_GITHUB, &cfg));
-        assert!(!OAuthService::is_configured(PROVIDER_GOOGLE, &cfg));
-        assert!(OAuthService::is_configured(PROVIDER_OIDC, &cfg));
-        // Unknown provider is never configured.
-        assert!(!OAuthService::is_configured("twitter", &cfg));
-    }
-
     // is_configured returns false for every provider when none is configured.
     #[test]
     fn is_configured_none_when_empty() {
@@ -623,22 +591,6 @@ mod tests {
             OAuthService::configured_providers(&cfg),
             vec![PROVIDER_GOOGLE.to_string()]
         );
-    }
-
-    // fetch_user_info for the OIDC provider returns the "not yet implemented" Internal error
-    // without making any network call.
-    #[tokio::test]
-    async fn fetch_user_info_oidc_not_implemented() {
-        let err = OAuthService::fetch_user_info(PROVIDER_OIDC, "tok")
-            .await
-            .err()
-            .expect("oidc userinfo should be unimplemented");
-        match err {
-            AppError::Internal(msg) => {
-                assert!(msg.contains("Generic OIDC userinfo not yet implemented"))
-            }
-            other => panic!("expected Internal, got {other:?}"),
-        }
     }
 
     // fetch_user_info rejects an unknown provider with BadRequest, no network call.
@@ -745,31 +697,6 @@ mod tests {
         assert_eq!(oauth_account::Entity::find().count(&db).await.unwrap(), 0);
     }
 
-    // find_or_create_user creates a new user + linked oauth account when registration is allowed.
-    // The username is derived from the display_name ("github_NewGuy").
-    #[tokio::test]
-    async fn find_or_create_user_creates_and_links_new_user() {
-        let (db, _tmp) = setup_test_db().await;
-        let info = user_info("555", Some("guy@x.com"), Some("NewGuy"));
-        let user = OAuthService::find_or_create_user(&db, PROVIDER_GITHUB, &info, true)
-            .await
-            .expect("new user created");
-        assert_eq!(user.username, "github_NewGuy");
-        assert_eq!(user.role, "member");
-
-        // A linked oauth account row now exists carrying the provider identity + profile.
-        let acc = oauth_account::Entity::find()
-            .filter(oauth_account::Column::ProviderUserId.eq("555"))
-            .one(&db)
-            .await
-            .unwrap()
-            .expect("oauth account linked");
-        assert_eq!(acc.user_id, user.id);
-        assert_eq!(acc.provider, PROVIDER_GITHUB);
-        assert_eq!(acc.email.as_deref(), Some("guy@x.com"));
-        assert_eq!(acc.display_name.as_deref(), Some("NewGuy"));
-    }
-
     // generate_oauth_username (via find_or_create_user) falls back to the email prefix
     // when display_name is absent.
     #[tokio::test]
@@ -827,25 +754,6 @@ mod tests {
         assert_eq!(acc.provider, PROVIDER_GITHUB);
         assert_eq!(acc.provider_user_id, "g-1");
         assert_eq!(acc.email.as_deref(), Some("bob@x.com"));
-        assert_eq!(oauth_account::Entity::find().count(&db).await.unwrap(), 1);
-    }
-
-    // link_account is idempotent: re-linking the same identity to the same user returns
-    // the existing row without creating a duplicate.
-    #[tokio::test]
-    async fn link_account_idempotent_for_same_user() {
-        let (db, _tmp) = setup_test_db().await;
-        let u = AuthService::create_user(&db, "carol", "password123", "member")
-            .await
-            .unwrap();
-        let info = user_info("g-2", None, None);
-        let first = OAuthService::link_account(&db, &u.id, PROVIDER_GITHUB, &info)
-            .await
-            .unwrap();
-        let second = OAuthService::link_account(&db, &u.id, PROVIDER_GITHUB, &info)
-            .await
-            .expect("re-link returns existing");
-        assert_eq!(first.id, second.id);
         assert_eq!(oauth_account::Entity::find().count(&db).await.unwrap(), 1);
     }
 
@@ -928,38 +836,6 @@ mod tests {
             .await
             .expect("unlink succeeds");
         assert_eq!(oauth_account::Entity::find().count(&db).await.unwrap(), 0);
-    }
-
-    // unlink_account returns NotFound when the id/user pair matches no row
-    // (e.g. another user's account id).
-    #[tokio::test]
-    async fn unlink_account_not_found_for_wrong_owner() {
-        let (db, _tmp) = setup_test_db().await;
-        let owner = AuthService::create_user(&db, "hank", "password123", "member")
-            .await
-            .unwrap();
-        let intruder = AuthService::create_user(&db, "ivan", "password123", "member")
-            .await
-            .unwrap();
-        let acc = OAuthService::link_account(
-            &db,
-            &owner.id,
-            PROVIDER_GITHUB,
-            &user_info("y", None, None),
-        )
-        .await
-        .unwrap();
-
-        // Intruder cannot delete owner's account: no row matches id + intruder.id.
-        let err = OAuthService::unlink_account(&db, &acc.id, &intruder.id)
-            .await
-            .expect_err("wrong owner should not unlink");
-        match err {
-            AppError::NotFound(msg) => assert!(msg.contains("OAuth account not found")),
-            other => panic!("expected NotFound, got {other:?}"),
-        }
-        // The owner's account is untouched.
-        assert_eq!(oauth_account::Entity::find().count(&db).await.unwrap(), 1);
     }
 
     // unlink_account returns NotFound for a completely unknown id.

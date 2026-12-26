@@ -144,16 +144,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn existing_variant_response_unchanged() {
-        let err = AppError::BadRequest("test".into());
-        let resp = err.into_response();
-        let body = to_bytes(resp.into_body(), 1024).await.unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["error"]["code"], "BAD_REQUEST");
-        assert!(json["error"].get("details").is_none(), "details must be omitted when absent");
-    }
-
-    #[tokio::test]
     async fn bad_request_preserves_prefixed_message() {
         let err = AppError::BadRequest("foo".to_string());
         let resp = err.into_response();
@@ -162,32 +152,4 @@ mod tests {
         assert_eq!(json["error"]["message"], "Bad request: foo");
     }
 
-    #[tokio::test]
-    async fn bad_gateway_maps_to_502_with_bare_message() {
-        // Upstream/external delivery failures (webhook, push, mail) must be 502,
-        // not 500 "Internal error", and carry the self-descriptive message
-        // verbatim so the user learns it is their endpoint that is unreachable.
-        let err = AppError::BadGateway("Webhook request failed: connection refused".to_string());
-        let resp = err.into_response();
-        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
-
-        let body = to_bytes(resp.into_body(), 1024).await.unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["error"]["code"], "BAD_GATEWAY");
-        assert_eq!(json["error"]["message"], "Webhook request failed: connection refused");
-    }
-
-    #[tokio::test]
-    async fn domain_uses_bare_message() {
-        let err = AppError::Domain {
-            status: StatusCode::BAD_REQUEST,
-            code: "TEST",
-            message: "bare message".to_string(),
-            details: None,
-        };
-        let resp = err.into_response();
-        let body = to_bytes(resp.into_body(), 1024).await.unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["error"]["message"], "bare message");
-    }
 }

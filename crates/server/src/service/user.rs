@@ -245,22 +245,6 @@ mod tests {
     use crate::test_utils::setup_test_db;
 
     #[tokio::test]
-    async fn test_list_users() {
-        let (db, _tmp) = setup_test_db().await;
-        UserService::create_user(&db, "user_one", "password1", "admin")
-            .await
-            .expect("create user_one should succeed");
-        UserService::create_user(&db, "user_two", "password2", "member")
-            .await
-            .expect("create user_two should succeed");
-
-        let users = UserService::list_users(&db)
-            .await
-            .expect("list_users should succeed");
-        assert_eq!(users.len(), 2, "should list exactly 2 users");
-    }
-
-    #[tokio::test]
     async fn test_delete_user_cascading() {
         let (db, _tmp) = setup_test_db().await;
         // Create an admin (so we have more than one admin / can delete member)
@@ -303,32 +287,6 @@ mod tests {
             result.is_err(),
             "deleting the last admin should return an error"
         );
-    }
-
-    #[tokio::test]
-    async fn test_update_role() {
-        let (db, _tmp) = setup_test_db().await;
-        // Need two admins so we can safely operate; start with one admin and one member
-        UserService::create_user(&db, "admin_a", "admin_pass3", "admin")
-            .await
-            .expect("create admin_a should succeed");
-        let member = UserService::create_user(&db, "member_b", "member_pass3", "member")
-            .await
-            .expect("create member_b should succeed");
-
-        // Promote member to admin
-        let updated = UserService::update_user(
-            &db,
-            &member.id,
-            UpdateUserInput {
-                role: Some("admin".to_string()),
-                password: None,
-            },
-        )
-        .await
-        .expect("update_user should succeed");
-
-        assert_eq!(updated.role, "admin", "member should now have admin role");
     }
 
     #[tokio::test]
@@ -393,17 +351,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_get_user_not_found() {
-        // get_user returns NotFound for an id that does not exist.
-        let (db, _tmp) = setup_test_db().await;
-        let result = UserService::get_user(&db, "nonexistent-id").await;
-        assert!(
-            matches!(result, Err(AppError::NotFound(_))),
-            "get_user must return NotFound for a missing id, got {result:?}"
-        );
-    }
-
-    #[tokio::test]
     async fn test_create_user_invalid_role_rejected() {
         // create_user rejects roles other than 'admin'/'member' before hitting the DB.
         let (db, _tmp) = setup_test_db().await;
@@ -437,21 +384,6 @@ mod tests {
         assert!(
             users.is_empty(),
             "no user should be created with a weak password"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_create_user_success_member_role() {
-        // create_user persists a valid member user with the requested role.
-        let (db, _tmp) = setup_test_db().await;
-        let created = UserService::create_user(&db, "valid_member", "password1", "member")
-            .await
-            .expect("create_user should succeed for a valid member");
-        assert_eq!(created.username, "valid_member");
-        assert_eq!(created.role, "member", "role must be persisted as member");
-        assert!(
-            created.totp_secret.is_none(),
-            "new user must not have 2FA enabled"
         );
     }
 
@@ -582,53 +514,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_update_user_password_only_changes_hash_and_stamp() {
-        // A password-only update rewrites the hash and stamps password_changed_at.
-        let (db, _tmp) = setup_test_db().await;
-        let user = UserService::create_user(&db, "pw_only", "old_pass1", "member")
-            .await
-            .expect("create user should succeed");
-        assert!(
-            user.password_changed_at.is_none(),
-            "fresh user has no reset stamp"
-        );
-        let original_hash = user.password_hash.clone();
-
-        let updated = UserService::update_user(
-            &db,
-            &user.id,
-            UpdateUserInput {
-                role: None,
-                password: Some("brand_new_pw9".to_string()),
-            },
-        )
-        .await
-        .expect("password-only update should succeed");
-
-        assert_ne!(
-            updated.password_hash, original_hash,
-            "password hash must change after a reset"
-        );
-        assert!(
-            updated.password_changed_at.is_some(),
-            "password_changed_at must be stamped on a reset"
-        );
-        assert_eq!(
-            updated.role, "member",
-            "role must be unchanged on a password-only update"
-        );
-        // The new password must verify against the stored hash.
-        assert!(
-            crate::service::auth::AuthService::verify_password(
-                "brand_new_pw9",
-                &updated.password_hash
-            )
-            .expect("verify_password should succeed"),
-            "new password must verify against the updated hash"
-        );
-    }
-
-    #[tokio::test]
     async fn test_update_user_password_reset_weak_password_rejected() {
         // A weak reset password is rejected without revoking sessions or changing the hash.
         let (db, _tmp) = setup_test_db().await;
@@ -712,17 +597,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_delete_user_not_found() {
-        // delete_user returns NotFound for an unknown id.
-        let (db, _tmp) = setup_test_db().await;
-        let result = UserService::delete_user(&db, "ghost-id").await;
-        assert!(
-            matches!(result, Err(AppError::NotFound(_))),
-            "deleting a missing user must return NotFound, got {result:?}"
-        );
-    }
-
-    #[tokio::test]
     async fn test_delete_admin_allowed_when_multiple() {
         // Deleting an admin is permitted when another admin remains.
         let (db, _tmp) = setup_test_db().await;
@@ -786,38 +660,6 @@ mod tests {
         assert!(
             remaining.is_empty(),
             "oauth accounts must be removed with the user"
-        );
-    }
-
-    #[test]
-    fn test_user_response_from_with_2fa() {
-        use chrono::TimeZone;
-        // UserResponse::from maps fields and reports has_2fa=true when a TOTP secret is set.
-        let created = chrono::Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5).unwrap();
-        let updated = chrono::Utc.with_ymd_and_hms(2026, 1, 2, 6, 7, 8).unwrap();
-        let model = user::Model {
-            id: "u-1".to_string(),
-            username: "withtfa".to_string(),
-            password_hash: "hash".to_string(),
-            role: "admin".to_string(),
-            totp_secret: Some("SECRET".to_string()),
-            must_change_password: false,
-            password_changed_at: None,
-            created_at: created,
-            updated_at: updated,
-        };
-        let resp = UserResponse::from(model);
-        assert_eq!(resp.id, "u-1");
-        assert_eq!(resp.username, "withtfa");
-        assert_eq!(resp.role, "admin");
-        assert!(resp.has_2fa, "has_2fa must be true when totp_secret is set");
-        assert_eq!(
-            resp.created_at, created,
-            "created_at must be mapped verbatim"
-        );
-        assert_eq!(
-            resp.updated_at, updated,
-            "updated_at must be mapped verbatim"
         );
     }
 

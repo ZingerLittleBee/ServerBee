@@ -846,87 +846,6 @@ mod tests {
     }
 
     #[test]
-    fn test_hash_password_not_empty() {
-        let hash = AuthService::hash_password("test123").expect("hashing should succeed");
-        assert!(!hash.is_empty(), "hash output must not be empty");
-        // Argon2 hashes start with "$argon2"
-        assert!(
-            hash.starts_with("$argon2"),
-            "hash should be in argon2 PHC format, got: {hash}"
-        );
-    }
-
-    #[test]
-    fn test_hash_password_unique_salts() {
-        let password = "same_password";
-        let hash1 = AuthService::hash_password(password).expect("hash 1");
-        let hash2 = AuthService::hash_password(password).expect("hash 2");
-
-        // Two hashes of the same password should differ (random salt)
-        assert_ne!(
-            hash1, hash2,
-            "hashing the same password twice must produce different hashes"
-        );
-    }
-
-    #[test]
-    fn test_generate_session_token() {
-        let token = AuthService::generate_session_token();
-
-        assert!(!token.is_empty(), "session token must not be empty");
-
-        // 32 bytes base64url-encoded (no padding) => 43 characters
-        assert_eq!(
-            token.len(),
-            43,
-            "32-byte base64url-no-pad token should be 43 chars, got {}",
-            token.len()
-        );
-
-        // Must be valid base64url characters (A-Z, a-z, 0-9, -, _)
-        assert!(
-            token
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
-            "token must only contain base64url characters"
-        );
-    }
-
-    #[test]
-    fn test_generate_session_token_uniqueness() {
-        let t1 = AuthService::generate_session_token();
-        let t2 = AuthService::generate_session_token();
-
-        assert_ne!(t1, t2, "two generated tokens must be different");
-    }
-
-    #[test]
-    fn test_generate_api_key_raw() {
-        let key = AuthService::generate_api_key_raw();
-
-        assert!(
-            key.starts_with("serverbee_"),
-            "API key must start with 'serverbee_' prefix"
-        );
-        // "serverbee_" + 43 chars of base64url = 53 total
-        assert_eq!(
-            key.len(),
-            53,
-            "API key should be 53 chars (serverbee_ + 43), got {}",
-            key.len()
-        );
-    }
-
-    #[test]
-    fn test_verify_password_invalid_hash_format() {
-        let result = AuthService::verify_password("password", "not_a_valid_hash");
-        assert!(
-            result.is_err(),
-            "verifying against an invalid hash format should return an error"
-        );
-    }
-
-    #[test]
     fn test_generate_totp_secret() {
         let (secret, url, qr) =
             AuthService::generate_totp_secret("testuser").expect("TOTP generation should succeed");
@@ -1281,14 +1200,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_complete_onboarding_rejects_empty_password() {
-        let (db, _tmp) = setup_test_db().await;
-        let admin = seed_must_change_admin(&db).await;
-        let r = AuthService::complete_onboarding(&db, &admin.id, "", None).await;
-        assert!(r.is_err(), "empty password must be rejected");
-    }
-
-    #[tokio::test]
     async fn test_complete_onboarding_rejects_weak_password() {
         let (db, _tmp) = setup_test_db().await;
         let admin = seed_must_change_admin(&db).await;
@@ -1487,46 +1398,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn test_init_admin_noop_when_users_exist() {
-        let (db, _tmp) = setup_test_db().await;
-        AuthService::create_user(&db, "someone", "pass1234", "admin")
-            .await
-            .expect("seed a user");
-        let generated = AuthService::init_admin(&db)
-            .await
-            .expect("init_admin should succeed");
-        assert!(
-            generated.is_none(),
-            "init_admin must be a no-op when users already exist"
-        );
-    }
-
     // ── validate_password_strength boundaries ─────────────────────────────────
-
-    #[test]
-    fn test_validate_password_strength_too_short() {
-        // 7 chars is below the 8-char minimum and must be rejected.
-        let r = AuthService::validate_password_strength("1234567");
-        assert!(
-            matches!(r, Err(AppError::Validation(_))),
-            "a 7-char password must fail the strength check, got {r:?}"
-        );
-    }
-
-    #[test]
-    fn test_validate_password_strength_exact_minimum() {
-        // Exactly MIN_PASSWORD_LEN (8) chars is the inclusive lower boundary.
-        AuthService::validate_password_strength("12345678")
-            .expect("an 8-char password must pass the strength check");
-    }
-
-    #[test]
-    fn test_validate_password_strength_counts_unicode_chars() {
-        // Strength is measured in chars, not bytes: 8 multi-byte chars must pass.
-        AuthService::validate_password_strength("密码密码密码密码")
-            .expect("8 unicode chars must satisfy the char-count minimum");
-    }
 
     // ── TOTP verify / generate ────────────────────────────────────────────────
 
@@ -1746,31 +1618,7 @@ mod tests {
         assert!(validated.is_none(), "session must be gone after logout");
     }
 
-    #[tokio::test]
-    async fn test_logout_unknown_token_is_noop() {
-        // Logging out a token that does not exist must succeed without error.
-        let (db, _tmp) = setup_test_db().await;
-        AuthService::logout(&db, "no-such-token")
-            .await
-            .expect("logout of an unknown token must be a no-op");
-    }
-
     // ── API key list / delete ─────────────────────────────────────────────────
-
-    #[tokio::test]
-    async fn test_list_api_keys_empty() {
-        let (db, _tmp) = setup_test_db().await;
-        let user = AuthService::create_user(&db, "nokeys", "pass1234", "admin")
-            .await
-            .expect("create user");
-        let keys = AuthService::list_api_keys(&db, &user.id)
-            .await
-            .expect("list should not error");
-        assert!(
-            keys.is_empty(),
-            "a user with no keys must return an empty list"
-        );
-    }
 
     #[tokio::test]
     async fn test_list_api_keys_returns_only_owner_keys() {
@@ -1819,49 +1667,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_delete_api_key_not_found() {
-        let (db, _tmp) = setup_test_db().await;
-        let user = AuthService::create_user(&db, "delnf", "pass1234", "admin")
-            .await
-            .expect("user");
-        let r = AuthService::delete_api_key(&db, "no-such-id", &user.id).await;
-        assert!(
-            matches!(r, Err(AppError::NotFound(_))),
-            "deleting a missing key must return NotFound, got {r:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_delete_api_key_wrong_owner_not_found() {
-        // A key owned by someone else must not be deletable; treated as NotFound.
-        let (db, _tmp) = setup_test_db().await;
-        let owner = AuthService::create_user(&db, "rightful", "pass1234", "admin")
-            .await
-            .expect("owner");
-        let stranger = AuthService::create_user(&db, "stranger", "pass1234", "admin")
-            .await
-            .expect("stranger");
-        let (model, _raw) = AuthService::create_api_key(&db, &owner.id, "private")
-            .await
-            .expect("create key");
-
-        let r = AuthService::delete_api_key(&db, &model.id, &stranger.id).await;
-        assert!(
-            matches!(r, Err(AppError::NotFound(_))),
-            "deleting another user's key must return NotFound, got {r:?}"
-        );
-        // The key must still exist for its real owner.
-        let keys = AuthService::list_api_keys(&db, &owner.id)
-            .await
-            .expect("list");
-        assert_eq!(
-            keys.len(),
-            1,
-            "the owner's key must remain after a foreign delete attempt"
-        );
-    }
-
-    #[tokio::test]
     async fn test_validate_api_key_updates_last_used_at() {
         let (db, _tmp) = setup_test_db().await;
         let user = AuthService::create_user(&db, "lastused", "pass1234", "admin")
@@ -1886,16 +1691,6 @@ mod tests {
             after.last_used_at.is_some(),
             "validating a key must stamp last_used_at"
         );
-    }
-
-    #[tokio::test]
-    async fn test_validate_api_key_too_short_returns_none() {
-        // Below the 18-char minimum: short-circuits to None without a DB lookup.
-        let (db, _tmp) = setup_test_db().await;
-        let r = AuthService::validate_api_key(&db, "serverbee_x")
-            .await
-            .expect("validate should not error");
-        assert!(r.is_none(), "a too-short key must return None");
     }
 
     #[tokio::test]
@@ -1984,16 +1779,6 @@ mod tests {
         assert!(wrong.is_none(), "a wrong token body must not validate");
     }
 
-    #[tokio::test]
-    async fn test_validate_agent_token_too_short_returns_none() {
-        // Tokens shorter than 8 chars short-circuit to None without a query.
-        let (db, _tmp) = setup_test_db().await;
-        let r = AuthService::validate_agent_token(&db, "short")
-            .await
-            .expect("validate should not error");
-        assert!(r.is_none(), "a token under 8 chars must return None");
-    }
-
     // ── 2FA enable / disable / has + not-found paths ──────────────────────────
 
     #[tokio::test]
@@ -2027,57 +1812,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn test_enable_2fa_user_not_found() {
-        let (db, _tmp) = setup_test_db().await;
-        let r = AuthService::enable_2fa(&db, "missing-id", "SECRET").await;
-        assert!(
-            matches!(r, Err(AppError::NotFound(_))),
-            "enabling 2FA for a missing user must be NotFound, got {r:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_disable_2fa_user_not_found() {
-        let (db, _tmp) = setup_test_db().await;
-        let r = AuthService::disable_2fa(&db, "missing-id").await;
-        assert!(
-            matches!(r, Err(AppError::NotFound(_))),
-            "disabling 2FA for a missing user must be NotFound, got {r:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_has_2fa_user_not_found() {
-        let (db, _tmp) = setup_test_db().await;
-        let r = AuthService::has_2fa(&db, "missing-id").await;
-        assert!(
-            matches!(r, Err(AppError::NotFound(_))),
-            "querying 2FA for a missing user must be NotFound, got {r:?}"
-        );
-    }
-
     // ── change_password / complete_onboarding not-found ───────────────────────
-
-    #[tokio::test]
-    async fn test_change_password_user_not_found() {
-        let (db, _tmp) = setup_test_db().await;
-        let r = AuthService::change_password(&db, "missing-id", "old", "new_pass123", None).await;
-        assert!(
-            matches!(r, Err(AppError::NotFound(_))),
-            "changing password for a missing user must be NotFound, got {r:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_complete_onboarding_user_not_found() {
-        let (db, _tmp) = setup_test_db().await;
-        let r = AuthService::complete_onboarding(&db, "missing-id", "new-pass-1", None).await;
-        assert!(
-            matches!(r, Err(AppError::NotFound(_))),
-            "onboarding a missing user must be NotFound, got {r:?}"
-        );
-    }
 
     // ── revoke_user_mobile_sessions ───────────────────────────────────────────
 

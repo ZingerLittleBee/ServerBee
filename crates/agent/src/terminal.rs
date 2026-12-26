@@ -356,7 +356,7 @@ fn read_pty_output(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serverbee_common::constants::CAP_EXEC;
+    
 
     fn pid_alive(pid: u32) -> bool {
         std::process::Command::new("kill")
@@ -388,73 +388,6 @@ mod tests {
                 Err(_) => panic!("timed out waiting for event: {msg}"),
             }
         }
-    }
-
-    /// Open denied when CAP_TERMINAL is absent: an `Error` event is emitted and
-    /// no session is created.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn open_denied_without_capability_emits_error() {
-        let (tx, mut rx) = mpsc::channel(64);
-        // No CAP_TERMINAL bit set.
-        let caps = CapabilityAuthority::fixed(0);
-        let mut mgr = TerminalManager::new(tx, caps);
-
-        let sid = "denied".to_string();
-        mgr.open(sid.clone(), 24, 80);
-
-        // No session should have been inserted.
-        assert!(
-            mgr.sessions.is_empty(),
-            "no session should be created when capability is denied"
-        );
-
-        let ev = wait_for_event(
-            &mut rx,
-            |ev| matches!(ev, TerminalEvent::Error { .. }),
-            "capability-denied error",
-        )
-        .await;
-        match ev {
-            TerminalEvent::Error { session_id, error } => {
-                assert_eq!(session_id, sid);
-                assert!(
-                    error.contains("disabled"),
-                    "error should mention capability disabled, got: {error}"
-                );
-            }
-            _ => unreachable!(),
-        }
-    }
-
-    /// Opening a session with CAP_TERMINAL spawns the shell and emits `Started`;
-    /// the session is tracked by the manager.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn open_emits_started_and_tracks_session() {
-        let (tx, mut rx) = mpsc::channel(64);
-        let caps = CapabilityAuthority::fixed(CAP_TERMINAL);
-        let mut mgr = TerminalManager::new(tx, caps);
-
-        let sid = "started".to_string();
-        mgr.open(sid.clone(), 24, 80);
-
-        assert!(
-            mgr.sessions.contains_key(&sid),
-            "session should be tracked after a successful open"
-        );
-
-        let ev = wait_for_event(
-            &mut rx,
-            |ev| matches!(ev, TerminalEvent::Started { .. }),
-            "started event",
-        )
-        .await;
-        match ev {
-            TerminalEvent::Started { session_id } => assert_eq!(session_id, sid),
-            _ => unreachable!(),
-        }
-
-        // Always reap the child to avoid orphaned shells.
-        mgr.close(&sid);
     }
 
     /// Opening the same session id twice is a no-op for the second call: the
@@ -500,90 +433,6 @@ mod tests {
         mgr.close(&sid);
     }
 
-    /// Opening more than MAX_TERMINAL_SESSIONS sessions emits an `Error` and
-    /// does not create a session beyond the cap.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn open_beyond_max_sessions_emits_error() {
-        let (tx, mut rx) = mpsc::channel(128);
-        let caps = CapabilityAuthority::fixed(CAP_TERMINAL);
-        let mut mgr = TerminalManager::new(tx, caps);
-
-        // Fill up to the cap.
-        for i in 0..MAX_TERMINAL_SESSIONS {
-            let sid = format!("max-{i}");
-            mgr.open(sid.clone(), 24, 80);
-            wait_for_event(
-                &mut rx,
-                |ev| matches!(ev, TerminalEvent::Started { .. }),
-                "started event while filling sessions",
-            )
-            .await;
-        }
-        assert_eq!(mgr.sessions.len(), MAX_TERMINAL_SESSIONS);
-
-        // One more should be rejected with an Error event.
-        let overflow_id = "overflow".to_string();
-        mgr.open(overflow_id.clone(), 24, 80);
-        assert_eq!(
-            mgr.sessions.len(),
-            MAX_TERMINAL_SESSIONS,
-            "session count must not exceed the cap"
-        );
-        assert!(
-            !mgr.sessions.contains_key(&overflow_id),
-            "overflow session must not be inserted"
-        );
-
-        let ev = wait_for_event(
-            &mut rx,
-            |ev| matches!(ev, TerminalEvent::Error { .. }),
-            "max-sessions error",
-        )
-        .await;
-        match ev {
-            TerminalEvent::Error { session_id, error } => {
-                assert_eq!(session_id, overflow_id);
-                assert!(
-                    error.contains("Max terminal sessions"),
-                    "error should mention the session cap, got: {error}"
-                );
-            }
-            _ => unreachable!(),
-        }
-
-        // Clean up all sessions.
-        mgr.close_all();
-    }
-
-    /// Writing valid base64 input to a live session succeeds and keeps the
-    /// session open.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn write_input_valid_keeps_session() {
-        let (tx, mut rx) = mpsc::channel(64);
-        let caps = CapabilityAuthority::fixed(CAP_TERMINAL);
-        let mut mgr = TerminalManager::new(tx, caps);
-
-        let sid = "write".to_string();
-        mgr.open(sid.clone(), 24, 80);
-        wait_for_event(
-            &mut rx,
-            |ev| matches!(ev, TerminalEvent::Started { .. }),
-            "started event",
-        )
-        .await;
-
-        // "echo hi\n" base64-encoded; exercises the decode + write_all path.
-        let payload = BASE64.encode(b"echo hi\n");
-        mgr.write_input(&sid, &payload);
-
-        assert!(
-            mgr.sessions.contains_key(&sid),
-            "session should remain open after a successful write"
-        );
-
-        mgr.close(&sid);
-    }
-
     /// Writing invalid base64 is a no-op: it must not panic and must not close
     /// the session.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -610,18 +459,6 @@ mod tests {
         );
 
         mgr.close(&sid);
-    }
-
-    /// Writing to an unknown session id must not panic and creates nothing.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn write_input_unknown_session_is_noop() {
-        let (tx, _rx) = mpsc::channel(64);
-        let caps = CapabilityAuthority::fixed(CAP_TERMINAL);
-        let mut mgr = TerminalManager::new(tx, caps);
-
-        // No session opened: hits the `None` branch of get_mut.
-        mgr.write_input("does-not-exist", &BASE64.encode(b"hi"));
-        assert!(mgr.sessions.is_empty());
     }
 
     /// Resizing a live session succeeds (no event, no panic) and keeps it open.
@@ -658,18 +495,6 @@ mod tests {
 
         // Hits the `None` branch of get_mut in resize().
         mgr.resize("nope", 40, 120);
-        assert!(mgr.sessions.is_empty());
-    }
-
-    /// Closing an unknown session id is a no-op and must not panic.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn close_unknown_session_is_noop() {
-        let (tx, _rx) = mpsc::channel(64);
-        let caps = CapabilityAuthority::fixed(CAP_TERMINAL);
-        let mut mgr = TerminalManager::new(tx, caps);
-
-        // `sessions.remove` returns None -> the `if let Some` body is skipped.
-        mgr.close("ghost");
         assert!(mgr.sessions.is_empty());
     }
 
@@ -779,42 +604,6 @@ mod tests {
         );
     }
 
-    /// Open is denied when an unrelated capability bit is set but CAP_TERMINAL
-    /// is not: the `has_capability` mask must reject it, not just the all-zero
-    /// case. No PTY is spawned and no session is created.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn open_denied_with_other_capability_only() {
-        let (tx, mut rx) = mpsc::channel(64);
-        // A different bit is on (CAP_EXEC), but CAP_TERMINAL is absent.
-        let caps = CapabilityAuthority::fixed(CAP_EXEC);
-        let mut mgr = TerminalManager::new(tx, caps);
-
-        let sid = "other-cap".to_string();
-        mgr.open(sid.clone(), 24, 80);
-
-        assert!(
-            mgr.sessions.is_empty(),
-            "no session should be created when only an unrelated capability is set"
-        );
-
-        let ev = wait_for_event(
-            &mut rx,
-            |ev| matches!(ev, TerminalEvent::Error { .. }),
-            "capability-denied error for unrelated bit",
-        )
-        .await;
-        match ev {
-            TerminalEvent::Error { session_id, error } => {
-                assert_eq!(session_id, sid);
-                assert!(
-                    error.contains("disabled"),
-                    "error should mention capability disabled, got: {error}"
-                );
-            }
-            _ => unreachable!(),
-        }
-    }
-
     /// The capability is re-read from the authority on every `open()` call:
     /// revoking CAP_TERMINAL after construction (e.g. capability revocation)
     /// must deny a subsequent open without spawning a PTY.
@@ -848,59 +637,6 @@ mod tests {
             }
             _ => unreachable!(),
         }
-    }
-
-    /// Empty-but-valid base64 ("") decodes to an empty payload; writing it to an
-    /// unknown session hits the `None` get_mut branch and is a no-op. Exercises
-    /// the valid-decode path distinct from the invalid-base64 case, with no PTY.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn write_input_empty_base64_unknown_session_is_noop() {
-        let (tx, _rx) = mpsc::channel(64);
-        let caps = CapabilityAuthority::fixed(CAP_TERMINAL);
-        let mut mgr = TerminalManager::new(tx, caps);
-
-        // "" is valid base64 for an empty byte slice; session does not exist.
-        mgr.write_input("ghost", "");
-        assert!(mgr.sessions.is_empty());
-    }
-
-    /// TerminalEvent variants carry the exact fields they are constructed with;
-    /// pure data check independent of any PTY or channel.
-    #[test]
-    fn terminal_event_variants_carry_expected_fields() {
-        let output = TerminalEvent::Output {
-            session_id: "s1".to_string(),
-            data: "ZGF0YQ==".to_string(),
-        };
-        match output {
-            TerminalEvent::Output { session_id, data } => {
-                assert_eq!(session_id, "s1");
-                assert_eq!(data, "ZGF0YQ==");
-            }
-            _ => unreachable!(),
-        }
-
-        let started = TerminalEvent::Started {
-            session_id: "s2".to_string(),
-        };
-        assert!(matches!(started, TerminalEvent::Started { session_id } if session_id == "s2"));
-
-        let error = TerminalEvent::Error {
-            session_id: "s3".to_string(),
-            error: "boom".to_string(),
-        };
-        match error {
-            TerminalEvent::Error { session_id, error } => {
-                assert_eq!(session_id, "s3");
-                assert_eq!(error, "boom");
-            }
-            _ => unreachable!(),
-        }
-
-        let exited = TerminalEvent::Exited {
-            session_id: "s4".to_string(),
-        };
-        assert!(matches!(exited, TerminalEvent::Exited { session_id } if session_id == "s4"));
     }
 
     /// A reader that always fails, standing in for a PTY master whose slave

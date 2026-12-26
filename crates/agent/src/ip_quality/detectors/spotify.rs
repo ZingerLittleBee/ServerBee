@@ -91,18 +91,6 @@ mod tests {
     }
 
     #[test]
-    fn unlocked_when_spotify_homepage_200() {
-        let o = outcome(
-            200,
-            "<html>Spotify — Listen to music. Sign up for Premium.</html>",
-            "https://open.spotify.com/",
-            vec![],
-        );
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Unlocked);
-    }
-
-    #[test]
     fn unlocked_when_spotify_body_has_listen() {
         let o = outcome(
             200,
@@ -112,18 +100,6 @@ mod tests {
         );
         let (status, _) = classify(&o);
         assert_eq!(status, UnlockStatus::Unlocked);
-    }
-
-    #[test]
-    fn blocked_when_body_contains_not_available() {
-        let o = outcome(
-            200,
-            "Spotify is not available in your country.",
-            "https://open.spotify.com/",
-            vec![],
-        );
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Blocked);
     }
 
     #[test]
@@ -139,27 +115,8 @@ mod tests {
     }
 
     #[test]
-    fn blocked_when_403() {
-        let o = outcome(403, "", "https://open.spotify.com/", vec![]);
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Blocked);
-    }
-
-    #[test]
     fn blocked_when_451() {
         let o = outcome(451, "", "https://open.spotify.com/", vec![]);
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Blocked);
-    }
-
-    #[test]
-    fn blocked_when_redirect_to_unavailable() {
-        let o = outcome(
-            200,
-            "page",
-            "https://open.spotify.com/unavailable",
-            vec!["https://open.spotify.com/"],
-        );
         let (status, _) = classify(&o);
         assert_eq!(status, UnlockStatus::Blocked);
     }

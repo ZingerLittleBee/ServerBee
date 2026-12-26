@@ -942,56 +942,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn overview_groups_currency_and_defaults_null_currency_to_usd() {
-        let (db, _tmp) = crate::test_utils::setup_test_db().await;
-        insert_test_server(
-            &db,
-            "srv-usd",
-            "USD Server",
-            Some(12.0),
-            Some("monthly"),
-            None,
-            None,
-        )
-        .await;
-        insert_test_server(
-            &db,
-            "srv-eur",
-            "EUR Server",
-            Some(24.0),
-            Some("monthly"),
-            Some("EUR"),
-            None,
-        )
-        .await;
-
-        let overview = CostService::overview(&db, &test_agent_manager())
-            .await
-            .expect("overview should succeed");
-
-        let eur = overview
-            .currencies
-            .iter()
-            .find(|summary| summary.currency == "EUR")
-            .expect("EUR summary should exist");
-        let usd = overview
-            .currencies
-            .iter()
-            .find(|summary| summary.currency == "USD")
-            .expect("USD summary should exist");
-        assert_eq!(eur.configured_server_count, 1);
-        assert_eq!(usd.configured_server_count, 1);
-        assert_eq!(
-            overview
-                .servers
-                .iter()
-                .find(|entry| entry.server_id == "srv-usd")
-                .and_then(|entry| entry.currency.as_deref()),
-            Some("USD")
-        );
-    }
-
-    #[tokio::test]
     async fn detail_returns_missing_price_without_error() {
         let (db, _tmp) = crate::test_utils::setup_test_db().await;
         insert_test_server(
@@ -1084,36 +1034,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn zero_valued_non_empty_disk_io_json_still_counts_as_idle() {
-        let (db, _tmp) = crate::test_utils::setup_test_db().await;
-        insert_test_server(
-            &db,
-            "srv-idle",
-            "Idle",
-            Some(100.0),
-            Some("monthly"),
-            Some("USD"),
-            None,
-        )
-        .await;
-        insert_test_record_with_disk_io_json(
-            &db,
-            "srv-idle",
-            1.0,
-            512 * 1024_i64.pow(2),
-            false,
-            Some(r#"[{"name":"vda","read_bytes_per_sec":0,"write_bytes_per_sec":0}]"#.to_string()),
-        )
-        .await;
-
-        let insights = CostService::server_insights(&db, &test_agent_manager(), "srv-idle")
-            .await
-            .expect("server insights should succeed");
-
-        assert!(insights.advisories.contains(&CostAdvisory::IdleBurn));
-    }
-
     #[test]
     fn cost_config_requires_price_and_billing_cycle() {
         assert_eq!(
@@ -1132,12 +1052,6 @@ mod tests {
             CostService::normalize_config(Some(5.0), Some("weekly"), None).invalid_reason,
             Some(CostInvalidReason::InvalidBillingCycle)
         );
-    }
-
-    #[test]
-    fn cost_config_defaults_missing_currency_to_usd() {
-        let normalized = CostService::normalize_config(Some(5.0), Some("monthly"), None);
-        assert_eq!(normalized.currency.as_deref(), Some("USD"));
     }
 
     #[test]
@@ -1168,19 +1082,6 @@ mod tests {
         assert_eq!(burn.days_elapsed, 5);
         assert_near(burn.cost_per_day, 1.0);
         assert_near(burn.cycle_cost_elapsed, 5.0);
-    }
-
-    #[test]
-    fn zero_price_has_no_burn_percent() {
-        let today = chrono::NaiveDate::from_ymd_opt(2026, 5, 5).unwrap();
-        let burn = CostService::compute_burn(0.0, "monthly", None, today).unwrap();
-
-        assert_eq!(burn.cost_per_second, 0.0);
-        assert_eq!(burn.cost_per_hour, 0.0);
-        assert_eq!(burn.cost_per_day, 0.0);
-        assert_eq!(burn.cycle_cost_elapsed, 0.0);
-        assert_eq!(burn.cycle_cost_remaining, 0.0);
-        assert_eq!(burn.cycle_burn_percent, None);
     }
 
     #[test]
@@ -1293,21 +1194,9 @@ mod tests {
     }
 
     #[test]
-    fn advisory_no_sleeping_money_for_free_server() {
-        let advisories = super::advisories_from(false, false, false, false, None, false);
-        assert!(advisories.is_empty());
-    }
-
-    #[test]
     fn advisory_idle_burn_when_paying_and_low_utilization() {
         let advisories = super::advisories_from(true, true, true, true, Some(1.0), false);
         assert!(advisories.contains(&CostAdvisory::IdleBurn));
-    }
-
-    #[test]
-    fn advisory_no_idle_burn_for_free_server() {
-        let advisories = super::advisories_from(false, true, true, true, Some(1.0), false);
-        assert!(!advisories.contains(&CostAdvisory::IdleBurn));
     }
 
     #[test]

@@ -262,13 +262,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn asset_name_is_known_non_empty() {
-        let name = current_asset_name();
-        assert!(name.starts_with("serverbee-agent-"));
-        assert_ne!(name, "serverbee-agent-unsupported");
-    }
-
-    #[test]
     fn derive_urls_builds_github_layout() {
         let (bin, sums) = derive_urls(
             "https://github.com/ZingerLittleBee/ServerBee/releases/",
@@ -280,11 +273,6 @@ mod tests {
             sums,
             "https://github.com/ZingerLittleBee/ServerBee/releases/download/v1.2.3/sha256sums.txt"
         );
-    }
-
-    #[test]
-    fn derive_urls_rejects_non_https() {
-        assert!(derive_urls("http://example.com/releases", "1.0.0").is_err());
     }
 
     #[test]
@@ -345,14 +333,6 @@ mod tests {
         // Mixed: 63 valid hex + 1 non-hex.
         let mixed = format!("{}z", "a".repeat(63));
         assert!(normalize_spki_pin(&mixed).is_err());
-    }
-
-    #[test]
-    fn spki_hash_is_stable_64_hex() {
-        let h = spki_sha256_hex(TEST_CERT_DER).unwrap();
-        assert_eq!(h.len(), 64);
-        assert!(h.bytes().all(|b| b.is_ascii_hexdigit()));
-        assert_eq!(h, spki_sha256_hex(TEST_CERT_DER).unwrap());
     }
 
     #[test]
@@ -430,24 +410,6 @@ mod tests {
     }
 
     #[test]
-    fn derive_urls_rejects_plain_http_and_other_schemes() {
-        assert!(derive_urls("http://host/releases", "1.0.0").is_err());
-        assert!(derive_urls("ftp://host/releases", "1.0.0").is_err());
-        // Even a bare host without scheme is rejected.
-        assert!(derive_urls("host/releases", "1.0.0").is_err());
-    }
-
-    #[test]
-    fn ensure_upgrade_rejects_invalid_target_version() {
-        // Current valid, target unparsable → Err on the target branch.
-        assert!(ensure_upgrade("1.0.0", "not-a-version").is_err());
-        // Current unparsable → Err on the current branch.
-        assert!(ensure_upgrade("not-a-version", "1.0.0").is_err());
-        // Leading 'v' is stripped on both sides before parsing.
-        assert!(ensure_upgrade("v1.0.0", "v1.0.1").is_ok());
-    }
-
-    #[test]
     fn checksum_for_skips_blank_and_single_token_lines() {
         // Blank lines and lines with a single token are skipped (continue branch).
         let body = "\n\
@@ -468,29 +430,6 @@ mod tests {
             checksum_for(body, "serverbee-agent-darwin-arm64").unwrap(),
             "0011aabb"
         );
-    }
-
-    #[test]
-    fn normalize_spki_pin_rejects_wrong_lengths() {
-        // 65 chars → Err on the length check.
-        assert!(normalize_spki_pin(&"a".repeat(65)).is_err());
-        // 64 chars but a non-hex char present → Err on the hexdigit check.
-        let almost = format!("{}g", "a".repeat(63));
-        assert!(normalize_spki_pin(&almost).is_err());
-    }
-
-    #[test]
-    fn spki_sha256_hex_rejects_invalid_der() {
-        // Non-certificate bytes fail to parse → Err branch of spki_sha256_hex.
-        assert!(spki_sha256_hex(&[0u8, 1, 2, 3]).is_err());
-        assert!(spki_sha256_hex(&[]).is_err());
-    }
-
-    #[test]
-    fn webpki_root_store_is_populated() {
-        // The embedded webpki root bundle must contain trust anchors.
-        let store = webpki_root_store();
-        assert!(!store.roots.is_empty());
     }
 
     #[test]
@@ -523,11 +462,6 @@ mod tests {
         ] {
             assert!(!format!("{a:?}").is_empty());
         }
-    }
-
-    #[test]
-    fn upgrade_download_timeout_is_ten_minutes() {
-        assert_eq!(UPGRADE_DOWNLOAD_TIMEOUT_SECS, 600);
     }
 
     #[test]

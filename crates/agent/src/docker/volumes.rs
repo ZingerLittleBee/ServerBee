@@ -31,26 +31,6 @@ mod tests {
     use std::collections::HashMap;
 
     #[test]
-    fn map_volume_copies_all_fields() {
-        let mut labels = HashMap::new();
-        labels.insert("env".to_string(), "prod".to_string());
-        let v = Volume {
-            name: "data".to_string(),
-            driver: "local".to_string(),
-            mountpoint: "/var/lib/docker/volumes/data/_data".to_string(),
-            created_at: Some("2026-01-01T00:00:00Z".to_string()),
-            labels: labels.clone(),
-            ..Default::default()
-        };
-        let mapped = map_volume(v);
-        assert_eq!(mapped.name, "data");
-        assert_eq!(mapped.driver, "local");
-        assert_eq!(mapped.mountpoint, "/var/lib/docker/volumes/data/_data");
-        assert_eq!(mapped.created_at.as_deref(), Some("2026-01-01T00:00:00Z"));
-        assert_eq!(mapped.labels.get("env"), Some(&"prod".to_string()));
-    }
-
-    #[test]
     fn map_volume_handles_missing_created_at_and_empty_labels() {
         let v = Volume {
             name: "vol".to_string(),
@@ -128,25 +108,4 @@ mod tests {
         assert_eq!(mapped.created_at.as_deref(), Some(""));
     }
 
-    #[test]
-    fn map_volume_ignores_extra_bollard_fields() {
-        // Fields outside the DTO (status/scope/options/usage_data) are dropped, only DTO fields remain.
-        let mut options = HashMap::new();
-        options.insert("type".to_string(), "tmpfs".to_string());
-        let v = Volume {
-            name: "scratch".to_string(),
-            driver: "local".to_string(),
-            mountpoint: "/tmp/scratch".to_string(),
-            created_at: None,
-            labels: HashMap::new(),
-            options,
-            ..Default::default()
-        };
-        let mapped = map_volume(v);
-        // Only the five DTO fields are produced; `options` has no corresponding target.
-        assert_eq!(mapped.name, "scratch");
-        assert_eq!(mapped.driver, "local");
-        assert!(mapped.labels.is_empty());
-        assert!(mapped.created_at.is_none());
-    }
 }

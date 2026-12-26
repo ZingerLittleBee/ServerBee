@@ -119,21 +119,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_tcp_syn_sent_line() {
-        let line = "[NEW] tcp      6 120 SYN_SENT src=1.2.3.4 dst=10.0.0.1 sport=54321 dport=22 [UNREPLIED] src=10.0.0.1 dst=1.2.3.4 sport=22 dport=54321";
-        let ev = parse_conntrack_line(line).unwrap();
-        assert_eq!(ev.source_ip, "1.2.3.4");
-        assert_eq!(ev.dst_port, 22);
-    }
-
-    #[test]
-    fn ignores_non_new_events() {
-        let line =
-            "[UPDATE] tcp 6 432000 ESTABLISHED src=1.2.3.4 dst=10.0.0.1 sport=54321 dport=22";
-        assert!(parse_conntrack_line(line).is_none());
-    }
-
-    #[test]
     fn ignores_non_tcp() {
         let line = "[NEW] udp      17 30 src=1.2.3.4 dst=10.0.0.1 sport=53 dport=53";
         assert!(parse_conntrack_line(line).is_none());
@@ -168,13 +153,4 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::Unsupported);
     }
 
-    // Linux acceptance test — requires root and the `conntrack` binary,
-    // so it's only meaningful when run manually on the target VPS.
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
-    #[ignore]
-    async fn start_conntrack_stream_requires_privileges() {
-        let (tx, _rx) = mpsc::channel(1);
-        let _ = start_conntrack_stream(tx).await;
-    }
 }

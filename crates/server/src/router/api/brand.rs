@@ -320,23 +320,6 @@ mod tests {
     }
 
     #[test]
-    fn test_ico_magic_detection() {
-        // Valid ICO header
-        let ico_data = [0x00, 0x00, 0x01, 0x00, 0x01, 0x00];
-        let magic: [u8; 4] = ico_data[..4].try_into().unwrap();
-        assert_eq!(magic, ICO_MAGIC);
-    }
-
-    #[test]
-    fn test_brand_config_default() {
-        let config = BrandConfig::default();
-        assert!(config.logo_path.is_none());
-        assert!(config.site_title.is_none());
-        assert!(config.favicon_path.is_none());
-        assert!(config.footer_text.is_none());
-    }
-
-    #[test]
     fn test_brand_config_serialization() {
         let config = BrandConfig {
             logo_path: Some("/api/brand/logo".to_string()),

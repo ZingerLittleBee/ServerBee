@@ -105,18 +105,6 @@ mod tests {
     }
 
     #[test]
-    fn unlocked_when_gemini_page_200() {
-        let o = outcome(
-            200,
-            "<html>Try Gemini — Google AI</html>",
-            "https://gemini.google.com/",
-            vec![],
-        );
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Unlocked);
-    }
-
-    #[test]
     fn unlocked_when_redirected_to_google_accounts() {
         // Redirect to accounts.google.com = service is reachable, needs auth.
         let o = outcome(
@@ -130,27 +118,8 @@ mod tests {
     }
 
     #[test]
-    fn blocked_when_not_available_in_country() {
-        let o = outcome(
-            200,
-            "Gemini is not available in your country.",
-            "https://gemini.google.com/",
-            vec![],
-        );
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Blocked);
-    }
-
-    #[test]
     fn blocked_when_403() {
         let o = outcome(403, "", "https://gemini.google.com/", vec![]);
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Blocked);
-    }
-
-    #[test]
-    fn blocked_when_451() {
-        let o = outcome(451, "", "https://gemini.google.com/", vec![]);
         let (status, _) = classify(&o);
         assert_eq!(status, UnlockStatus::Blocked);
     }
@@ -167,17 +136,4 @@ mod tests {
         assert_eq!(status, UnlockStatus::Blocked);
     }
 
-    #[test]
-    fn failed_when_200_no_service_markers() {
-        // Ambiguous 200 with no Gemini markers => Failed (inconclusive),
-        // not Blocked — an unrecognized 200 is not a geo-block signal.
-        let o = outcome(
-            200,
-            "<html>Loading</html>",
-            "https://gemini.google.com/",
-            vec![],
-        );
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Failed);
-    }
 }

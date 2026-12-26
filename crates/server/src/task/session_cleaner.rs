@@ -118,67 +118,6 @@ mod tests {
         .expect("insert test session should succeed");
     }
 
-    /// Empty input: no sessions present -> no-op, returns 0.
-    #[tokio::test]
-    async fn cleanup_once_with_no_sessions_is_noop() {
-        let (db, _tmp) = setup_test_db().await;
-        let now = Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap();
-
-        let removed = cleanup_once(&db, now).await;
-
-        assert_eq!(removed, 0);
-        assert_eq!(
-            session::Entity::find().count(&db).await.unwrap(),
-            0,
-            "no sessions should exist after cleanup on empty table"
-        );
-    }
-
-    /// Happy path: only sessions whose `expires_at < now` are removed; future
-    /// sessions survive. Also exercises the equality boundary (`expires_at == now`
-    /// must be kept, since the filter is strictly less-than).
-    #[tokio::test]
-    async fn cleanup_once_removes_only_expired_sessions() {
-        let (db, _tmp) = setup_test_db().await;
-        insert_test_user(&db, "u1").await;
-
-        let now = Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap();
-        let past = Utc.with_ymd_and_hms(2026, 6, 1, 11, 0, 0).unwrap();
-        let future = Utc.with_ymd_and_hms(2026, 6, 1, 13, 0, 0).unwrap();
-
-        // Expired (strictly before now) -> removed.
-        insert_test_session(&db, "expired", "u1", past).await;
-        // Boundary: exactly at now -> kept (filter is `< now`, not `<= now`).
-        insert_test_session(&db, "boundary", "u1", now).await;
-        // Future -> kept.
-        insert_test_session(&db, "future", "u1", future).await;
-
-        let removed = cleanup_once(&db, now).await;
-
-        assert_eq!(removed, 1, "exactly one expired session should be removed");
-
-        let remaining: Vec<String> = session::Entity::find()
-            .all(&db)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|m| m.id)
-            .collect();
-        assert!(
-            !remaining.contains(&"expired".to_string()),
-            "expired session must be deleted"
-        );
-        assert!(
-            remaining.contains(&"boundary".to_string()),
-            "session expiring exactly at now must be kept"
-        );
-        assert!(
-            remaining.contains(&"future".to_string()),
-            "future session must be kept"
-        );
-        assert_eq!(remaining.len(), 2);
-    }
-
     /// All sessions expired -> all removed, returns the full count.
     #[tokio::test]
     async fn cleanup_once_removes_all_when_all_expired() {

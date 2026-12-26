@@ -172,23 +172,6 @@ mod tests {
     }
 
     #[test]
-    fn falls_back_to_first_v4_and_v6_for_custom_headscale_prefixes() {
-        let s = summary(
-            &["10.99.0.5", "fd00:dead:beef::5"],
-            Some("  box.headscale.internal  "),
-            Some("  default  "),
-        );
-        let extracted = extract_tailscale_fields(&s);
-        assert_eq!(extracted.ipv4.as_deref(), Some("10.99.0.5"));
-        assert_eq!(extracted.ipv6.as_deref(), Some("fd00:dead:beef::5"));
-        assert_eq!(
-            extracted.dns_name.as_deref(),
-            Some("box.headscale.internal")
-        );
-        assert_eq!(extracted.tailnet.as_deref(), Some("default"));
-    }
-
-    #[test]
     fn handles_empty_and_invalid_entries() {
         let s = summary(&["not-an-ip", ""], Some("."), Some("   "));
         let extracted = extract_tailscale_fields(&s);

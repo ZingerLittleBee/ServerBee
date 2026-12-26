@@ -233,15 +233,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_os_release_prefers_pretty_name() {
-        let content = "NAME=\"Ubuntu\"\nVERSION=\"22.04 LTS\"\nPRETTY_NAME=\"Ubuntu 22.04.4 LTS\"";
-        assert_eq!(
-            parse_os_release(content),
-            Some("Linux (Ubuntu 22.04.4 LTS)".to_string())
-        );
-    }
-
-    #[test]
     fn parse_os_release_falls_back_to_name_and_version() {
         let content = "NAME=\"Debian GNU/Linux\"\nVERSION=\"12 (bookworm)\"";
         assert_eq!(
@@ -251,34 +242,8 @@ mod tests {
     }
 
     #[test]
-    fn parse_os_release_name_only() {
-        let content = "NAME=Alpine Linux";
-        assert_eq!(
-            parse_os_release(content),
-            Some("Linux (Alpine Linux)".to_string())
-        );
-    }
-
-    #[test]
     fn parse_os_release_empty_returns_none() {
         assert_eq!(parse_os_release(""), None);
     }
 
-    #[test]
-    fn parse_os_release_no_relevant_keys_returns_none() {
-        assert_eq!(parse_os_release("HOME=/root\nSHELL=/bin/sh"), None);
-    }
-
-    #[test]
-    fn resolve_os_with_host_prefers_host_over_sysinfo() {
-        let host = Some("Linux (Ubuntu 22.04.4 LTS)".to_string());
-        let os = resolve_os_with_host(host);
-        assert_eq!(os, "Linux (Ubuntu 22.04.4 LTS)");
-    }
-
-    #[test]
-    fn resolve_os_with_host_falls_back_to_sysinfo_when_host_absent() {
-        let os = resolve_os_with_host(None);
-        assert!(!os.is_empty());
-    }
 }

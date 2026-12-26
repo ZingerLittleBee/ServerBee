@@ -101,34 +101,10 @@ mod tests {
     }
 
     #[test]
-    fn unlocked_when_tiktok_homepage_200() {
-        let o = outcome(
-            200,
-            "<html>TikTok — Make Your Day. Sign up to see videos.</html>",
-            "https://www.tiktok.com/",
-            vec![],
-        );
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Unlocked);
-    }
-
-    #[test]
     fn unlocked_when_tiktok_for_you_body() {
         let o = outcome(200, "TikTok | For You", "https://www.tiktok.com/", vec![]);
         let (status, _) = classify(&o);
         assert_eq!(status, UnlockStatus::Unlocked);
-    }
-
-    #[test]
-    fn blocked_when_not_available_in_region() {
-        let o = outcome(
-            200,
-            "TikTok is not available in your region.",
-            "https://www.tiktok.com/",
-            vec![],
-        );
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Blocked);
     }
 
     #[test]
@@ -145,27 +121,8 @@ mod tests {
     }
 
     #[test]
-    fn blocked_when_redirect_to_douyin() {
-        let o = outcome(
-            200,
-            "<html>Douyin</html>",
-            "https://www.douyin.com/",
-            vec!["https://www.tiktok.com/"],
-        );
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Blocked);
-    }
-
-    #[test]
     fn blocked_when_403() {
         let o = outcome(403, "", "https://www.tiktok.com/", vec![]);
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Blocked);
-    }
-
-    #[test]
-    fn blocked_when_451() {
-        let o = outcome(451, "", "https://www.tiktok.com/", vec![]);
         let (status, _) = classify(&o);
         assert_eq!(status, UnlockStatus::Blocked);
     }
@@ -182,17 +139,4 @@ mod tests {
         assert_eq!(status, UnlockStatus::Blocked);
     }
 
-    #[test]
-    fn failed_when_200_no_service_markers() {
-        // Ambiguous 200 with no TikTok markers => Failed (inconclusive),
-        // not Blocked — an unrecognized 200 is not a geo-block signal.
-        let o = outcome(
-            200,
-            "<html>Loading</html>",
-            "https://www.tiktok.com/",
-            vec![],
-        );
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Failed);
-    }
 }

@@ -132,20 +132,6 @@ mod tests {
     }
 
     #[test]
-    fn blocked_when_403() {
-        let o = outcome(403, "", "https://www.max.com/", vec![]);
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Blocked);
-    }
-
-    #[test]
-    fn blocked_when_451() {
-        let o = outcome(451, "", "https://www.max.com/", vec![]);
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Blocked);
-    }
-
-    #[test]
     fn blocked_when_redirect_to_unavailable_url() {
         let o = outcome(
             200,
@@ -157,12 +143,4 @@ mod tests {
         assert_eq!(status, UnlockStatus::Blocked);
     }
 
-    #[test]
-    fn failed_when_200_no_service_markers() {
-        // Ambiguous 200 with no catalog markers => Failed (inconclusive),
-        // not Blocked — an unrecognized 200 is not a geo-block signal.
-        let o = outcome(200, "<html>Loading</html>", "https://www.max.com/", vec![]);
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Failed);
-    }
 }

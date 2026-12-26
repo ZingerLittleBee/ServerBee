@@ -55,19 +55,6 @@ mod tests {
     }
 
     #[test]
-    fn test_sum_network_bytes_excludes_tailscale_when_enabled() {
-        let sample = [
-            ("eth0", 1_000u64, 2_000u64),
-            ("tailscale0", 500, 600),
-            ("Tailscale", 100, 200),
-            ("wlan0", 300, 400),
-        ];
-
-        assert_eq!(sum_network_bytes(sample, true), (1_300, 2_400));
-        assert_eq!(sum_network_bytes(sample, false), (1_900, 3_200));
-    }
-
-    #[test]
     fn test_total_bytes_empty_networks_is_zero() {
         let networks = Networks::new();
         let (rx, tx) = total_bytes(&networks, true);

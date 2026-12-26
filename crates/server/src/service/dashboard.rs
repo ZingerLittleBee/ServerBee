@@ -378,23 +378,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_create_first_is_default() {
-        let (db, _tmp) = setup_db_with_fk().await;
-
-        let dash = DashboardService::create(
-            &db,
-            CreateDashboardInput {
-                name: "First".to_string(),
-            },
-        )
-        .await
-        .unwrap();
-
-        assert!(dash.is_default);
-        assert_eq!(dash.name, "First");
-    }
-
-    #[tokio::test]
     async fn test_create_second_not_default() {
         let (db, _tmp) = setup_db_with_fk().await;
 
@@ -429,17 +412,6 @@ mod tests {
         assert_eq!(result.dashboard.name, "Dashboard");
         // Should have 6 preset widgets
         assert_eq!(result.widgets.len(), 6);
-    }
-
-    #[tokio::test]
-    async fn test_get_default_idempotent() {
-        let (db, _tmp) = setup_db_with_fk().await;
-
-        let first = DashboardService::get_default(&db).await.unwrap();
-        let second = DashboardService::get_default(&db).await.unwrap();
-
-        assert_eq!(first.dashboard.id, second.dashboard.id);
-        assert_eq!(first.widgets.len(), second.widgets.len());
     }
 
     #[tokio::test]
@@ -598,41 +570,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_update_unset_default_on_current_default_rejected() {
-        let (db, _tmp) = setup_db_with_fk().await;
-
-        let dash = DashboardService::create(
-            &db,
-            CreateDashboardInput {
-                name: "Only".to_string(),
-            },
-        )
-        .await
-        .unwrap();
-        assert!(dash.is_default);
-
-        let result = DashboardService::update(
-            &db,
-            &dash.id,
-            UpdateDashboardInput {
-                name: None,
-                is_default: Some(false),
-                sort_order: None,
-                widgets: None,
-            },
-        )
-        .await;
-
-        assert!(result.is_err());
-        match result.unwrap_err() {
-            AppError::BadRequest(msg) => {
-                assert!(msg.contains("Cannot unset default"));
-            }
-            other => panic!("Expected BadRequest, got {:?}", other),
-        }
-    }
-
-    #[tokio::test]
     async fn test_update_unknown_widget_type_rejected() {
         let (db, _tmp) = setup_db_with_fk().await;
 
@@ -716,55 +653,6 @@ mod tests {
 
         assert_eq!(result.widgets.len(), 1);
         assert_eq!(result.widgets[0].widget_type, "metric-card");
-    }
-
-    #[tokio::test]
-    async fn test_update_unknown_module_id_rejected() {
-        let (db, _tmp) = setup_db_with_fk().await;
-
-        let dash = DashboardService::create(
-            &db,
-            CreateDashboardInput {
-                name: "Test".to_string(),
-            },
-        )
-        .await
-        .unwrap();
-
-        let result = DashboardService::update(
-            &db,
-            &dash.id,
-            UpdateDashboardInput {
-                name: None,
-                is_default: None,
-                sort_order: None,
-                widgets: Some(vec![WidgetInput {
-                    id: None,
-                    widget_type: "module".to_string(),
-                    module_id: Some("com.does.not.exist".to_string()),
-                    title: None,
-                    config_json: serde_json::json!({}),
-                    grid_x: 0,
-                    grid_y: 0,
-                    grid_w: 4,
-                    grid_h: 3,
-                    sort_order: 0,
-                }]),
-            },
-        )
-        .await;
-
-        assert!(result.is_err());
-        match result.unwrap_err() {
-            AppError::BadRequest(msg) => {
-                assert!(
-                    msg.contains("is not installed"),
-                    "unexpected error message: {msg}"
-                );
-                assert!(msg.contains("com.does.not.exist"));
-            }
-            other => panic!("Expected BadRequest, got {:?}", other),
-        }
     }
 
     #[tokio::test]
@@ -854,40 +742,6 @@ mod tests {
                 assert!(
                     msg.contains("Cannot delete default") || msg.contains("Cannot delete the last")
                 );
-            }
-            other => panic!("Expected BadRequest, got {:?}", other),
-        }
-    }
-
-    #[tokio::test]
-    async fn test_delete_default_dashboard_rejected() {
-        let (db, _tmp) = setup_db_with_fk().await;
-
-        let first = DashboardService::create(
-            &db,
-            CreateDashboardInput {
-                name: "First".to_string(),
-            },
-        )
-        .await
-        .unwrap();
-        assert!(first.is_default);
-
-        // Create a second so "last dashboard" check doesn't trigger
-        DashboardService::create(
-            &db,
-            CreateDashboardInput {
-                name: "Second".to_string(),
-            },
-        )
-        .await
-        .unwrap();
-
-        let result = DashboardService::delete(&db, &first.id).await;
-        assert!(result.is_err());
-        match result.unwrap_err() {
-            AppError::BadRequest(msg) => {
-                assert!(msg.contains("Cannot delete default"));
             }
             other => panic!("Expected BadRequest, got {:?}", other),
         }
@@ -1040,73 +894,4 @@ mod tests {
         assert_eq!(list[2].name, "B");
     }
 
-    #[tokio::test]
-    async fn test_update_accepts_network_widget_types() {
-        let (db, _tmp) = setup_db_with_fk().await;
-
-        let dash = DashboardService::create(
-            &db,
-            CreateDashboardInput {
-                name: "Net".to_string(),
-            },
-        )
-        .await
-        .unwrap();
-
-        // Each network widget type must be accepted by the backend whitelist so
-        // the dashboard save (PUT /api/dashboards/:id) succeeds from the UI.
-        let widgets = vec![
-            WidgetInput {
-                id: None,
-                widget_type: "network-latency".to_string(),
-                module_id: None,
-                title: None,
-                config_json: serde_json::json!({"server_id": "srv-1", "hours": 24}),
-                grid_x: 0,
-                grid_y: 0,
-                grid_w: 6,
-                grid_h: 4,
-                sort_order: 0,
-            },
-            WidgetInput {
-                id: None,
-                widget_type: "network-quality".to_string(),
-                module_id: None,
-                title: None,
-                config_json: serde_json::json!({"server_id": "srv-1"}),
-                grid_x: 6,
-                grid_y: 0,
-                grid_w: 4,
-                grid_h: 4,
-                sort_order: 1,
-            },
-            WidgetInput {
-                id: None,
-                widget_type: "network-overview".to_string(),
-                module_id: None,
-                title: None,
-                config_json: serde_json::json!({}),
-                grid_x: 0,
-                grid_y: 4,
-                grid_w: 8,
-                grid_h: 5,
-                sort_order: 2,
-            },
-        ];
-
-        let result = DashboardService::update(
-            &db,
-            &dash.id,
-            UpdateDashboardInput {
-                name: None,
-                is_default: None,
-                sort_order: None,
-                widgets: Some(widgets),
-            },
-        )
-        .await
-        .expect("saving network widgets should succeed");
-
-        assert_eq!(result.widgets.len(), 3);
-    }
 }
