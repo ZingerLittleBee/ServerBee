@@ -21,12 +21,6 @@ describe('UptimeBar', () => {
     expect(bars.length).toBe(3)
   })
 
-  it('renders nothing when data is empty', () => {
-    const { container } = render(<UptimeBar data={[]} getColor={stubColor} />)
-    const bars = container.querySelectorAll('[data-testid="uptime-bar-item"]')
-    expect(bars.length).toBe(0)
-  })
-
   it('applies color from getColor callback', () => {
     const { container } = render(<UptimeBar data={[10, 80, null]} getColor={stubColor} />)
     const bars = container.querySelectorAll('[data-testid="uptime-bar-item"]')

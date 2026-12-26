@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { defineWidget, type WidgetManifest, z } from '@serverbee/widget-sdk'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { bootstrapLoader } from './loader'

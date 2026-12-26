@@ -18,6 +18,14 @@ const MISSING_PREREQUISITES = [
 // jsdom does not implement the browser animation boundary used by ScrollArea.
 Element.prototype.getAnimations = () => []
 
+// ServerEditDialog renders every Intl.supportedValuesOf('timeZone') entry into
+// a <datalist>. In jsdom, Testing Library's getByRole walks all 400+ <option>
+// nodes per query, making each test take 1.5-5.5s and flakily hit 5s timeouts.
+// Real timezone validation uses Intl.DateTimeFormat, not supportedValuesOf.
+vi.spyOn(Intl, 'supportedValuesOf').mockImplementation((key) =>
+  key === 'timeZone' ? ['America/New_York', 'Asia/Tokyo', 'Europe/London'] : []
+)
+
 vi.mock('@/lib/api-client', () => ({ api: apiBoundary }))
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 

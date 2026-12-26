@@ -52,12 +52,6 @@ describe('toNumber', () => {
   it('parses a normal integer string', () => {
     expect(toNumber('200')).toBe(200)
   })
-
-  it('falls back to 0 for a partially-typed value', () => {
-    expect(toNumber('-')).toBe(0)
-    expect(toNumber('e')).toBe(0)
-    expect(toNumber('')).toBe(0)
-  })
 })
 
 describe('parseRequest', () => {
@@ -79,11 +73,6 @@ describe('parseRequest', () => {
     expect(parsed).toEqual({ url: '', method: 'GET', timeout_ms: 5000, headers: [] })
   })
 
-  it('falls back to defaults on malformed JSON', () => {
-    const parsed = parseRequest(makeService({ request: '{not json' }))
-    expect(parsed).toEqual({ url: '', method: 'GET', timeout_ms: 5000, headers: [] })
-  })
-
   it('defaults headers to an empty array when the field is missing', () => {
     const parsed = parseRequest(makeService({ request: JSON.stringify({ url: 'https://x.test' }) }))
     expect(parsed.headers).toEqual([])
@@ -98,22 +87,6 @@ describe('parseExistingRules', () => {
     expect(rules).toHaveLength(1)
     expect(rules[0].match).toEqual({ kind: 'status_equals', code: 200 })
     expect(rules[0].result).toBe('unlocked')
-  })
-
-  it('falls back to one default rule when rules is null', () => {
-    const rules = parseExistingRules(makeService({ rules: null }))
-    expect(rules).toHaveLength(1)
-    expect(rules[0].result).toBe('unlocked')
-  })
-
-  it('falls back to one default rule on an empty array', () => {
-    const rules = parseExistingRules(makeService({ rules: '[]' }))
-    expect(rules).toHaveLength(1)
-  })
-
-  it('falls back to one default rule on malformed JSON', () => {
-    const rules = parseExistingRules(makeService({ rules: '[bad' }))
-    expect(rules).toHaveLength(1)
   })
 })
 

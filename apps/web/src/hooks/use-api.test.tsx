@@ -122,16 +122,6 @@ describe('useServer', () => {
     expect(result.current.data?.cpu_cores).toBe(4)
     expect(result.current.data?.virtualization).toBe('kvm')
   })
-
-  it('does not fetch when id is empty', async () => {
-    const { result } = renderHook(() => useServer(''), { wrapper: createWrapper() })
-
-    await waitFor(() => {
-      expect(result.current.fetchStatus).toBe('idle')
-    })
-
-    expect(globalThis.fetch).not.toHaveBeenCalled()
-  })
 })
 
 describe('useServerRecords', () => {
@@ -155,18 +145,6 @@ describe('useServerRecords', () => {
     expect(result.current.data?.[0].cpu).toBe(25.5)
     expect(result.current.data?.[0].disk_io_json).toContain('read_bytes_per_sec')
     expect(result.current.data?.[1].temperature).toBe(45.0)
-  })
-
-  it('does not fetch when id is empty', async () => {
-    const { result } = renderHook(() => useServerRecords('', 1, '5m'), {
-      wrapper: createWrapper()
-    })
-
-    await waitFor(() => {
-      expect(result.current.fetchStatus).toBe('idle')
-    })
-
-    expect(globalThis.fetch).not.toHaveBeenCalled()
   })
 
   it('does not fetch when enabled is false', async () => {

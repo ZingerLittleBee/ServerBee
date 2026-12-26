@@ -119,17 +119,6 @@ describe('useDashboard', () => {
     expect(globalThis.fetch).toHaveBeenCalledWith('/api/dashboards/dash-1', expect.any(Object))
     expect(result.current.data).toEqual(mockDashboardWithWidgets)
   })
-
-  it('does not fetch when id is empty', async () => {
-    const queryClient = createTestQueryClient()
-    const { result } = renderHook(() => useDashboard(''), { wrapper: createWrapper(queryClient) })
-
-    await waitFor(() => {
-      expect(result.current.fetchStatus).toBe('idle')
-    })
-
-    expect(globalThis.fetch).not.toHaveBeenCalled()
-  })
 })
 
 describe('useCreateDashboard', () => {

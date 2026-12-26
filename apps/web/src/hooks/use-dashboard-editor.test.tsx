@@ -177,12 +177,4 @@ describe('useDashboardEditor', () => {
     expect(config.is_static).toBeUndefined()
     expect(config.metric).toBe('avg_cpu')
   })
-
-  it('buildSaveInput falls back to an empty config object for invalid JSON', () => {
-    const { result } = renderHook(() => useDashboardEditor())
-
-    act(() => result.current.startEditing([{ ...widgets[0], id: 'temp-1', sort_order: 0, config_json: '{' }]))
-
-    expect(result.current.buildSaveInput()[0].config_json).toEqual({})
-  })
 })

@@ -1,10 +1,9 @@
 import '@testing-library/jest-dom'
-import i18next from 'i18next'
 
 // The i18n module syncs <html lang> at import time, which needs a DOM.
-// Node-environment test files (the vite config test) skip that browser-only
-// initialization entirely.
+// Node-environment test files skip that browser-only initialization entirely.
 if (typeof document !== 'undefined') {
+  const { default: i18next } = await import('i18next')
   await import('@/lib/i18n')
 
   // Force English in tests so assertions on translated strings are

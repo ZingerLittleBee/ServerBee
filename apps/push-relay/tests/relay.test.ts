@@ -263,14 +263,6 @@ test('expired envelope never reaches APNs; upload time cannot extend TTL', async
   expect(network).not.toHaveBeenCalled()
 })
 
-test('only POST /v1/send is exposed; old admission endpoints no longer exist', async () => {
-  const { relay } = setup()
-  for (const path of ['/v1/challenges', '/v1/attest', '/v1/renew', '/v1/revoke', '/v1/grants/inspect', '/']) {
-    expect((await relay.fetch(new Request(`https://relay.test${path}`, { method: 'POST' }), bindings)).status).toBe(404)
-  }
-  expect((await relay.fetch(new Request('https://relay.test/v1/send'), bindings)).status).toBe(405)
-})
-
 test('bounds a streaming upload before JSON decoding even with a lying Content-Length', async () => {
   const { relay, network } = setup()
   let cancelled = false

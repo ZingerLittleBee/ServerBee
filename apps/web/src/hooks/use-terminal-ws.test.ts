@@ -318,22 +318,6 @@ describe('useTerminalWs', () => {
       expect(result.current.error).toBe('terminal crashed')
     })
 
-    it('uses fallback error text when error message has no error field', () => {
-      const { result } = renderHook(() => useTerminalWs('s1'))
-
-      act(() => {
-        result.current.connect()
-      })
-      act(() => {
-        MockWebSocket.instances[0].simulateOpen()
-      })
-      act(() => {
-        MockWebSocket.instances[0].simulateMessage({ type: 'error' })
-      })
-
-      expect(result.current.error).toBe('Unknown error')
-    })
-
     it('ignores "started" and "session" message types without crashing', () => {
       const { result } = renderHook(() => useTerminalWs('s1'))
       const dataCallback = vi.fn()

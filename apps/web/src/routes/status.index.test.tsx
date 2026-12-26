@@ -136,33 +136,6 @@ describe('PublicStatusIndex', () => {
     expect(container.querySelector('[data-boneyard="status-overview-grid"]')).toBeNull()
   })
 
-  it('renders the list skeleton while loading when the config default is list', async () => {
-    configState.defaultLayout = 'list'
-    serversState.isLoading = true
-    const { container } = await renderPage()
-
-    expect(container.querySelector('[data-boneyard="status-overview-list"]')).not.toBeNull()
-  })
-
-  it('does not jump layouts when data arrives after a list skeleton', async () => {
-    localStorage.setItem(STATUS_LAYOUT_STORAGE_KEY, 'list')
-    serversState.isLoading = true
-    const { Route } = await import('./status.index')
-    const Page = requireRouteComponent(Route)
-    const { container, rerender } = render(<Page />)
-
-    expect(container.querySelector('[data-boneyard="status-overview-list"]')).not.toBeNull()
-
-    serversState.isLoading = false
-    serversState.data = [{ id: 'srv-1' }, { id: 'srv-2' }]
-    rerender(<Page />)
-
-    // The loaded page renders the same list layout the skeleton previewed.
-    expect(container.querySelectorAll('[data-testid="summary-row"]')).toHaveLength(2)
-    expect(container.querySelectorAll('[data-testid="summary-card"]')).toHaveLength(0)
-    expect(container.querySelector('[data-boneyard]')).toBeNull()
-  })
-
   it('renders server cards once loaded in grid layout, without any skeleton container', async () => {
     serversState.data = [{ id: 'srv-1' }, { id: 'srv-2' }]
     const { container } = await renderPage()

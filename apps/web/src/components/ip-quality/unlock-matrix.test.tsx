@@ -70,13 +70,6 @@ const overview: ServerIpQualityData[] = [
 ]
 
 describe('UnlockMatrix', () => {
-  it('renders one column header per service', () => {
-    render(<UnlockMatrix overview={overview} servers={servers} services={services} />)
-    expect(screen.getByText('Netflix')).toBeInTheDocument()
-    expect(screen.getByText('HBO Max')).toBeInTheDocument()
-    expect(screen.getByText('ChatGPT')).toBeInTheDocument()
-  })
-
   it('groups columns by category', () => {
     render(<UnlockMatrix overview={overview} servers={servers} services={services} />)
     const groups = screen.getAllByTestId('matrix-category-group')

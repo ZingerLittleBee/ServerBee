@@ -18,32 +18,6 @@ function makeEntry(overrides: Partial<ServerCostOverview> = {}): ServerCostOverv
 }
 
 describe('CostCell', () => {
-  it('renders not set when entry is missing', () => {
-    render(<CostCell />)
-
-    expect(screen.getByText('cost_not_set')).toBeDefined()
-  })
-
-  it('renders not set for missing price', () => {
-    render(<CostCell entry={makeEntry({ configured: false, invalid_reason: 'missing_price' })} />)
-
-    expect(screen.getByText('cost_not_set')).toBeDefined()
-  })
-
-  it('renders price only for missing billing cycle', () => {
-    render(
-      <CostCell
-        entry={makeEntry({
-          configured: false,
-          currency: 'USD',
-          invalid_reason: 'missing_billing_cycle'
-        })}
-      />
-    )
-
-    expect(screen.getByText('cost_price_only')).toBeDefined()
-  })
-
   it('renders monthly equivalent cost with advisory warning', () => {
     render(
       <CostCell

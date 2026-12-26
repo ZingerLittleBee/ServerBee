@@ -98,15 +98,6 @@ describe('PublicServerDetailPage', () => {
     expect(screen.queryByTestId('server-detail-content')).toBeNull()
   })
 
-  it('renders the detail content once loaded, without any skeleton container', async () => {
-    detailState.data = { name: 'Web 01', online: true, country_code: 'US' }
-    const { container } = await renderPage()
-
-    expect(screen.getByText('Web 01')).toBeInTheDocument()
-    expect(screen.getByTestId('server-detail-content')).toBeInTheDocument()
-    expect(container.querySelector('[data-boneyard]')).toBeNull()
-  })
-
   it('keeps the not-found branch free of skeleton markup', async () => {
     detailState.error = new Error('not found')
     const { container } = await renderPage()

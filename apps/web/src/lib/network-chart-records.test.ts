@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { mergeNetworkChartRecords } from './network-chart-records'
 import type { NetworkProbeRecord, NetworkProbeResultData } from './network-types'
