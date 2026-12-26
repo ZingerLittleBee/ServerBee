@@ -103,7 +103,6 @@ jobs:
         if: needs.changes.outputs.rust == 'true'
         with:
           shared-key: parallel-tests-v2
-          key: ${{ github.sha }}
           add-job-id-key: "false"
           cache-workspace-crates: "true"
 
@@ -158,10 +157,6 @@ jobs:
           bun --filter @serverbee/web generate:capabilities
           git diff --exit-code -- apps/web/src/lib/capability-bits.generated.ts
 
-      - name: Warm Rust test cache
-        if: needs.changes.outputs.rust == 'true'
-        run: cargo test --workspace --tests --examples --no-run
-
   rust-tests-core:
     name: Rust Tests (core)
     needs: [changes, check]
@@ -186,7 +181,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: parallel-tests-v2
-          key: ${{ github.sha }}
           add-job-id-key: "false"
           cache-workspace-crates: "true"
           save-if: "false"
@@ -233,7 +227,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: parallel-tests-v2
-          key: ${{ github.sha }}
           add-job-id-key: "false"
           cache-workspace-crates: "true"
           save-if: "false"
