@@ -317,23 +317,31 @@ async fn traceroute_trigger_result_snapshot_roundtrip() {
         "both hops are present in the persisted snapshot"
     );
 
-    // The completed run is now listed in the server's traceroute history (DB).
-    let list: Value = admin
-        .get(format!("{}/api/servers/{}/traceroute", base_url, server_id))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert!(
-        list["data"]
+    // The completed run is persisted asynchronously to the server's traceroute
+    // history (DB) after the in-memory snapshot flips to completed=true; poll
+    // until the DB row is visible.
+    let mut in_history = false;
+    for _ in 0..40 {
+        let list: Value = admin
+            .get(format!("{}/api/servers/{}/traceroute", base_url, server_id))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if list["data"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|r| r["request_id"].as_str() == Some(request_id.as_str())),
-        "completed traceroute appears in history"
-    );
+            .any(|r| r["request_id"].as_str() == Some(request_id.as_str()))
+        {
+            in_history = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(in_history, "completed traceroute appears in history");
 }
 
 // ─────────────────────── alert-rules: extra branches ───────────────────────
