@@ -102,7 +102,8 @@ i18next
     },
     interpolation: {
       escapeValue: false
-    }
+    },
+    showSupportNotice: false
   })
 
 syncDocumentLang()
