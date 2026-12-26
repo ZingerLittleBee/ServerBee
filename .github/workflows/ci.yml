@@ -12,6 +12,8 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -100,7 +102,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         if: needs.changes.outputs.rust == 'true'
         with:
-          shared-key: parallel-tests-v1
+          shared-key: parallel-tests-v2
           add-job-id-key: "false"
           cache-workspace-crates: "true"
 
@@ -108,7 +110,9 @@ jobs:
 
       - name: Build frontend
         working-directory: apps/web
-        run: bun install --frozen-lockfile && bun run build
+        run: |
+          bun install --frozen-lockfile && bun run build
+          find dist -exec touch -d @1700000000 {} +
 
       - name: Upload frontend build
         if: needs.changes.outputs.rust == 'true'
@@ -118,10 +122,6 @@ jobs:
           path: apps/web/dist
           if-no-files-found: error
           retention-days: 1
-
-      - name: Cargo check
-        if: needs.changes.outputs.rust == 'true'
-        run: cargo check --workspace
 
       - name: Clippy
         if: needs.changes.outputs.rust == 'true'
@@ -155,11 +155,7 @@ jobs:
 
       - name: Warm Rust test cache
         if: needs.changes.outputs.rust == 'true'
-        run: |
-          cargo test -p serverbee-common --no-run
-          cargo test -p serverbee-agent --no-run
-          cargo test -p serverbee-server --no-run
-          cargo test -p serverbee-server --examples --no-run
+        run: cargo test --workspace --tests --examples --no-run
 
   rust-tests-core:
     name: Rust Tests (core)
@@ -174,26 +170,23 @@ jobs:
           name: web-dist
           path: apps/web/dist
 
+      - name: Normalize frontend build timestamps
+        run: find apps/web/dist -exec touch -d @1700000000 {} +
+
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: parallel-tests-v1
+          shared-key: parallel-tests-v2
           add-job-id-key: "false"
           cache-workspace-crates: "true"
           save-if: "false"
 
-      - name: Test common
-        run: cargo test -p serverbee-common
+      - name: Test workspace units, bins, and examples
+        run: cargo test --workspace --lib --bins --examples
 
-      - name: Test agent
-        run: cargo test -p serverbee-agent
-
-      - name: Test server units
-        run: cargo test -p serverbee-server --lib --bins --examples
-
-      - name: Test server docs
-        run: cargo test -p serverbee-server --doc
+      - name: Test workspace docs
+        run: cargo test --workspace --doc
 
   rust-tests-server:
     name: Rust Tests (server / ${{ matrix.group }})
@@ -205,60 +198,13 @@ jobs:
       matrix:
         include:
           - group: agent
-            tests: >-
-              --test agent_docker_extra
-              --test agent_file_ops
-              --test agent_messages
-              --test agent_registration_integration
-              --test agent_reply_binding
-              --test agent_ws_dispatch
-              --test api_key_admin_only
-              --test browser_ws
-              --test cost_integration
-              --test docker_integration
+            tests: --test agent_suite
           - group: api
-            tests: >-
-              --test email_migration_integration
-              --test integration
-              --test ip_quality_integration
-              --test mobile_push_integration
-              --test notification_update_integration
-              --test public_status_anonymous
-              --test public_status_gating
-              --test public_status_ip_quality_redaction
-              --test public_status_redaction
-              --test public_status_redaction_authenticated
-              --test public_status_scope
+            tests: --test api_suite
           - group: router
-            tests: >-
-              --test router_admin_extra
-              --test router_alerting
-              --test router_auth_user
-              --test router_authtask_extra
-              --test router_content_admin
-              --test router_file_extra
-              --test router_geo_servers
-              --test router_misc_endpoints
-              --test router_mobile
-              --test router_monitoring
-              --test router_probes_extra
-              --test router_security_rate
-              --test renewal_dates
-              --test renewal_edits
-              --test renewal_projection
-              --test renewal_reminders
-              --test router_server_crud
-              --test router_server_extra
-              --test router_server_extra2
-              --test router_smoke
-              --test router_static_and_misc
+            tests: --test router_suite
           - group: widgets-and-ws
-            tests: >-
-              --test router_widget_dashboard
-              --test widget_module_integration
-              --test ws_agent_dispatch2
-              --test ws_docker_browser
-              --test ws_terminal_relay
+            tests: --test widgets_ws_suite
     steps:
       - uses: actions/checkout@v4
 
@@ -267,11 +213,14 @@ jobs:
           name: web-dist
           path: apps/web/dist
 
+      - name: Normalize frontend build timestamps
+        run: find apps/web/dist -exec touch -d @1700000000 {} +
+
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: parallel-tests-v1
+          shared-key: parallel-tests-v2
           add-job-id-key: "false"
           cache-workspace-crates: "true"
           save-if: "false"
@@ -284,7 +233,7 @@ jobs:
         run: bun install --frozen-lockfile --ignore-scripts
 
       - name: Test server integrations
-        run: cargo test -p serverbee-server ${{ matrix.tests }}
+        run: cargo test --workspace ${{ matrix.tests }}
 
   frontend:
     name: Frontend Check
