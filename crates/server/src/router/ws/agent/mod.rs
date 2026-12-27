@@ -592,18 +592,34 @@ async fn handle_agent_message(state: &Arc<AppState>, server_id: &str, msg: Agent
         }
         AgentMessage::TracerouteResult {
             request_id,
-            target,
+            target: _,
             hops,
             completed,
             error,
         } => {
-            network::on_traceroute_result(
-                state, server_id, request_id, target, hops, completed, error,
+            network::on_traceroute_result(state, server_id, request_id, hops, completed, error)
+                .await;
+        }
+        AgentMessage::TracerouteRoundUpdate {
+            request_id,
+            target: _,
+            round,
+            total_rounds,
+            hops,
+            completed,
+            error,
+        } => {
+            network::on_traceroute_round_update(
+                state,
+                server_id,
+                request_id,
+                round,
+                total_rounds,
+                hops,
+                completed,
+                error,
             )
             .await;
-        }
-        msg @ AgentMessage::TracerouteRoundUpdate { .. } => {
-            network::on_traceroute_round_update(state, server_id, msg).await;
         }
         AgentMessage::SecurityEvent(payload) => {
             security::on_security_event(state, server_id, payload).await;
@@ -635,9 +651,10 @@ async fn handle_agent_message(state: &Arc<AppState>, server_id: &str, msg: Agent
         AgentMessage::UnlockResults {
             egress_ip,
             results,
-            checked_at,
+            // Server uses its own Utc::now() for timestamps (agent clock may skew).
+            checked_at: _,
         } => {
-            security::on_unlock_results(state, server_id, egress_ip, results, checked_at).await;
+            security::on_unlock_results(state, server_id, egress_ip, results).await;
         }
     }
     true

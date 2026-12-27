@@ -47,10 +47,10 @@ struct PingTasksView: View {
         .task { await viewModel.load(apiClient: apiClient) }
         .refreshable { await viewModel.load(apiClient: apiClient) }
         .sheet(isPresented: $showCreate) {
-            PingTaskFormSheet(editing: nil, viewModel: viewModel) {}
+            PingTaskFormSheet(editing: nil, viewModel: viewModel)
         }
         .sheet(item: $editTarget) { task in
-            PingTaskFormSheet(editing: task, viewModel: viewModel) {}
+            PingTaskFormSheet(editing: task, viewModel: viewModel)
         }
         .confirmationDialog(
             String(localized: "Delete this ping task?"),

@@ -48,18 +48,18 @@ impl SecurityManager {
         cfg: SecurityConfig,
         agent_caps: u32,
         tx: mpsc::Sender<AgentMessage>,
-    ) -> anyhow::Result<Self> {
+    ) -> Self {
         if !has_capability(agent_caps, CAP_SECURITY_EVENTS) {
             tracing::info!("CAP_SECURITY_EVENTS not granted locally; SecurityManager disabled");
-            return Ok(Self::disabled());
+            return Self::disabled();
         }
         if !cfg.enabled {
             tracing::info!("SecurityManager disabled by config");
-            return Ok(Self::disabled());
+            return Self::disabled();
         }
         if cfg!(not(target_os = "linux")) {
             tracing::info!("SecurityManager disabled on non-Linux platform");
-            return Ok(Self::disabled());
+            return Self::disabled();
         }
 
         let mut handles = Vec::new();
@@ -124,7 +124,7 @@ impl SecurityManager {
             }));
         }
 
-        Ok(Self { handles })
+        Self { handles }
     }
 
     /// Number of spawned background tasks for pipeline lifecycle assertions.
@@ -152,13 +152,8 @@ impl SecurityManager {
             loop {
                 let wanted = has_capability(*state.borrow_and_update(), CAP_SECURITY_EVENTS);
                 if wanted && running.is_none() {
-                    match Self::start(cfg.clone(), authority.effective(), tx.clone()).await {
-                        Ok(m) => running = Some(m),
-                        Err(e) => tracing::warn!(
-                            error = %e,
-                            "SecurityManager failed to start; will retry on next capability change"
-                        ),
-                    }
+                    running =
+                        Some(Self::start(cfg.clone(), authority.effective(), tx.clone()).await);
                 } else if !wanted && running.take().is_some() {
                     // Dropping the manager aborts its pipeline tasks.
                     tracing::info!(
@@ -345,7 +340,6 @@ async fn run_scan_pipeline(
             _ = sweep_interval.tick() => {
                 detector.sweep();
             }
-            else => break,
         }
     }
 }
@@ -353,7 +347,7 @@ async fn run_scan_pipeline(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::security::ssh_parser::{AuthMethodHint, AuthOutcome};
+    use crate::security::ssh_parser::AuthOutcome;
     use serverbee_common::constants::CAP_DEFAULT;
 
     #[test]
@@ -425,7 +419,7 @@ mod tests {
     fn login_attempt(username: &str, source_ip: &str) -> AuthAttempt {
         AuthAttempt {
             outcome: AuthOutcome::Success {
-                auth_method: AuthMethodHint::Publickey,
+                auth_method: SshAuthMethod::Publickey,
             },
             username: username.to_string(),
             source_ip: source_ip.to_string(),
@@ -454,7 +448,7 @@ mod tests {
         let cfg = SecurityConfig::default();
         let (tx, _rx) = mpsc::channel(8);
         let caps = CAP_DEFAULT & !CAP_SECURITY_EVENTS;
-        let mgr = SecurityManager::start(cfg, caps, tx).await.unwrap();
+        let mgr = SecurityManager::start(cfg, caps, tx).await;
         assert_eq!(mgr.handle_count(), 0);
     }
 
@@ -465,7 +459,7 @@ mod tests {
             ..SecurityConfig::default()
         };
         let (tx, _rx) = mpsc::channel(8);
-        let mgr = SecurityManager::start(cfg, CAP_DEFAULT, tx).await.unwrap();
+        let mgr = SecurityManager::start(cfg, CAP_DEFAULT, tx).await;
         assert_eq!(mgr.handle_count(), 0);
     }
 
@@ -652,7 +646,7 @@ mod tests {
     async fn start_spawns_handles_when_enabled_on_linux() {
         let cfg = SecurityConfig::default();
         let (tx, _rx) = mpsc::channel(8);
-        let mgr = SecurityManager::start(cfg, CAP_DEFAULT, tx).await.unwrap();
+        let mgr = SecurityManager::start(cfg, CAP_DEFAULT, tx).await;
         // At least the journal watcher + ssh pipeline → 2 handles.
         assert!(mgr.handle_count() >= 2);
     }
@@ -663,7 +657,7 @@ mod tests {
         let mut cfg = SecurityConfig::default();
         cfg.port_scan.enabled = false;
         let (tx, _rx) = mpsc::channel(8);
-        let mgr = SecurityManager::start(cfg, CAP_DEFAULT, tx).await.unwrap();
+        let mgr = SecurityManager::start(cfg, CAP_DEFAULT, tx).await;
         // 2 handles when scan disabled (journal_watcher + ssh pipeline).
         assert_eq!(mgr.handle_count(), 2);
     }

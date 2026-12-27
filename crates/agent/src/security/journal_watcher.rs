@@ -4,11 +4,9 @@
 //! Both paths auto-recover from transient subprocess/file failures via
 //! exponential backoff.
 
-#[cfg(test)]
-use serde::Deserialize;
-#[cfg(any(test, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 use std::io;
-#[cfg(any(test, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::sync::mpsc;
 
@@ -116,123 +114,6 @@ async fn drain_journalctl_cat<R: AsyncRead + Unpin>(
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-pub async fn drain_journalctl_json<R: AsyncRead + Unpin>(
-    reader: BufReader<R>,
-    out_tx: mpsc::Sender<AuthAttempt>,
-) -> io::Result<()> {
-    let mut lines = reader.lines();
-    while let Some(line) = lines.next_line().await? {
-        if let Some(msg) = extract_message(&line)
-            && let Some(attempt) = parse_sshd_line(&msg)
-            && out_tx.send(attempt).await.is_err()
-        {
-            break;
-        }
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-#[derive(Deserialize)]
-struct JournalMessageLine {
-    #[serde(rename = "MESSAGE", default, deserialize_with = "deserialize_message")]
-    message: Option<String>,
-}
-
-#[cfg(test)]
-fn deserialize_message<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    struct MessageVisitor;
-
-    impl<'de> serde::de::Visitor<'de> for MessageVisitor {
-        type Value = Option<String>;
-
-        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-            formatter.write_str("a journald MESSAGE string or byte array")
-        }
-
-        fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
-            Ok(Some(value.to_string()))
-        }
-
-        fn visit_string<E>(self, value: String) -> Result<Self::Value, E> {
-            Ok(Some(value))
-        }
-
-        fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
-        where
-            A: serde::de::SeqAccess<'de>,
-        {
-            #[derive(Deserialize)]
-            #[serde(untagged)]
-            enum ByteOrOther {
-                Byte(u8),
-                Other(serde::de::IgnoredAny),
-            }
-
-            let mut buf = Vec::with_capacity(seq.size_hint().unwrap_or(0));
-            let mut valid = true;
-            while let Some(elem) = seq.next_element::<ByteOrOther>()? {
-                match elem {
-                    ByteOrOther::Byte(b) if valid => buf.push(b),
-                    _ => valid = false,
-                }
-            }
-            if !valid {
-                return Ok(None);
-            }
-            Ok(String::from_utf8(buf).ok())
-        }
-
-        fn visit_bool<E>(self, _value: bool) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_i64<E>(self, _value: i64) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_u64<E>(self, _value: u64) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_f64<E>(self, _value: f64) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_unit<E>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_none<E>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-        where
-            A: serde::de::MapAccess<'de>,
-        {
-            while map
-                .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
-                .is_some()
-            {}
-            Ok(None)
-        }
-    }
-
-    deserializer.deserialize_any(MessageVisitor)
-}
-
-#[cfg(test)]
-fn extract_message(line: &str) -> Option<String> {
-    serde_json::from_str::<JournalMessageLine>(line)
-        .ok()
-        .and_then(|parsed| parsed.message)
 }
 
 /// Forward one auth.log line. A closed receiver tells the tail loop to stop.
@@ -396,64 +277,6 @@ async fn inode_of(path: &Path) -> io::Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::BufReader;
-
-    #[tokio::test]
-    async fn drain_journalctl_json_emits_attempts() {
-        let input = concat!(
-            r#"{"MESSAGE":"Failed password for root from 1.2.3.4 port 22 ssh2","SYSLOG_IDENTIFIER":"sshd"}"#,
-            "\n",
-            r#"{"MESSAGE":"unrelated line","SYSLOG_IDENTIFIER":"sshd"}"#,
-            "\n",
-            r#"{"MESSAGE":"Accepted publickey for ubuntu from 5.6.7.8 port 1234 ssh2: ED25519 abc","SYSLOG_IDENTIFIER":"sshd"}"#,
-            "\n",
-        );
-        let (tx, mut rx) = mpsc::channel::<AuthAttempt>(8);
-        let reader = BufReader::new(input.as_bytes());
-        drain_journalctl_json(reader, tx).await.unwrap();
-        let a = rx.recv().await.unwrap();
-        assert_eq!(a.source_ip, "1.2.3.4");
-        let b = rx.recv().await.unwrap();
-        assert_eq!(b.source_ip, "5.6.7.8");
-        assert!(rx.recv().await.is_none());
-    }
-
-    #[tokio::test]
-    async fn drain_journalctl_json_handles_binary_message() {
-        // journalctl emits non-UTF8 fields as a byte array.
-        let bytes: Vec<u8> = b"Failed password for root from 1.2.3.4 port 22 ssh2".to_vec();
-        let array_str = serde_json::to_string(&bytes).unwrap();
-        let line = format!(r#"{{"MESSAGE":{array_str}}}"#);
-        let (tx, mut rx) = mpsc::channel(4);
-        let reader = BufReader::new(line.as_bytes());
-        drain_journalctl_json(reader, tx).await.unwrap();
-        let a = rx.recv().await.unwrap();
-        assert_eq!(a.source_ip, "1.2.3.4");
-    }
-
-    #[tokio::test]
-    async fn drain_journalctl_json_rejects_overflowed_binary_message() {
-        let mut invalid_bytes: Vec<u64> = b"Failed password for root from 1.2.3.4 port 22 ssh2"
-            .iter()
-            .map(|byte| u64::from(*byte))
-            .collect();
-        invalid_bytes[0] += 256;
-        let input = format!(
-            "{}\n{}\n",
-            serde_json::json!({ "MESSAGE": invalid_bytes }),
-            serde_json::json!({
-                "MESSAGE": "Failed password for root from 5.6.7.8 port 22 ssh2"
-            })
-        );
-        let (tx, mut rx) = mpsc::channel(4);
-        drain_journalctl_json(BufReader::new(input.as_bytes()), tx)
-            .await
-            .unwrap();
-
-        let attempt = rx.recv().await.unwrap();
-        assert_eq!(attempt.source_ip, "5.6.7.8");
-        assert!(rx.recv().await.is_none());
-    }
 
     #[tokio::test]
     async fn forward_auth_log_line_skips_non_sshd_lines() {
@@ -496,37 +319,11 @@ mod tests {
     }
 
     #[test]
-    fn extract_message_decodes_string_field() {
-        // String branch returns the raw message verbatim.
-        assert_eq!(
-            extract_message(r#"{"MESSAGE":"hello world"}"#).as_deref(),
-            Some("hello world")
-        );
-    }
-
-    #[test]
     fn extract_blocked_ip_empty_src_returns_none() {
         // `SRC=` immediately followed by whitespace yields an empty IP slice,
         // hitting the `if ip.is_empty()` -> None branch.
         let msg = "[UFW BLOCK] IN=eth0 SRC= DST=10.0.0.1";
         assert!(extract_blocked_ip(msg).is_none());
-    }
-
-    #[tokio::test]
-    async fn drain_journalctl_json_stops_when_receiver_dropped() {
-        // Dropping the receiver makes `out_tx.send(..).await` fail, which must
-        // break the loop early but still return Ok(()).
-        let input = concat!(
-            r#"{"MESSAGE":"Failed password for root from 1.2.3.4 port 22 ssh2"}"#,
-            "\n",
-            r#"{"MESSAGE":"Failed password for root from 5.6.7.8 port 22 ssh2"}"#,
-            "\n",
-        );
-        let (tx, rx) = mpsc::channel::<AuthAttempt>(1);
-        drop(rx);
-        let reader = BufReader::new(input.as_bytes());
-        // Must not error even though the send side fails.
-        drain_journalctl_json(reader, tx).await.unwrap();
     }
 
     #[tokio::test]

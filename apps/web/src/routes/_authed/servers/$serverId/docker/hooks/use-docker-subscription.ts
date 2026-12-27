@@ -12,9 +12,7 @@ export function useDockerSubscription(serverId: string, enabled = true): void {
     send({ type: 'docker_subscribe', server_id: serverId })
 
     return () => {
-      if (enabled && connectionState === 'connected') {
-        send({ type: 'docker_unsubscribe', server_id: serverId })
-      }
+      send({ type: 'docker_unsubscribe', server_id: serverId })
     }
   }, [connectionState, enabled, send, serverId])
 }

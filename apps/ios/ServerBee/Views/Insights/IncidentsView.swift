@@ -72,10 +72,10 @@ struct IncidentsView: View {
             IncidentUpdateSheet(incident: incident, actions: actions)
         }
         .sheet(isPresented: $showCreateMaintenance, onDismiss: reload) {
-            MaintenanceFormSheet(editing: nil, actions: maintenanceActions, onSaved: reload)
+            MaintenanceFormSheet(editing: nil, actions: maintenanceActions)
         }
         .sheet(item: $maintenanceEditTarget, onDismiss: reload) { maintenance in
-            MaintenanceFormSheet(editing: maintenance, actions: maintenanceActions, onSaved: reload)
+            MaintenanceFormSheet(editing: maintenance, actions: maintenanceActions)
         }
         .confirmationDialog(
             String(localized: "Delete this maintenance window?"),

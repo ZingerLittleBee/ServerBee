@@ -5,7 +5,7 @@ import type { RefObject } from 'react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { cn } from '@/lib/utils'
-import { type SpringConfig, useChartConfig } from '../chart-config-context'
+import { DEFAULT_CHART_CONFIG, type SpringConfig } from '../chart-config-context'
 import { chartCssVars } from '../chart-context'
 
 export interface TooltipBoxProps {
@@ -36,7 +36,7 @@ export interface TooltipBoxProps {
   offset?: number
   /** Inline styles for the inner tooltip panel. */
   panelStyle?: React.CSSProperties
-  /** Per-chart override; falls back to `ChartConfigProvider.tooltipBoxSpring`. */
+  /** Per-chart override; falls back to `DEFAULT_CHART_CONFIG.tooltipBoxSpring`. */
   springConfig?: SpringConfig
   /** Override top position (bypasses internal calculation) */
   top?: number | ReturnType<typeof useSpring>
@@ -87,8 +87,7 @@ function TooltipBoxInner({
 }: Omit<TooltipBoxProps, 'visible' | 'containerRef'> & {
   container: HTMLElement
 }) {
-  const { tooltipBoxSpring } = useChartConfig()
-  const effectiveSpring = springConfig ?? tooltipBoxSpring
+  const effectiveSpring = springConfig ?? DEFAULT_CHART_CONFIG.tooltipBoxSpring
 
   const tooltipRef = useRef<HTMLDivElement>(null)
   const tooltipWidthRef = useRef(180)

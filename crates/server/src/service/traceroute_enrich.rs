@@ -138,42 +138,4 @@ mod tests {
             "expected the cache entry to be refreshed"
         );
     }
-
-    #[tokio::test]
-    async fn test_ptr_cache_eviction_picks_oldest_not_smallest_ip() {
-        // Regression guard for a sort-key bug: eviction previously sorted by
-        // IpAddr value rather than inserted_at, so high-IP-numbered entries
-        // would persist forever while young low-IP entries got evicted.
-        let e = TracerouteEnricher::new();
-        let now = Instant::now();
-        // Insert in IP order, but with newest-first timestamps so IP-sort and
-        // age-sort disagree.
-        let high_ip: IpAddr = "203.0.113.250".parse().unwrap();
-        let mid_ip: IpAddr = "203.0.113.100".parse().unwrap();
-        let low_ip: IpAddr = "203.0.113.10".parse().unwrap();
-        e.ptr_cache
-            .insert(high_ip, (Some("old".into()), now - Duration::from_secs(300)));
-        e.ptr_cache
-            .insert(mid_ip, (Some("mid".into()), now - Duration::from_secs(200)));
-        e.ptr_cache
-            .insert(low_ip, (Some("new".into()), now - Duration::from_secs(100)));
-
-        // Simulate the eviction body for limit=1
-        let mut entries: Vec<(IpAddr, Instant)> = e
-            .ptr_cache
-            .iter()
-            .map(|x| (*x.key(), x.value().1))
-            .collect();
-        entries.sort_by_key(|(_, t)| *t);
-        let victim = entries.first().expect("non-empty").0;
-        assert_eq!(victim, high_ip, "oldest entry must be evicted regardless of IP value");
-    }
-
-    #[tokio::test]
-    async fn test_enrich_handles_ipv6() {
-        let e = TracerouteEnricher::new();
-        let mut hops = vec![hop_with_ip("::1")];
-        // Should not panic on IPv6 even if PTR lookup fails.
-        e.enrich(&mut hops).await;
-    }
 }

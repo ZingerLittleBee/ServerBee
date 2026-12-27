@@ -1,7 +1,7 @@
 'use client'
 
 import type { FeatureCollection, Geometry } from 'geojson'
-import { createContext, type ReactNode, useContext, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { feature } from 'topojson-client'
 import type { GeometryCollection, Topology } from 'topojson-specification'
 
@@ -58,42 +58,6 @@ function fetchWorldData(): Promise<FeatureCollection<Geometry, CountryProperties
   })()
 
   return globalFetchPromise
-}
-
-interface WorldDataContextValue {
-  isLoading: boolean
-  worldData: FeatureCollection<Geometry, CountryProperties> | null
-}
-
-const WorldDataContext = createContext<WorldDataContextValue>({
-  worldData: null,
-  isLoading: true
-})
-
-export function WorldDataProvider({ children }: { children: ReactNode }) {
-  const [worldData, setWorldData] = useState<FeatureCollection<Geometry, CountryProperties> | null>(
-    globalWorldDataCache
-  )
-  const [isLoading, setIsLoading] = useState(!globalWorldDataCache)
-
-  useEffect(() => {
-    if (globalWorldDataCache) {
-      setWorldData(globalWorldDataCache)
-      setIsLoading(false)
-      return
-    }
-
-    fetchWorldData().then((data) => {
-      setWorldData(data)
-      setIsLoading(false)
-    })
-  }, [])
-
-  return <WorldDataContext.Provider value={{ worldData, isLoading }}>{children}</WorldDataContext.Provider>
-}
-
-export function useWorldData() {
-  return useContext(WorldDataContext)
 }
 
 // Standalone hook for components that don't have the provider

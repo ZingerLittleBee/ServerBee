@@ -1,6 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Download, Globe2, RefreshCw } from 'lucide-react'
-import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { SettingsRow } from '@/components/settings/settings-row'
@@ -76,7 +75,6 @@ export function GeoIpRow() {
   const installed = status?.installed ?? false
   const isCustom = status?.source === 'custom'
   const isPending = downloadMutation.isPending
-  const download = downloadMutation.mutate
 
   let buttonLabel = t('geoip.download')
   if (isPending) {
@@ -84,22 +82,17 @@ export function GeoIpRow() {
   } else if (installed) {
     buttonLabel = t('geoip.update')
   }
-  const action = useMemo(() => {
-    if (isCustom) {
-      return null
-    }
-    return (
-      <Button disabled={isPending} onClick={() => download()} size="sm" variant="outline">
-        {installed ? (
-          <RefreshCw className={`mr-1.5 size-4 ${isPending ? 'animate-spin' : ''}`} />
-        ) : (
-          <Download className="mr-1.5 size-4" />
-        )}
-        {buttonLabel}
-      </Button>
-    )
-  }, [buttonLabel, download, installed, isCustom, isPending])
-  const meta = useMemo(() => (isLoading ? GEOIP_LOADING_META : metaText(status, t)), [isLoading, status, t])
+  const action = isCustom ? null : (
+    <Button disabled={isPending} onClick={() => downloadMutation.mutate()} size="sm" variant="outline">
+      {installed ? (
+        <RefreshCw className={`mr-1.5 size-4 ${isPending ? 'animate-spin' : ''}`} />
+      ) : (
+        <Download className="mr-1.5 size-4" />
+      )}
+      {buttonLabel}
+    </Button>
+  )
+  const meta = isLoading ? GEOIP_LOADING_META : metaText(status, t)
 
   // CC BY 4.0 attribution for the bundled DB-IP Lite download. Hidden when the
   // operator points at their own MMDB, which may carry different terms.

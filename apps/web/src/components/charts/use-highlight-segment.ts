@@ -2,13 +2,13 @@
 
 import { useSpring } from 'motion/react'
 import { useMemo, useRef } from 'react'
-import { useChartConfig } from './chart-config-context'
+import { DEFAULT_CHART_CONFIG } from './chart-config-context'
 import { useChartHover, useChartStable } from './chart-context'
 import { computeSegmentBounds, INACTIVE_SEGMENT } from './highlight-segment-bounds'
 
 // Hover-highlight band for `line.tsx` and `area.tsx`. Computes the segment
 // bounds and springs its x/width; `<HighlightSegment>` renders the clipped
-// re-stroke. Spring tuning comes from `ChartConfigProvider.highlightSpring`.
+// re-stroke. Spring tuning comes from `DEFAULT_CHART_CONFIG.highlightSpring`.
 // Stable + hover slices are read separately so callers can see the exact
 // subscription surface (anything calling this hook will re-render on hover).
 
@@ -25,7 +25,7 @@ export interface HighlightSegmentResult {
 export function useHighlightSegment({ enabled = true }: { enabled?: boolean } = {}): HighlightSegmentResult {
   const { data, xScale, xAccessor } = useChartStable()
   const { tooltipData, selection } = useChartHover()
-  const { highlightSpring } = useChartConfig()
+  const { highlightSpring } = DEFAULT_CHART_CONFIG
 
   const bounds = useMemo(
     () => (enabled ? computeSegmentBounds(data, xScale, xAccessor, tooltipData, selection) : INACTIVE_SEGMENT),

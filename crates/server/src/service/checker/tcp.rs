@@ -118,6 +118,8 @@ mod tests {
         // SSRF guard: loopback is never a valid monitoring target.
         let result = check("127.0.0.1:80", &json!({ "timeout": 2 })).await;
         assert!(!result.success);
+        assert_eq!(result.latency, None);
+        assert_eq!(result.detail, json!({ "connected": false }));
         assert!(
             result.error.unwrap_or_default().contains("SSRF guard"),
             "loopback should be rejected by the SSRF guard"
@@ -147,6 +149,8 @@ mod tests {
     async fn test_tcp_invalid_target() {
         let result = check("no-port-here", &json!({})).await;
         assert!(!result.success);
+        assert_eq!(result.latency, None);
+        assert_eq!(result.detail, json!({ "connected": false }));
         assert!(
             result
                 .error
@@ -163,23 +167,4 @@ mod tests {
             Some(("db.internal.example.com".to_string(), 5432))
         );
     }
-
-    #[tokio::test]
-    async fn test_tcp_invalid_target_detail_reports_not_connected() {
-        // The invalid-target branch sets a connected:false detail payload.
-        let result = check("garbage", &json!({})).await;
-        assert!(!result.success);
-        assert_eq!(result.latency, None);
-        assert_eq!(result.detail, json!({ "connected": false }));
-    }
-
-    #[tokio::test]
-    async fn test_tcp_loopback_detail_and_no_latency() {
-        // SSRF-rejected targets report no latency and a not-connected detail.
-        let result = check("127.0.0.1:80", &json!({ "timeout": 2 })).await;
-        assert!(!result.success);
-        assert_eq!(result.latency, None);
-        assert_eq!(result.detail, json!({ "connected": false }));
-    }
-
 }

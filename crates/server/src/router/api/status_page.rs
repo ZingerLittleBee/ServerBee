@@ -41,7 +41,7 @@ pub fn write_router() -> Router<Arc<AppState>> {
 pub async fn get_status_page(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ApiResponse<status_page::Model>>, AppError> {
-    let page = StatusPageService::get_singleton(&state.db).await?;
+    let page = crate::service::public_status::load_config(&state.db).await?;
     ok(page)
 }
 

@@ -67,11 +67,7 @@ async fn run_log_stream(
                         message: msg,
                     });
 
-                    if batch.len() >= LOG_BATCH_SIZE {
-                        flush_batch(session_id, &mut batch, agent_tx).await;
-                    } else {
-                        batch_started = Instant::now();
-                    }
+                    batch_started = Instant::now();
                 }
                 Some(Err(e)) => return Err(e.into()),
                 None => return Ok(()),
@@ -101,23 +97,17 @@ async fn run_log_stream(
                         }
                     }
                     Some(Err(e)) => {
-                        if !batch.is_empty() {
-                            flush_batch(session_id, &mut batch, agent_tx).await;
-                        }
+                        flush_batch(session_id, &mut batch, agent_tx).await;
                         return Err(e.into());
                     }
                     None => {
-                        if !batch.is_empty() {
-                            flush_batch(session_id, &mut batch, agent_tx).await;
-                        }
+                        flush_batch(session_id, &mut batch, agent_tx).await;
                         return Ok(());
                     }
                 }
             }
             _ = &mut timeout => {
-                if !batch.is_empty() {
-                    flush_batch(session_id, &mut batch, agent_tx).await;
-                }
+                flush_batch(session_id, &mut batch, agent_tx).await;
             }
         }
     }
@@ -246,55 +236,5 @@ mod tests {
         // Must not panic even though the channel is closed.
         flush_batch("sess-closed", &mut batch, &tx).await;
         assert!(batch.is_empty(), "batch is still drained on send failure");
-    }
-
-    #[test]
-    fn test_parse_and_split_pipeline_matches_stream_path() {
-        // Mirrors the run_log_stream hot path: parse the daemon frame, then split
-        // the timestamp. This covers the same composition without a live stream.
-        let out = LogOutput::StdErr {
-            message: b"2026-03-18T10:00:00.000000000Z boom".to_vec().into(),
-        };
-        let (stream_name, message) = parse_log_output(&out);
-        let (timestamp, msg) = split_timestamp(&message);
-        let entry = DockerLogEntry {
-            timestamp,
-            stream: stream_name,
-            message: msg,
-        };
-        assert_eq!(entry.stream, "stderr", "stderr frame maps to stderr stream");
-        assert_eq!(
-            entry.timestamp.as_deref(),
-            Some("2026-03-18T10:00:00.000000000Z"),
-            "embedded timestamp is split out of the decoded frame"
-        );
-        assert_eq!(
-            entry.message, "boom",
-            "trailing payload becomes the message"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_flush_batch_empty_batch_sends_empty_entries() {
-        // Flushing an already-empty batch still emits a DockerLog with no entries.
-        let (tx, mut rx) = mpsc::channel::<AgentMessage>(1);
-        let mut batch: Vec<DockerLogEntry> = Vec::new();
-
-        flush_batch("sess-empty", &mut batch, &tx).await;
-
-        let received = rx.recv().await.expect("a message must still be delivered");
-        match received {
-            AgentMessage::DockerLog {
-                session_id,
-                entries,
-            } => {
-                assert_eq!(session_id, "sess-empty", "session id is still propagated");
-                assert!(
-                    entries.is_empty(),
-                    "no entries are carried for an empty batch"
-                );
-            }
-            other => panic!("expected DockerLog message, got {other:?}"),
-        }
     }
 }

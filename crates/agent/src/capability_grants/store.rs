@@ -237,5 +237,4 @@ mod tests {
         assert_eq!(store.records().count(), 0);
         assert_eq!(store.active_bits(0, CAP_DEFAULT), 0);
     }
-
 }

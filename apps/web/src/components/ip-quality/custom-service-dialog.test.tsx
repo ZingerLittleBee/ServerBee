@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { UnlockService } from '@/lib/ip-quality-types'
 
@@ -119,9 +119,9 @@ describe('CustomServiceDialog submission', () => {
 
     const name = screen.getByLabelText('Name')
     name.focus()
-    fireInput(name, 'My New Service')
+    fireEvent.change(name, { target: { value: 'My New Service' } })
     const url = screen.getByLabelText('URL')
-    fireInput(url, 'https://new.example.com')
+    fireEvent.change(url, { target: { value: 'https://new.example.com' } })
 
     screen.getByRole('button', { name: 'Create' }).click()
 
@@ -158,10 +158,3 @@ describe('CustomServiceDialog submission', () => {
     expect(payload.headers).toEqual([['X-Test', 'abc']])
   })
 })
-
-// React's controlled inputs need the native value setter to register changes.
-function fireInput(element: HTMLElement, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set
-  setter?.call(element, value)
-  element.dispatchEvent(new Event('input', { bubbles: true }))
-}

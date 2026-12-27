@@ -2,28 +2,11 @@
 
 import { ParentSize } from '@visx/responsive'
 import type { Transition } from 'motion/react'
-import {
-  Children,
-  type CSSProperties,
-  isValidElement,
-  type ReactNode,
-  useCallback,
-  useMemo,
-  useRef,
-  useState
-} from 'react'
+import { Children, type CSSProperties, isValidElement, type ReactNode, useMemo, useRef } from 'react'
 import { cn } from '@/lib/utils'
 import { Area, type AreaProps } from './area'
 import type { LineConfig, Margin } from './chart-context'
-import { ChartLoadingLabel } from './chart-loading-label'
-import {
-  type ChartPhase,
-  type ChartStatus,
-  DEFAULT_CHART_STATUS,
-  DEFAULT_Y_DOMAIN_TWEEN_MS,
-  resolveRestingChartPhase
-} from './chart-phase'
-import { PatternArea } from './pattern-area'
+import { type ChartPhase, type ChartStatus, DEFAULT_CHART_STATUS, DEFAULT_Y_DOMAIN_TWEEN_MS } from './chart-phase'
 import { TimeSeriesChartInner } from './time-series-chart-shell'
 import type { YDomain } from './y-domain-utils'
 
@@ -42,8 +25,6 @@ export interface AreaChartProps {
   data: Record<string, unknown>[]
   /** Motion enter transition (spring or cubic-bezier tween). */
   enterTransition?: Transition
-  /** Centered shimmer label while loading. */
-  loadingLabel?: string
   /** Chart margins */
   margin?: Partial<Margin>
   /** Fires when the internal chart phase changes (e.g. OG capture readiness). */
@@ -87,11 +68,10 @@ function extractAreaConfigs(children: ReactNode): LineConfig[] {
     const componentName = typeof child.type === 'function' ? childType.displayName || childType.name || '' : ''
 
     const props = child.props as AreaProps | undefined
-    const isPatternArea = componentName === 'PatternArea' || child.type === PatternArea
     const isAreaComponent =
       componentName === 'Area' ||
       child.type === Area ||
-      (props && typeof props.dataKey === 'string' && props.dataKey.length > 0 && !isPatternArea)
+      (props && typeof props.dataKey === 'string' && props.dataKey.length > 0)
 
     if (isAreaComponent && props?.dataKey) {
       configs.push({
@@ -115,9 +95,8 @@ interface ChartInnerProps {
   data: Record<string, unknown>[]
   enterTransition?: Transition
   height: number
-  loadingLabel?: string
   margin: Margin
-  onPhaseChange: (phase: ChartPhase) => void
+  onPhaseChange?: (phase: ChartPhase) => void
   revealSignature?: string
   tweenYDomainOnXDomainChange?: boolean
   width: number
@@ -140,7 +119,6 @@ function ChartInner({
   enterTransition,
   revealSignature,
   chartStatus,
-  loadingLabel,
   yDomainTweenDuration,
   yDomainTween,
   yDomain,
@@ -164,7 +142,6 @@ function ChartInner({
       enterTransition={enterTransition}
       height={height}
       lines={lines}
-      loadingLabel={loadingLabel}
       margin={margin}
       onPhaseChange={onPhaseChange}
       revealSignature={revealSignature}
@@ -193,7 +170,6 @@ export function AreaChart({
   aspectRatio = '2 / 1',
   className = '',
   status = DEFAULT_CHART_STATUS,
-  loadingLabel,
   yDomainTweenDuration = DEFAULT_Y_DOMAIN_TWEEN_MS,
   yDomainTween = true,
   yDomain,
@@ -206,22 +182,6 @@ export function AreaChart({
 }: AreaChartProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const margin = { ...DEFAULT_MARGIN, ...marginProp }
-  const [chartPhase, setChartPhase] = useState<ChartPhase>(() => resolveRestingChartPhase(status))
-  const handlePhaseChange = useCallback(
-    (phase: ChartPhase) => {
-      setChartPhase(phase)
-      onPhaseChange?.(phase)
-    },
-    [onPhaseChange]
-  )
-
-  const showLoadingLabel = Boolean(
-    loadingLabel?.trim() &&
-      (chartPhase === 'loading' ||
-        chartPhase === 'exiting' ||
-        chartPhase === 'gridTweenReady' ||
-        chartPhase === 'revealingLoading')
-  )
 
   return (
     <div
@@ -239,9 +199,8 @@ export function AreaChart({
             data={data}
             enterTransition={enterTransition}
             height={height}
-            loadingLabel={loadingLabel}
             margin={margin}
-            onPhaseChange={handlePhaseChange}
+            onPhaseChange={onPhaseChange}
             revealSignature={revealSignature}
             tweenYDomainOnXDomainChange={tweenYDomainOnXDomainChange}
             width={width}
@@ -256,7 +215,6 @@ export function AreaChart({
           </ChartInner>
         )}
       </ParentSize>
-      {showLoadingLabel ? <ChartLoadingLabel exiting={chartPhase !== 'loading'} text={loadingLabel} /> : null}
     </div>
   )
 }

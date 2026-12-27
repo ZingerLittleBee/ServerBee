@@ -22,7 +22,8 @@ function OnboardingPage() {
   const queryClient = useQueryClient()
   const { user, isLoading, isAuthenticated } = useAuth()
 
-  const [username, setUsername] = useState('')
+  const [usernameDraft, setUsernameDraft] = useState<string | null>(null)
+  const username = usernameDraft ?? user?.username ?? ''
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -43,12 +44,6 @@ function OnboardingPage() {
       })
     }
   }, [isLoading, isAuthenticated, user, navigate])
-
-  useEffect(() => {
-    if (user?.username) {
-      setUsername(user.username)
-    }
-  }, [user?.username])
 
   if (isLoading || !isAuthenticated || user?.must_change_password !== true) {
     return (
@@ -109,7 +104,7 @@ function OnboardingPage() {
               <Input
                 autoComplete="username"
                 id="username"
-                onChange={(e) => setUsername(e.target.value)}
+                onChange={(e) => setUsernameDraft(e.target.value)}
                 spellCheck={false}
                 type="text"
                 value={username}

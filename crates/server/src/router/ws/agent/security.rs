@@ -74,7 +74,6 @@ pub(super) async fn on_unlock_results(
     server_id: &str,
     egress_ip: String,
     results: Vec<UnlockResultData>,
-    checked_at: chrono::DateTime<chrono::Utc>,
 ) {
     use serverbee_common::constants::CAP_IP_QUALITY;
     if !gate_inbound_data(state, server_id, CAP_IP_QUALITY, "ip_quality_results_denied").await {
@@ -143,10 +142,6 @@ pub(super) async fn on_unlock_results(
                 unlock_results: results,
                 ip_quality: Some(snapshot),
             });
-
-            // checked_at is part of the protocol message but the server uses
-            // its own Utc::now() for timestamps (the agent's clock may differ).
-            let _ = checked_at;
         })
         .await;
 

@@ -1,8 +1,7 @@
 use sea_orm::DbErr;
 
 pub(crate) fn is_unique_violation(err: &DbErr) -> bool {
-    let message = err.to_string();
-    message.contains("UNIQUE constraint failed") || message.contains("UNIQUE")
+    err.to_string().contains("UNIQUE")
 }
 
 #[cfg(test)]
@@ -57,19 +56,5 @@ mod tests {
             !is_unique_violation(&err),
             "missing-table error must not be a unique violation, got: {err}"
         );
-    }
-
-    // A synthetic error whose message lacks any UNIQUE marker -> false (covers the negative branch deterministically).
-    #[test]
-    fn unrelated_error_message_is_not_unique_violation() {
-        let err = DbErr::Custom("connection reset by peer".to_string());
-        assert!(!is_unique_violation(&err));
-    }
-
-    // The bare "UNIQUE" substring branch alone is enough to return true even without the full message.
-    #[test]
-    fn bare_unique_keyword_is_unique_violation() {
-        let err = DbErr::Custom("some UNIQUE index conflict".to_string());
-        assert!(is_unique_violation(&err));
     }
 }

@@ -484,26 +484,6 @@ mod tests {
     }
 
     #[test]
-    fn capabilities_allow_deny_lists_parse_from_toml() {
-        let c: AgentConfig = figment::Figment::new()
-            .merge(figment::providers::Toml::string(
-                r#"
-server_url = "ws://localhost:9527"
-[capabilities]
-allow = ["terminal", "exec"]
-deny = ["docker"]
-"#,
-            ))
-            .extract()
-            .expect("AgentConfig with capability lists");
-        assert_eq!(c.capabilities.allow, vec!["terminal", "exec"]);
-        assert_eq!(c.capabilities.deny, vec!["docker"]);
-        // Unspecified fields fall back to defaults.
-        assert_eq!(c.capabilities.temporary_max_duration, "24h");
-        assert_eq!(c.capabilities.state_dir, "/var/lib/serverbee");
-    }
-
-    #[test]
     fn capabilities_grants_path_uses_custom_state_dir() {
         let c = CapabilitiesConfig {
             state_dir: "/srv/state".to_string(),
@@ -593,5 +573,4 @@ token = "from-toml"
             assert!(!AgentConfig::token_env_override_present());
         });
     }
-
 }

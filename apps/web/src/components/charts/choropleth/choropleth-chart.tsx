@@ -19,7 +19,6 @@ import {
   type ZoomInstance
 } from './choropleth-context'
 import { ChoroplethFeature as ChoroplethFeatureLayer } from './choropleth-feature'
-import { ChoroplethGraticule as ChoroplethGraticuleLayer } from './choropleth-graticule'
 import { ChoroplethTooltip as ChoroplethTooltipLayer } from './choropleth-tooltip'
 
 export interface ChoroplethChartProps {
@@ -29,7 +28,7 @@ export interface ChoroplethChartProps {
   aspectRatio?: string
   /** Center coordinates [longitude, latitude]. Default: [0, 20] */
   center?: [number, number]
-  /** Child components (ChoroplethFeature, ChoroplethGraticule, ChoroplethTooltip) */
+  /** Child components (ChoroplethFeature, ChoroplethTooltip) */
   children: ReactNode
   /** Additional class name for the container */
   className?: string
@@ -58,9 +57,9 @@ export interface ChoroplethChartProps {
 const DEFAULT_MARGIN: Margin = { top: 0, right: 0, bottom: 0, left: 0 }
 
 // Known SVG component displayNames
-const SVG_COMPONENT_NAMES = new Set(['ChoroplethFeature', 'ChoroplethGraticule', 'ChoroplethTooltip'])
+const SVG_COMPONENT_NAMES = new Set(['ChoroplethFeature', 'ChoroplethTooltip'])
 
-const SVG_COMPONENT_TYPES = new Set([ChoroplethFeatureLayer, ChoroplethGraticuleLayer, ChoroplethTooltipLayer])
+const SVG_COMPONENT_TYPES = new Set([ChoroplethFeatureLayer, ChoroplethTooltipLayer])
 
 function resolveComponentType(type: unknown): unknown {
   if (typeof type === 'object' && type !== null && 'type' in type && (type as { type?: unknown }).type) {
@@ -230,15 +229,12 @@ const ChoroplethMercatorContent = memo(function ChoroplethMercatorContent({
   overlayChildren,
   zoom
 }: ChoroplethMercatorContentProps) {
-  const featurePaths = data.features.map((feature) => mercator.path(feature) ?? null) as (string | null)[]
+  const featurePaths = useMemo(
+    () => data.features.map((feature) => mercator.path(feature) ?? null) as (string | null)[],
+    [data.features, mercator]
+  )
 
   const pathGenerator = useCallback((feature: ChoroplethFeature) => mercator.path(feature) ?? undefined, [mercator])
-
-  const rawPathGenerator = useCallback(
-    // biome-ignore lint/suspicious/noExplicitAny: GeoJSON types are complex
-    (geo: any) => mercator.path(geo),
-    [mercator]
-  )
 
   const projectPoint = useCallback(
     (coords: [number, number]): [number, number] | null => {
@@ -257,7 +253,6 @@ const ChoroplethMercatorContent = memo(function ChoroplethMercatorContent({
       featureCollection: data,
       featurePaths,
       pathGenerator,
-      rawPathGenerator,
       projectPoint,
       width,
       height,
@@ -283,14 +278,15 @@ const ChoroplethMercatorContent = memo(function ChoroplethMercatorContent({
       margin,
       pathGenerator,
       projectPoint,
-      rawPathGenerator,
       revealEpoch,
       width
     ]
   )
 
+  const zoomValue = useMemo(() => ({ zoom: zoom ?? null }), [zoom])
+
   return (
-    <ChoroplethZoomContext.Provider value={{ zoom: zoom ?? null }}>
+    <ChoroplethZoomContext.Provider value={zoomValue}>
       <ChoroplethStableProvider value={stableValue}>
         <ChoroplethInteractionShell>
           <div className="relative h-full w-full" ref={containerRef}>
@@ -429,7 +425,15 @@ export function ChoroplethChart({
   className = '',
   children
 }: ChoroplethChartProps) {
-  const margin = { ...DEFAULT_MARGIN, ...marginProp }
+  const margin = useMemo<Margin>(
+    () => ({
+      top: marginProp?.top ?? DEFAULT_MARGIN.top,
+      right: marginProp?.right ?? DEFAULT_MARGIN.right,
+      bottom: marginProp?.bottom ?? DEFAULT_MARGIN.bottom,
+      left: marginProp?.left ?? DEFAULT_MARGIN.left
+    }),
+    [marginProp?.top, marginProp?.right, marginProp?.bottom, marginProp?.left]
+  )
 
   return (
     <div className={cn('relative w-full', className)} style={{ aspectRatio }}>

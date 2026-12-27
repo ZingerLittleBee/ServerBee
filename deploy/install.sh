@@ -741,12 +741,6 @@ detect_init() {
     fi
 }
 
-# Back-compat predicate used by legacy-layout migration (legacy installs were
-# always systemd).
-has_systemd() {
-    [ "$INIT" = systemd ]
-}
-
 # ─── Legacy layout migration ──────────────────────────────────────────────────
 migrate_legacy_layout() {
     [ -f "$META_FILE" ] && return 0
@@ -788,7 +782,7 @@ migrate_legacy_layout() {
         sed_inplace "s#${LEGACY_DATA_DIR}#${DATA_DIR}#g" "${CONFIG_DIR}/server.toml" 2>/dev/null || true
     fi
 
-    if has_systemd; then
+    if [ "$INIT" = systemd ]; then
         for comp in server agent; do
             svc="serverbee-${comp}"
             unit="/etc/systemd/system/${svc}.service"
@@ -3343,10 +3337,7 @@ cmd_install() {
                 printf '%s' "$(trp server_url_prompt "$default_server_url")"; prompt_read SERVER_URL
                 SERVER_URL="${SERVER_URL:-$default_server_url}"
             fi
-            while [ -z "$SERVER_URL" ]; do
-                if [ "$YES" = true ]; then error "--server-url is required for agent installation"; fi
-                printf '%s' "$(trp server_url_prompt "http://$(get_local_ip):9527")"; prompt_read SERVER_URL
-            done
+            if [ -z "$SERVER_URL" ]; then error "--server-url is required for agent installation"; fi
             while [ -z "$ENROLLMENT_CODE" ]; do
                 if [ "$YES" = true ]; then error "--enrollment-code is required for agent installation (generate a one-time code in Servers → Add Server)"; fi
                 printf '%s' "$(tr_text enrollment_prompt)"; prompt_read ENROLLMENT_CODE
@@ -4014,14 +4005,8 @@ toml_set() {
 
     case "$dotted_key" in
         *.*)
-            section="${dotted_key%%.*}"
-            key="${dotted_key#*.}"
-            case "$key" in
-                *.*)
-                    section="${dotted_key%.*}"
-                    key="${dotted_key##*.}"
-                    ;;
-            esac
+            section="${dotted_key%.*}"
+            key="${dotted_key##*.}"
             ;;
         *)
             key="$dotted_key"

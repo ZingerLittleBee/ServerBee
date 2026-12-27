@@ -95,17 +95,9 @@ export interface ChartHoverContextValue {
   /** Index of currently hovered bar */
   hoveredBarIndex?: number | null
 
-  // Candlestick hover (optional - only present in CandlestickChart)
-  /** Index of currently hovered candle */
-  hoveredCandleIndex?: number | null
-
   // Selection state (optional - only present when useChartInteraction is used)
   /** Current drag/pinch selection range */
   selection?: ChartSelection | null
-  /** Setter for hovered bar index */
-  setHoveredBarIndex?: (index: number | null) => void
-  /** Setter for hovered candle index */
-  setHoveredCandleIndex?: (index: number | null) => void
   setTooltipData: Dispatch<SetStateAction<TooltipData | null>>
   // Tooltip state
   tooltipData: TooltipData | null
@@ -131,22 +123,6 @@ export interface ChartContextValue extends ChartHoverContextValue {
   // Column width for spacing calculations
   columnWidth: number
 
-  // ComposedChart + SeriesBar (optional)
-  /** `SeriesBar` dataKeys in tree order, for grouped columns at each x */
-  composedBarDataKeys?: string[]
-  /** Gap between grouped `SeriesBar` columns in px. */
-  composedBarGap?: number
-  /** Target bar width in px (Recharts `barSize` style). */
-  composedBarSize?: number
-  /** Max bar width in px (Recharts `maxBarSize`). */
-  composedMaxBarSize?: number
-  /** When true, `SeriesBar` segments stack in child order at each x. */
-  composedStacked?: boolean
-  /** Vertical gap in px between stacked `SeriesBar` segments. Default: 0 */
-  composedStackGap?: number
-  /** Per-row cumulative offsets for stacked `SeriesBar` (data index → dataKey → offset). */
-  composedStackOffsets?: Map<number, Map<string, number>>
-
   // Container ref for portals
   containerRef: RefObject<HTMLDivElement | null>
   // Data
@@ -165,8 +141,6 @@ export interface ChartContextValue extends ChartHoverContextValue {
 
   // Line configurations (extracted from children)
   lines: LineConfig[]
-  /** Centered label while `chartPhase` shows loading chrome. */
-  loadingLabel?: string
   margin: Margin
   /** Fired when a one-shot loading pulse (exit / enter) completes. */
   notifyLoadingPulseComplete?: () => void
@@ -179,8 +153,6 @@ export interface ChartContextValue extends ChartHoverContextValue {
   renderData: Record<string, unknown>[]
   /** Increments when enter animation should replay. */
   revealEpoch?: number
-  /** Squares variant — snap tooltip to top square and size ring dots. */
-  squareSnap?: { squareGap: number; groupGap?: number; fit?: boolean }
   /** Whether bars are stacked */
   stacked?: boolean
   /** Stack offsets: Map of data index -> Map of dataKey -> cumulative offset */
@@ -246,7 +218,6 @@ export function ChartProvider({ children, value }: { children: ReactNode; value:
       referenceAreas: value.referenceAreas,
       chartPhase: value.chartPhase,
       chartStatus: value.chartStatus,
-      loadingLabel: value.loadingLabel,
       yDomainTweenDuration: value.yDomainTweenDuration,
       yDomainSkeletonByAxis: value.yDomainSkeletonByAxis,
       yDomainTargetByAxis: value.yDomainTargetByAxis,
@@ -265,14 +236,7 @@ export function ChartProvider({ children, value }: { children: ReactNode; value:
       barXAccessor: value.barXAccessor,
       orientation: value.orientation,
       stacked: value.stacked,
-      stackOffsets: value.stackOffsets,
-      composedBarDataKeys: value.composedBarDataKeys,
-      composedBarSize: value.composedBarSize,
-      composedMaxBarSize: value.composedMaxBarSize,
-      composedBarGap: value.composedBarGap,
-      composedStacked: value.composedStacked,
-      composedStackOffsets: value.composedStackOffsets,
-      composedStackGap: value.composedStackGap
+      stackOffsets: value.stackOffsets
     }),
     [
       value.data,
@@ -291,7 +255,6 @@ export function ChartProvider({ children, value }: { children: ReactNode; value:
       value.referenceAreas,
       value.chartPhase,
       value.chartStatus,
-      value.loadingLabel,
       value.yDomainTweenDuration,
       value.yDomainSkeletonByAxis,
       value.yDomainTargetByAxis,
@@ -310,14 +273,7 @@ export function ChartProvider({ children, value }: { children: ReactNode; value:
       value.barXAccessor,
       value.orientation,
       value.stacked,
-      value.stackOffsets,
-      value.composedBarDataKeys,
-      value.composedBarSize,
-      value.composedMaxBarSize,
-      value.composedBarGap,
-      value.composedStacked,
-      value.composedStackOffsets,
-      value.composedStackGap
+      value.stackOffsets
     ]
   )
 
@@ -327,21 +283,9 @@ export function ChartProvider({ children, value }: { children: ReactNode; value:
       setTooltipData: value.setTooltipData,
       selection: value.selection,
       clearSelection: value.clearSelection,
-      hoveredBarIndex: value.hoveredBarIndex,
-      setHoveredBarIndex: value.setHoveredBarIndex,
-      hoveredCandleIndex: value.hoveredCandleIndex,
-      setHoveredCandleIndex: value.setHoveredCandleIndex
+      hoveredBarIndex: value.hoveredBarIndex
     }),
-    [
-      value.tooltipData,
-      value.setTooltipData,
-      value.selection,
-      value.clearSelection,
-      value.hoveredBarIndex,
-      value.setHoveredBarIndex,
-      value.hoveredCandleIndex,
-      value.setHoveredCandleIndex
-    ]
+    [value.tooltipData, value.setTooltipData, value.selection, value.clearSelection, value.hoveredBarIndex]
   )
 
   return (

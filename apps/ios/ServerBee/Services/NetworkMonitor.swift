@@ -21,9 +21,4 @@ final class NetworkMonitor: @unchecked Sendable {
         }
         monitor.start(queue: queue)
     }
-
-    /// Stop monitoring. Safe to call multiple times.
-    func stop() {
-        monitor.cancel()
-    }
 }

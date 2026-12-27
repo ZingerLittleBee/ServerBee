@@ -41,8 +41,6 @@ export function buildYScalesForLines({
   resolveDomain
 }: {
   lines: LineConfig[]
-  /** Passed by callers; domain is resolved via `resolveDomain`. */
-  data?: Record<string, unknown>[]
   innerHeight: number
   resolveDomain: (dataKeys: string[]) => [number, number]
 }): Record<string, YScale> {
@@ -99,9 +97,4 @@ export function buildYScalesFromDomains({
   }
 
   return scales
-}
-
-/** Single-axis charts (bar, scatter, candlestick, live line). */
-export function wrapSingleYScale(yScale: YScale): Record<string, YScale> {
-  return { [DEFAULT_Y_AXIS_ID]: yScale }
 }

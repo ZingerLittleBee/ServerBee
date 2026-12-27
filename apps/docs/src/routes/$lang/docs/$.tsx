@@ -1,4 +1,4 @@
-import { createFileRoute, notFound, useParams } from '@tanstack/react-router'
+import { createFileRoute, notFound } from '@tanstack/react-router'
 import { createServerFn } from '@tanstack/react-start'
 import browserCollections from 'collections/browser'
 import { useFumadocsLoader } from 'fumadocs-core/source/client'
@@ -168,11 +168,9 @@ function DocsClientPage({ Content, frontmatter, markdownUrl, path, toc }: DocsCl
 
 function Page() {
   const { path, pageTree, markdownUrl, lang } = useFumadocsLoader(Route.useLoaderData())
-  const { lang: routeLang } = useParams({ from: '/$lang/docs/$' })
-  const currentLang = lang ?? routeLang
 
   return (
-    <DocsLayout {...baseOptions(currentLang)} tree={pageTree}>
+    <DocsLayout {...baseOptions(lang)} tree={pageTree}>
       <Suspense>{clientLoader.useContent(path, { markdownUrl, path })}</Suspense>
     </DocsLayout>
   )

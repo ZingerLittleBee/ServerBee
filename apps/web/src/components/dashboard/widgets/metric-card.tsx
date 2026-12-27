@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
+import { SparklinePlot } from '@/components/charts/sparkline-plot'
 import { DashboardCard } from '@/components/dashboard/dashboard-card'
 import { WidgetHeader, WidgetMessage, WidgetValue } from '@/components/dashboard/widget-chrome'
 import { useServerRecords } from '@/hooks/use-api'
@@ -9,7 +10,6 @@ import { cn } from '@/lib/utils'
 import { normalizeWidgetColor } from '@/lib/widget-color'
 import type { MetricCardConfig } from '@/lib/widget-types'
 import { METRIC_CARD_ACCENT, METRIC_CARD_SPECS } from './metric-card/metric-card-config'
-import { MetricCardSparkline } from './metric-card/metric-card-sparkline'
 import { MetricCardDelta } from './metric-card/metric-card-value'
 
 interface MetricCardWidgetProps {
@@ -94,7 +94,11 @@ export function MetricCardWidget({ config, servers }: MetricCardWidgetProps) {
       </div>
       {/* Full-bleed: the trend runs to the card edges so the reading above stays the focus. */}
       <div className="mt-3 min-h-0 flex-1">
-        <MetricCardSparkline accent={accent} points={series.points} />
+        {series.points.length < 2 ? (
+          <div className="h-full w-full" data-testid="metric-card-sparkline-empty" />
+        ) : (
+          <SparklinePlot className="h-full w-full" color={accent} data={series.points} dataKey="v" />
+        )}
       </div>
     </DashboardCard>
   )

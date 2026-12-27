@@ -1,6 +1,6 @@
 import { type ColumnDef, getCoreRowModel, useReactTable } from '@tanstack/react-table'
 import { Lock, MoreHorizontal, Pencil, Trash2 } from 'lucide-react'
-import { useCallback, useMemo } from 'react'
+import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { DataTable } from '@/components/ui/data-table'
@@ -28,34 +28,22 @@ export function NetworkProbeTargetsTab({
   const { t, i18n } = useTranslation('network')
   const language = i18n.resolvedLanguage ?? i18n.language
 
-  const getProbeTypeLabel = useCallback((probeType: string) => getNetworkProbeTypeLabel(t, probeType), [t])
-  const getTargetDisplayName = useCallback(
-    (target: NetworkProbeTarget) => getNetworkTargetDisplayName(t, language, target),
-    [t, language]
-  )
-  const getTargetDisplayProvider = useCallback(
-    (target: NetworkProbeTarget) => getNetworkTargetDisplayProvider(t, language, target),
-    [t, language]
-  )
-  const getTargetDisplayLocation = useCallback(
-    (target: NetworkProbeTarget) => getNetworkTargetDisplayLocation(t, language, target),
-    [t, language]
-  )
-
   const targetColumns = useMemo<ColumnDef<NetworkProbeTarget>[]>(
     () => [
       {
         accessorKey: 'name',
         header: () => t('target_name'),
         enableSorting: false,
-        cell: ({ row }) => <span className="font-medium">{getTargetDisplayName(row.original)}</span>
+        cell: ({ row }) => <span className="font-medium">{getNetworkTargetDisplayName(t, language, row.original)}</span>
       },
       {
         accessorKey: 'provider',
         header: () => t('target_provider'),
         enableSorting: false,
         cell: ({ row }) => (
-          <span className="text-muted-foreground">{getTargetDisplayProvider(row.original) || '\u2014'}</span>
+          <span className="text-muted-foreground">
+            {getNetworkTargetDisplayProvider(t, language, row.original) || '\u2014'}
+          </span>
         )
       },
       {
@@ -63,7 +51,9 @@ export function NetworkProbeTargetsTab({
         header: () => t('target_location'),
         enableSorting: false,
         cell: ({ row }) => (
-          <span className="text-muted-foreground">{getTargetDisplayLocation(row.original) || '\u2014'}</span>
+          <span className="text-muted-foreground">
+            {getNetworkTargetDisplayLocation(t, language, row.original) || '\u2014'}
+          </span>
         )
       },
       {
@@ -78,7 +68,7 @@ export function NetworkProbeTargetsTab({
         enableSorting: false,
         cell: ({ row }) => (
           <span className="rounded-full bg-muted px-2 py-0.5 text-xs">
-            {getProbeTypeLabel(row.original.probe_type)}
+            {getNetworkProbeTypeLabel(t, row.original.probe_type)}
           </span>
         )
       },
@@ -108,7 +98,7 @@ export function NetworkProbeTargetsTab({
                 <DropdownMenuTrigger
                   aria-label={t('target_actions_menu_aria', {
                     defaultValue: 'More actions for {{name}}',
-                    name: getTargetDisplayName(row.original)
+                    name: getNetworkTargetDisplayName(t, language, row.original)
                   })}
                   render={<Button className="ml-auto" size="icon-sm" variant="ghost" />}
                 >
@@ -136,7 +126,7 @@ export function NetworkProbeTargetsTab({
           )
       }
     ],
-    [t, onDelete, onEdit, getProbeTypeLabel, getTargetDisplayLocation, getTargetDisplayName, getTargetDisplayProvider]
+    [t, language, onDelete, onEdit]
   )
 
   const targetsTable = useReactTable({

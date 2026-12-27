@@ -6,7 +6,6 @@ extension Color {
     static let serverOnline = Color("ServerOnline")
     static let serverOffline = Color("ServerOffline")
     static let alertFiring = Color("AlertFiring")
-    static let alertResolved = Color("ServerOnline")
     static let warningAmber = Color("WarningAmber")
     /// The app theme colour. Follows the system accent (the AccentColor asset
     /// references `systemBlue`) so green stays reserved for online/healthy state.

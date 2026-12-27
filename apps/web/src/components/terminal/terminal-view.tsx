@@ -69,18 +69,14 @@ export function TerminalView({ onData, onResize, writeRef }: TerminalViewProps) 
     terminalRef.current = terminal
     fitAddonRef.current = fitAddon
 
-    // Forward terminal input to parent
     terminal.onData(handleData)
 
-    // Expose write function
     writeRef.current = (data: string) => {
       terminal.write(data)
     }
 
-    // Report initial size
     handleResize()
 
-    // Handle container resize
     const observer = new ResizeObserver(() => {
       handleResize()
     })

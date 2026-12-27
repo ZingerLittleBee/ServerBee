@@ -46,7 +46,7 @@ struct AlertsListView: View {
             }
         }
         .refreshable {
-            await viewModel.refresh(apiClient: apiClient)
+            await viewModel.fetchEvents(apiClient: apiClient)
         }
         .task {
             if viewModel.events.isEmpty {

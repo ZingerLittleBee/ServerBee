@@ -123,11 +123,6 @@ pub(crate) async fn run_cleanup_tick(
     // Clean up security events
     cleanup_security_events(db, retention.security_event_days).await;
 
-    // Enrollment pruning: removed in T6 — enrollments are now bound 1:1
-    // to a server (revoked_at, target_server_id). They expire / get
-    // revoked / get consumed but stay in the table for audit. A later
-    // task may add a windowed cleanup if the table grows.
-
     // Clean up expired file transfers (idle for > 30 minutes)
     file_transfers.cleanup_expired(Duration::from_secs(
         serverbee_common::constants::FILE_TRANSFER_TIMEOUT_SECS,

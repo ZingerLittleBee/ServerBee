@@ -283,10 +283,7 @@ async fn public_status_empty_selection_includes_every_server() {
         .json()
         .await
         .expect("list body");
-    let servers = body["data"]["servers"]
-        .as_array()
-        .or_else(|| body["data"].as_array())
-        .expect("servers array");
+    let servers = body["data"].as_array().expect("servers array");
     assert!(
         servers.iter().any(|s| s["id"].as_str() == Some(server_id)),
         "empty selection must include every server, got: {servers:?}"
@@ -303,10 +300,7 @@ async fn public_status_empty_selection_includes_every_server() {
         .json()
         .await
         .expect("restricted body");
-    let servers = body["data"]["servers"]
-        .as_array()
-        .or_else(|| body["data"].as_array())
-        .expect("servers array");
+    let servers = body["data"].as_array().expect("servers array");
     assert!(
         servers.iter().all(|s| s["id"].as_str() != Some(server_id)),
         "explicit selection must exclude unselected servers"

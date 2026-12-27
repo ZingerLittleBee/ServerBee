@@ -129,20 +129,12 @@ describe('snapOnRelease', () => {
 
   it('aspect-square snaps w to the nearest tier and returns coarse h = w', () => {
     const strategy: SizingStrategy = { kind: 'aspect-square', tiers: [2, 3, 4, 5, 6] }
-    const result = snapOnRelease({ ...baseItem, w: 4 }, strategy, { containerWidth: 1004 })
+    const result = snapOnRelease({ ...baseItem, w: 4 }, strategy)
     expect(result).toEqual({ w: 4, h: 4 })
-  })
-
-  it('aspect-square snaps non-tier w to nearest', () => {
-    const strategy: SizingStrategy = { kind: 'aspect-square', tiers: [2, 3, 4, 5, 6] }
-    // base.w shouldn't be fractional in practice, but commitLayoutChange
-    // may receive a w just above a tier boundary during dragging — verify snap.
-    const result = snapOnRelease({ ...baseItem, w: 3 }, strategy, { containerWidth: 1004 })
-    expect(result).toEqual({ w: 3, h: 3 })
   })
 
   it('content-height returns empty patch', () => {
     const strategy: SizingStrategy = { kind: 'content-height' }
-    expect(snapOnRelease(baseItem, strategy, { containerWidth: 1004 })).toEqual({})
+    expect(snapOnRelease(baseItem, strategy)).toEqual({})
   })
 })

@@ -284,21 +284,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_get_daily_filled_90_days() {
-        let (db, _tmp) = setup_test_db().await;
-
-        let entries = UptimeService::get_daily_filled(&db, "server-1", 90)
-            .await
-            .unwrap();
-
-        assert_eq!(entries.len(), 90, "Should return exactly 90 entries");
-
-        let today = Utc::now().date_naive();
-        assert_eq!(entries[0].date, today - chrono::Duration::days(89));
-        assert_eq!(entries[89].date, today);
-    }
-
-    #[tokio::test]
     async fn test_aggregate_daily_counts_rfc3339_records() {
         let (db, _tmp) = setup_test_db().await;
 

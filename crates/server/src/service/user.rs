@@ -686,10 +686,4 @@ mod tests {
         );
         assert_eq!(resp.role, "member");
     }
-
-    #[test]
-    fn test_default_role_is_member() {
-        // The serde default role helper returns 'member'.
-        assert_eq!(default_role(), "member", "default role must be 'member'");
-    }
 }

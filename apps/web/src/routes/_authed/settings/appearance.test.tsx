@@ -1,26 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-
-function createMemoryStorage(): Storage {
-  const store = new Map<string, string>()
-
-  return {
-    get length() {
-      return store.size
-    },
-    clear: () => store.clear(),
-    getItem: (key: string) => store.get(key) ?? null,
-    key: (index: number) => Array.from(store.keys())[index] ?? null,
-    removeItem: (key: string) => {
-      store.delete(key)
-    },
-    setItem: (key: string, value: string) => {
-      store.set(key, value)
-    }
-  }
-}
+import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('@tanstack/react-router', () => ({
   createFileRoute: () => (config: Record<string, unknown>) => config,
@@ -53,15 +34,6 @@ function wrap(node: ReactNode) {
 }
 
 describe('AppearancePage', () => {
-  beforeEach(() => {
-    vi.stubGlobal('localStorage', createMemoryStorage())
-    vi.stubGlobal('matchMedia', (_query: string) => ({
-      matches: false,
-      addEventListener: () => undefined,
-      removeEventListener: () => undefined
-    }))
-  })
-
   it('renders the brand settings section', () => {
     render(wrap(<AppearancePage />))
     expect(screen.getByText('appearance.brand_settings')).toBeInTheDocument()

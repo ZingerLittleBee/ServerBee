@@ -2,27 +2,10 @@
 
 import { ParentSize } from '@visx/responsive'
 import type { Transition } from 'motion/react'
-import {
-  Children,
-  type CSSProperties,
-  isValidElement,
-  type ReactElement,
-  type ReactNode,
-  useCallback,
-  useMemo,
-  useRef,
-  useState
-} from 'react'
+import { Children, type CSSProperties, isValidElement, type ReactElement, type ReactNode, useMemo, useRef } from 'react'
 import { cn } from '@/lib/utils'
 import type { LineConfig, Margin } from './chart-context'
-import { ChartLoadingLabel } from './chart-loading-label'
-import {
-  type ChartPhase,
-  type ChartStatus,
-  DEFAULT_CHART_STATUS,
-  DEFAULT_Y_DOMAIN_TWEEN_MS,
-  resolveRestingChartPhase
-} from './chart-phase'
+import { type ChartPhase, type ChartStatus, DEFAULT_CHART_STATUS, DEFAULT_Y_DOMAIN_TWEEN_MS } from './chart-phase'
 import { Line, type LineProps } from './line'
 import { TimeSeriesChartInner } from './time-series-chart-shell'
 import type { YDomain } from './y-domain-utils'
@@ -41,8 +24,6 @@ export interface LineChartProps {
   /** Data array - each item should have a date field and numeric values */
   data: Record<string, unknown>[]
   enterTransition?: Transition
-  /** Centered shimmer label while loading. */
-  loadingLabel?: string
   /** Chart margins */
   margin?: Partial<Margin>
   /** Fires when the internal chart phase changes (e.g. OG capture readiness). */
@@ -78,8 +59,7 @@ const LINE_DOMAIN_EXCLUDED_NAMES = new Set([
   'SeriesBar',
   'Scatter',
   'Candlestick',
-  'Bar',
-  'PatternArea'
+  'Bar'
 ])
 
 function getChildComponentName(child: ReactElement) {
@@ -144,9 +124,8 @@ interface ChartInnerProps {
   data: Record<string, unknown>[]
   enterTransition?: Transition
   height: number
-  loadingLabel?: string
   margin: Margin
-  onPhaseChange: (phase: ChartPhase) => void
+  onPhaseChange?: (phase: ChartPhase) => void
   revealSignature?: string
   tweenYDomainOnXDomainChange?: boolean
   width: number
@@ -169,7 +148,6 @@ function ChartInner({
   enterTransition,
   revealSignature,
   chartStatus,
-  loadingLabel,
   yDomainTweenDuration,
   yDomainTween,
   yDomain,
@@ -193,7 +171,6 @@ function ChartInner({
       enterTransition={enterTransition}
       height={height}
       lines={lines}
-      loadingLabel={loadingLabel}
       margin={margin}
       onPhaseChange={onPhaseChange}
       revealSignature={revealSignature}
@@ -222,7 +199,6 @@ export function LineChart({
   aspectRatio = '2 / 1',
   className = '',
   status = DEFAULT_CHART_STATUS,
-  loadingLabel,
   yDomainTweenDuration = DEFAULT_Y_DOMAIN_TWEEN_MS,
   yDomainTween = true,
   yDomain,
@@ -235,22 +211,6 @@ export function LineChart({
 }: LineChartProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const margin = { ...DEFAULT_MARGIN, ...marginProp }
-  const [chartPhase, setChartPhase] = useState<ChartPhase>(() => resolveRestingChartPhase(status))
-  const handlePhaseChange = useCallback(
-    (phase: ChartPhase) => {
-      setChartPhase(phase)
-      onPhaseChange?.(phase)
-    },
-    [onPhaseChange]
-  )
-
-  const showLoadingLabel = Boolean(
-    loadingLabel?.trim() &&
-      (chartPhase === 'loading' ||
-        chartPhase === 'exiting' ||
-        chartPhase === 'gridTweenReady' ||
-        chartPhase === 'revealingLoading')
-  )
 
   return (
     <div
@@ -272,9 +232,8 @@ export function LineChart({
             data={data}
             enterTransition={enterTransition}
             height={height}
-            loadingLabel={loadingLabel}
             margin={margin}
-            onPhaseChange={handlePhaseChange}
+            onPhaseChange={onPhaseChange}
             revealSignature={revealSignature}
             tweenYDomainOnXDomainChange={tweenYDomainOnXDomainChange}
             width={width}
@@ -289,7 +248,6 @@ export function LineChart({
           </ChartInner>
         )}
       </ParentSize>
-      {showLoadingLabel ? <ChartLoadingLabel exiting={chartPhase !== 'loading'} text={loadingLabel} /> : null}
     </div>
   )
 }

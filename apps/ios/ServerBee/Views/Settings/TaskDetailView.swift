@@ -127,7 +127,7 @@ private extension TaskDetailView {
             HStack {
                 Image(systemName: result.isSuccess ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
                     .foregroundStyle(result.isSuccess ? Color.serverOnline : Color.serverOffline)
-                Text(serverName(result.serverId)).font(.subheadline.weight(.medium))
+                Text(String(result.serverId.prefix(8))).font(.subheadline.weight(.medium))
                 Spacer()
                 Text(Formatters.formatRelativeTime(result.finishedAt)).font(.caption).foregroundStyle(.secondary)
             }
@@ -141,11 +141,6 @@ private extension TaskDetailView {
             }
         }
         .padding(.vertical, 2)
-    }
-
-    func serverName(_ id: String) -> String {
-        // Best-effort: the detail VM doesn't hold the server list; show a short id.
-        String(id.prefix(8))
     }
 
     func loadResults() async {

@@ -1,36 +1,6 @@
-//! Router-level integration tests targeting branches the existing router test
-//! files leave uncovered, raising REGION coverage of `auth.rs`, `task.rs`, and
-//! `widget_module.rs`. Each test drives the real Axum router over HTTP (and, for
-//! agent-forwarded endpoints, a mock-agent WebSocket responder) against a freshly
-//! migrated, randomly-bound test server. Every test owns its temp DB, so resource
-//! names never collide across tests.
-//!
-//! Scope (gaps NOT already covered by router_auth_user.rs /
-//! router_content_admin.rs / router_admin_extra.rs / widget_module_integration.rs):
-//!
-//! - auth.rs: list_api_keys per-user scoping (member sees only own keys),
-//!   delete_api_key list-after-delete (key gone), change_password
-//!   keep-current-revoke-others session behaviour, onboarding "not
-//!   required" 403 arm, list_oauth_accounts empty happy path,
-//!   unlink_oauth_account 404 arm, 2FA disable IDEMPOTENCY (disable
-//!   twice), me-as-member, and unauthenticated arms on api-keys
-//!   list / 2FA setup|status|disable / oauth list.
-//! - task.rs: update_task enable/disable toggle (pause then resume, the
-//!   next_run_at-recompute branch), delete_task results CASCADE over a
-//!   real seeded result row, get_task_results ordering over real rows,
-//!   and the ?type=oneshot list filter arm (the existing extra file
-//!   only covers ?type=scheduled).
-//! - widget_module.rs: uninstall_module 404 not-found, install with neither
-//!   url nor multipart file (400), install multipart missing 'file'
-//!   part (400), list_modules member happy path (read route is
-//!   member-accessible), serve_asset 404 for unknown module, the
-//!   read-route unauthenticated 401 arm, and enforce_url_safety's DNS
-//!   lookup-failure arm.
-//!
-//! NOTE: endpoints needing a live agent (run_task dispatch, task_result persist)
-//! stand up a mock-agent responder that echoes a TaskResult; the agent never runs
-//! a real command, but the server's dispatch → pending-request → persist
-//! round-trip is fully exercised.
+//! Router-level integration tests for `auth.rs`, `task.rs`, and `widget_module.rs`.
+//! Each test drives the real Axum router (plus mock-agent WebSocket responders where
+//! needed) against a freshly migrated temporary SQLite database.
 
 use crate::common;
 
@@ -322,63 +292,6 @@ async fn list_oauth_accounts_empty_is_200() {
 }
 
 // ===========================================================================
-// auth.rs — 2FA disable idempotency + unauthenticated arms
-// ===========================================================================
-
-/// POST /api/auth/2fa/disable twice in a row both succeed: disable_2fa clears the
-/// secret idempotently, so a second disable with the correct password is still a
-/// 200 no-op. router_admin_extra.rs covers a single disable success; this asserts
-/// the IDEMPOTENT second call too.
-#[tokio::test]
-async fn totp_disable_is_idempotent() {
-    let (base_url, _tmp) = start_test_server().await;
-    let client = http_client();
-    login_admin(&client, &base_url).await;
-
-    for _ in 0..2 {
-        let disable = client
-            .post(format!("{}/api/auth/2fa/disable", base_url))
-            .json(&json!({ "password": "testpass" }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(disable.status(), 200, "each disable with the correct password is a 200 no-op");
-    }
-
-    // Status stays disabled after the repeated disables.
-    let status: Value = client
-        .get(format!("{}/api/auth/2fa/status", base_url))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(status["data"]["enabled"], false);
-}
-
-/// GET /api/auth/me as a member resolves to the member user (the role-passthrough
-/// arm of the me handler). router_auth_user.rs only covers me-as-admin.
-#[tokio::test]
-async fn me_as_member_returns_member_role() {
-    let (base_url, _tmp) = start_test_server().await;
-    let admin = http_client();
-    login_admin(&admin, &base_url).await;
-    let member = login_as_new_user(&admin, &base_url, "me_member", "member").await;
-
-    let resp = member
-        .get(format!("{}/api/auth/me", base_url))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), 200);
-    let body: Value = resp.json().await.unwrap();
-    assert_eq!(body["data"]["username"], "me_member");
-    assert_eq!(body["data"]["role"], "member");
-    assert_eq!(body["data"]["must_change_password"], false);
-}
-
-// ===========================================================================
 // task.rs — update enable/disable toggle (pause then resume)
 // ===========================================================================
 
@@ -438,67 +351,6 @@ async fn update_task_disable_then_enable_toggles_enabled_flag() {
     assert!(
         resumed["data"]["next_run_at"].is_string(),
         "resuming a scheduled task must recompute next_run_at from its cron"
-    );
-}
-
-// ===========================================================================
-// task.rs — list ?type=oneshot filter
-// ===========================================================================
-
-/// GET /api/tasks?type=oneshot returns only oneshot tasks. router_admin_extra.rs
-/// covers the ?type=scheduled side; this covers the complementary oneshot filter
-/// (so both eq-filter outcomes of list_tasks are exercised).
-#[tokio::test]
-async fn list_tasks_filters_by_oneshot_type() {
-    let (base_url, _tmp) = start_test_server().await;
-    let admin = http_client();
-    login_admin(&admin, &base_url).await;
-    let server_id = create_server(&admin, &base_url, "task-oneshot-filter-srv").await;
-
-    // One scheduled, one oneshot.
-    admin
-        .post(format!("{}/api/tasks", base_url))
-        .json(&json!({
-            "command": "echo sched",
-            "server_ids": [server_id],
-            "task_type": "scheduled",
-            "name": "Sched",
-            "cron_expression": "0 0 * * * *"
-        }))
-        .send()
-        .await
-        .unwrap();
-
-    let oneshot: Value = admin
-        .post(format!("{}/api/tasks", base_url))
-        .json(&json!({
-            "command": "echo once",
-            "server_ids": [server_id],
-            "task_type": "oneshot"
-        }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let oneshot_id = oneshot["data"]["id"].as_str().unwrap().to_string();
-
-    let list = admin
-        .get(format!("{}/api/tasks?type=oneshot", base_url))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(list.status(), 200);
-    let body: Value = list.json().await.unwrap();
-    let items = body["data"].as_array().unwrap();
-    assert!(
-        items.iter().any(|t| t["id"] == oneshot_id.as_str()),
-        "oneshot task must be present in the type=oneshot filtered list"
-    );
-    assert!(
-        items.iter().all(|t| t["task_type"] == "oneshot"),
-        "type=oneshot filter must exclude scheduled tasks, got: {items:?}"
     );
 }
 

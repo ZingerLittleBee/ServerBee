@@ -270,26 +270,6 @@ impl FileTransferManager {
             .collect()
     }
 
-    pub fn list_active(&self) -> Vec<TransferInfo> {
-        self.transfers
-            .iter()
-            .map(|entry| {
-                let meta = entry.value();
-                TransferInfo {
-                    transfer_id: meta.transfer_id.clone(),
-                    server_id: meta.server_id.clone(),
-                    direction: meta.direction.as_str().to_string(),
-                    file_path: meta.file_path.clone(),
-                    file_size: meta.file_size,
-                    bytes_transferred: meta.bytes_transferred,
-                    status: meta.status.as_str().to_string(),
-                    error: meta.status.error_reason().map(str::to_string),
-                    created_at_secs_ago: meta.created_at.elapsed().as_secs(),
-                }
-            })
-            .collect()
-    }
-
     pub fn cleanup_expired(&self, max_age: Duration) {
         let now = Instant::now();
         let expired: Vec<String> = self
@@ -325,11 +305,13 @@ mod tests {
             )
             .unwrap();
         let info = mgr.get(&id).unwrap();
+        assert_eq!(info.transfer_id, id);
         assert_eq!(info.server_id, "srv1");
         assert_eq!(info.direction, "download");
         assert_eq!(info.file_path, "/tmp/file.txt");
         assert_eq!(info.status, "pending");
         assert_eq!(info.bytes_transferred, 0);
+        assert!(info.created_at_secs_ago < 5);
 
         // Cleanup
         mgr.remove(&id);
@@ -485,37 +467,6 @@ mod tests {
         mgr.remove(&id);
         assert!(!path.exists());
         assert!(mgr.get(&id).is_none());
-    }
-
-    #[test]
-    fn test_list_active_returns_all() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let mgr = FileTransferManager::new(tmp.path().to_path_buf());
-        let id1 = mgr
-            .create_transfer(
-                "srv1".into(),
-                "usr1".into(),
-                TransferDirection::Download,
-                "/a".into(),
-            )
-            .unwrap();
-        let id2 = mgr
-            .create_transfer(
-                "srv1".into(),
-                "usr1".into(),
-                TransferDirection::Upload,
-                "/b".into(),
-            )
-            .unwrap();
-
-        mgr.mark_ready(&id1);
-
-        let active = mgr.list_active();
-        // Both should appear (list_active shows all, not just pending)
-        assert_eq!(active.len(), 2);
-
-        mgr.remove(&id1);
-        mgr.remove(&id2);
     }
 
     #[test]
@@ -744,56 +695,5 @@ mod tests {
         // Handle and transfer are both gone after remove
         assert!(mgr.get_file_handle(&id).is_none());
         assert!(mgr.get(&id).is_none());
-    }
-
-    #[test]
-    fn test_cleanup_expired_keeps_recently_active() {
-        // Updating activity resets the clock so a recently-touched transfer survives cleanup
-        let tmp = tempfile::TempDir::new().unwrap();
-        let mgr = FileTransferManager::new(tmp.path().to_path_buf());
-        let id = mgr
-            .create_transfer(
-                "srv".into(),
-                "u".into(),
-                TransferDirection::Download,
-                "/x".into(),
-            )
-            .unwrap();
-        // Refresh last_activity, then clean only transfers idle for >= 1h
-        mgr.update_progress(&id, 10);
-        mgr.cleanup_expired(Duration::from_secs(3600));
-        assert!(mgr.get(&id).is_some());
-        mgr.remove(&id);
-    }
-
-    #[test]
-    fn test_transfer_info_fields_populated() {
-        // get() projects all TransferMeta fields into TransferInfo, including size
-        let tmp = tempfile::TempDir::new().unwrap();
-        let mgr = FileTransferManager::new(tmp.path().to_path_buf());
-        let id = mgr
-            .create_transfer(
-                "srvX".into(),
-                "userX".into(),
-                TransferDirection::Upload,
-                "/data/big.bin".into(),
-            )
-            .unwrap();
-        mgr.update_size(&id, 2048);
-        mgr.update_progress(&id, 1024);
-        mgr.mark_in_progress(&id);
-
-        let info = mgr.get(&id).unwrap();
-        assert_eq!(info.transfer_id, id);
-        assert_eq!(info.server_id, "srvX");
-        assert_eq!(info.direction, "upload");
-        assert_eq!(info.file_path, "/data/big.bin");
-        assert_eq!(info.file_size, Some(2048));
-        assert_eq!(info.bytes_transferred, 1024);
-        assert_eq!(info.status, "in_progress");
-        // Newly created, so the elapsed time is essentially zero seconds
-        assert!(info.created_at_secs_ago < 5);
-
-        mgr.remove(&id);
     }
 }

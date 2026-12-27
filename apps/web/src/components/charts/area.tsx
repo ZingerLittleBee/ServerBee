@@ -7,15 +7,11 @@ import { AreaGradientDefs } from './area-gradient-defs'
 import { chartCssVars, useChartStable, useYScale } from './chart-context'
 import type { ChartPhase, LoadingStyle } from './chart-phase'
 import { type FadeEdges, resolveFadeSides } from './fade-edges'
+import { HighlightSegment } from './highlight-segment'
 import { type LineLoadingPulseMode, LineLoadingPulseStroke, resolveLineLoadingPulseMode } from './line-loading-pulse'
 import { LINE_LOADING_LOOP_PAUSE_MS } from './line-loading-timing'
 import { LineLoadingSweep } from './loading-sweep'
-import { resolveDashTailBounds, usePathStrokeMetrics } from './path-stroke-utils'
-import { SeriesDashTailOverlay } from './series-dash-tail-overlay'
-import { SeriesHighlightLayer } from './series-highlight-layer'
 import { SeriesHoverDim } from './series-hover-dim'
-import { SeriesMarkers } from './series-markers'
-import type { SeriesPointMarkerStyle } from './series-point-marker'
 import { useAnimatedSeriesPath } from './use-animated-series-path'
 
 type CurveFactory = NonNullable<ComponentProps<typeof AreaClosed>['curve']>
@@ -30,13 +26,6 @@ export interface AreaProps {
   animate?: boolean
   /** Curve function. Default: curveMonotoneX */
   curve?: CurveFactory
-  /** Dash pattern for the tail segment when `dashFromIndex` is set. Default: "6,4" */
-  dashArray?: string
-  /**
-   * Data index from which the line stroke becomes dashed (inclusive).
-   * Useful for projecting incomplete periods, e.g. dashed from yesterday through today.
-   */
-  dashFromIndex?: number
   /** Key in data to use for y values */
   dataKey: string
   /**
@@ -75,14 +64,10 @@ export interface AreaProps {
    * area. Default: `"pulse"`.
    */
   loadingStyle?: LoadingStyle
-  /** Marker styling (same options as Scatter). */
-  markers?: SeriesPointMarkerStyle
   /** Whether to show highlight segment on hover. Default: true */
   showHighlight?: boolean
   /** Whether to show the stroke line. Default: true */
   showLine?: boolean
-  /** Render scatter-style circle markers at each data point. Default: false */
-  showMarkers?: boolean
   /** Stroke color for the line. Default: same as fill */
   stroke?: string
   /** Stroke width. Default: 2 */
@@ -122,7 +107,7 @@ function useAreaLoadingPulseState(
   }
 }
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: mirrors Line series layout (fill, stroke, dash, markers, pulse)
+// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: mirrors Line series layout (fill, stroke, pulse)
 export function Area({
   dataKey,
   yAxisId,
@@ -137,10 +122,6 @@ export function Area({
   gradientToOpacity = 0,
   gradientSpan = 1,
   fadeEdges = false,
-  showMarkers = false,
-  markers,
-  dashFromIndex,
-  dashArray = '6,4',
   loading,
   loadingStroke = chartCssVars.foreground,
   loadingStrokeOpacity = 0.5,
@@ -148,19 +129,15 @@ export function Area({
   loadingStyle = 'pulse'
 }: AreaProps) {
   // Stable slice only: hover state lives inside `<SeriesHoverDim>` and
-  // `<SeriesHighlightLayer>` so this component (and its expensive
-  // <SeriesDashTailOverlay> child) does not re-render on cursor motion.
-  // The reveal-clip is now a single shared clipPath at the chart-shell
-  // level (`time-series-chart-shell.tsx`); we no longer render a per-area
-  // `<ChartRevealClip>` or read `revealEpoch` here.
+  // `<HighlightSegment>` so this component does not re-render on cursor motion.
+  // The reveal-clip is a single shared clipPath at the chart-shell level
+  // (`time-series-chart-shell.tsx`).
   const {
-    data,
     renderData,
     xScale,
     innerHeight,
     innerWidth,
     xAccessor,
-    lines,
     chartPhase,
     notifyLoadingPulseComplete,
     yDomainTweenDuration
@@ -169,13 +146,7 @@ export function Area({
   const { handleLoadingPulseComplete, pulseMode, pulseEpoch, showLoadingPulse, showSeriesContent } =
     useAreaLoadingPulseState(chartPhase, loading, loadingPulseMode, notifyLoadingPulseComplete)
 
-  const seriesIndex = useMemo(() => {
-    const index = lines.findIndex((line) => line.dataKey === dataKey)
-    return index >= 0 ? index : 0
-  }, [lines, dataKey])
-
   const pathRef = useRef<SVGPathElement>(null)
-  const { pathLength, pathD } = usePathStrokeMetrics(pathRef)
 
   // Unique IDs for this area
   const uniqueId = useId()
@@ -221,7 +192,6 @@ export function Area({
     yScale
   })
 
-  const hasDashTail = resolveDashTailBounds(dashFromIndex, data.length)
   // The stroke gradient is only emitted when at least one edge fades, so fall
   // back to the resolved solid color otherwise — avoids an invalid url(#...).
   const fadeSides = resolveFadeSides(fadeEdges)
@@ -232,10 +202,7 @@ export function Area({
   }
   const highlightEnabled = showHighlight && showLine && !showLoadingPulse && showSeriesContent
   const showSeriesStroke = showSeriesContent && showLine
-  let visibleStroke = 'transparent'
-  if (showSeriesStroke && !hasDashTail) {
-    visibleStroke = strokePaint
-  }
+  const visibleStroke = showSeriesStroke ? strokePaint : 'transparent'
   const shouldMeasurePath = showLine && (showSeriesContent || showLoadingPulse)
   const useAnimatedFill = useDataTransitionPath && animatedAreaPathD.length > 0
   const useAnimatedStroke = useDataTransitionPath && animatedPathD.length > 0
@@ -257,51 +224,36 @@ export function Area({
     )
   }
 
+  let areaStrokeLayer: ReactNode = null
+  if (shouldMeasurePath) {
+    areaStrokeLayer = useAnimatedStroke ? (
+      <path
+        d={animatedPathD}
+        fill="none"
+        ref={pathRef}
+        stroke={visibleStroke}
+        strokeLinecap="round"
+        strokeWidth={strokeWidth}
+      />
+    ) : (
+      <LinePath
+        curve={curve}
+        data={renderData}
+        defined={isDefined}
+        innerRef={pathRef}
+        stroke={visibleStroke}
+        strokeLinecap="round"
+        strokeWidth={strokeWidth}
+        x={(d) => xScale(xAccessor(d)) ?? 0}
+        y={getY}
+      />
+    )
+  }
+
   const seriesLayers = (
     <>
       {areaFillLayer}
-
-      {shouldMeasurePath ? (
-        <>
-          {useAnimatedStroke ? (
-            <path
-              d={animatedPathD}
-              fill="none"
-              ref={pathRef}
-              stroke={visibleStroke}
-              strokeLinecap="round"
-              strokeWidth={strokeWidth}
-            />
-          ) : (
-            <LinePath
-              curve={curve}
-              data={renderData}
-              defined={isDefined}
-              innerRef={pathRef}
-              stroke={visibleStroke}
-              strokeLinecap="round"
-              strokeWidth={strokeWidth}
-              x={(d) => xScale(xAccessor(d)) ?? 0}
-              y={getY}
-            />
-          )}
-          {showSeriesStroke ? (
-            <SeriesDashTailOverlay
-              dashArray={dashArray}
-              dashFromIndex={dashFromIndex}
-              data={data}
-              innerHeight={innerHeight}
-              innerWidth={innerWidth}
-              pathD={pathD}
-              pathLength={pathLength}
-              stroke={strokePaint}
-              strokeWidth={strokeWidth}
-              xAccessor={xAccessor}
-              xScale={xScale}
-            />
-          ) : null}
-        </>
-      ) : null}
+      {areaStrokeLayer}
     </>
   )
 
@@ -309,6 +261,7 @@ export function Area({
   // drawing its own silhouette; the pulse covers the default style.
   const sweepLoading = showLoadingPulse && innerWidth > 0 && loadingStyle === 'sweep'
   const pulseLoading = showLoadingPulse && innerWidth > 0 && !sweepLoading
+  const pulsePathD = pulseLoading ? (pathRef.current?.getAttribute('d') ?? null) : null
 
   return (
     <>
@@ -328,28 +281,18 @@ export function Area({
         strokeGradientId={strokeGradientId}
       />
 
-      <SeriesHoverDim dimOpacity={0.6} enabled={showHighlight} seriesIndex={seriesIndex}>
+      <SeriesHoverDim dimOpacity={0.6} enabled={showHighlight}>
         {useViewportEdgeFade ? <g mask={`url(#${edgeMaskId})`}>{seriesLayers}</g> : seriesLayers}
       </SeriesHoverDim>
 
       {/* Highlight segment on hover — isolated hover subscriber. */}
-      <SeriesHighlightLayer
+      <HighlightSegment
         enabled={highlightEnabled}
         height={innerHeight}
         pathRef={pathRef}
         stroke={resolvedStroke}
         strokeWidth={strokeWidth}
       />
-
-      {showMarkers && showSeriesContent ? (
-        <SeriesMarkers
-          animate={animate}
-          dataKey={dataKey}
-          {...markers}
-          fill={markers?.fill ?? resolvedStroke}
-          stroke={markers?.stroke ?? markers?.fill ?? resolvedStroke}
-        />
-      ) : null}
 
       {sweepLoading ? (
         <LineLoadingSweep
@@ -363,13 +306,13 @@ export function Area({
           withArea
         />
       ) : null}
-      {pulseLoading && pathD ? (
+      {pulsePathD ? (
         <LineLoadingPulseStroke
           key="loading-pulse"
           loopEpoch={pulseEpoch}
           mode={pulseMode ?? undefined}
           onCycleComplete={handleLoadingPulseComplete}
-          pathD={pathD}
+          pathD={pulsePathD}
           stroke={loadingStroke}
           strokeOpacity={loadingStrokeOpacity}
           strokeWidth={strokeWidth}

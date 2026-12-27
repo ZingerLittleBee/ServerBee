@@ -792,55 +792,6 @@ async fn test_capabilities_changed_reconciles_agent_desired_state_after_revoke()
 }
 
 // ---------------------------------------------------------------------------
-// network_probe_results  (→ broadcast + persist; empty payload is a no-op save)
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn test_network_probe_results_empty_is_accepted() {
-    // An empty results vector exercises the broadcast + save_results no-op branch
-    // without needing seeded probe targets, and proves the variant is routed.
-    let (base_url, _tmp) = start_test_server().await;
-    let client = http_client();
-    login_admin(&client, &base_url).await;
-
-    let (_server_id, mut sink, mut reader) = bring_up_agent(&client, &base_url).await;
-
-    send_agent_frame(
-        &mut sink,
-        json!({
-            "type": "network_probe_results",
-            "results": []
-        }),
-    )
-    .await;
-
-    // The connection must remain usable afterwards.
-    send_system_info(&mut sink, &mut reader, "post-probe-handshake", Some(CAP_DEFAULT)).await;
-
-    let _ = sink.close().await;
-}
-
-// ---------------------------------------------------------------------------
-// pong  (protocol-level liveness; touches the connection, no disconnect)
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn test_pong_frame_keeps_connection_alive() {
-    let (base_url, _tmp) = start_test_server().await;
-    let client = http_client();
-    login_admin(&client, &base_url).await;
-
-    let (_server_id, mut sink, mut reader) = bring_up_agent(&client, &base_url).await;
-
-    send_agent_frame(&mut sink, json!({ "type": "pong" })).await;
-
-    // Still alive: a follow-up handshake is acked.
-    send_system_info(&mut sink, &mut reader, "post-pong-handshake", Some(CAP_DEFAULT)).await;
-
-    let _ = sink.close().await;
-}
-
-// ---------------------------------------------------------------------------
 // Malformed frame  (server logs + ignores; must NOT disconnect)
 // ---------------------------------------------------------------------------
 

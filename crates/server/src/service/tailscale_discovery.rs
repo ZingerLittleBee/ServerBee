@@ -1776,7 +1776,6 @@ impl TailscaleDiscoveryService {
         let host_key = format!("{cert_domain}:443");
         let proxy_target = format!("http://127.0.0.1:{listen_port}");
 
-        let mut updated = false;
         for attempt in 0..2 {
             let Some((get_code, get_headers, get_body)) = localapi_request_with_headers(
                 &socket_path,
@@ -1843,10 +1842,7 @@ impl TailscaleDiscoveryService {
             };
 
             match post_code {
-                200..=299 => {
-                    updated = true;
-                    break;
-                }
+                200..=299 => break,
                 401 | 403 => {
                     return Err(AppError::Forbidden(
                         "Insufficient permissions on tailscaled.sock; remove ':ro' from Docker volume mount or run 'sudo tailscale set --operator=<user>'"
@@ -1868,12 +1864,6 @@ impl TailscaleDiscoveryService {
                     )));
                 }
             }
-        }
-
-        if !updated {
-            return Err(AppError::BadGateway(
-                "tailscaled serve-config update did not complete".to_string(),
-            ));
         }
 
         control.invalidate_cache().await;
@@ -1924,12 +1914,6 @@ impl TailscaleDiscoveryService {
                 )
             })?;
         let tailnet_server_url = validate_preferred_server_url(&tailnet_server_url_raw)?;
-        if tailnet_server_url.is_empty() {
-            return Err(AppError::Validation(
-                "No Tailnet server URL available; set preferred_server_url in Settings -> Tailscale or ensure local tailscaled is running"
-                    .to_string(),
-            ));
-        }
 
         let install_script_url = resolve_install_script_url(&effective.ssh_install_script_url)?;
 

@@ -1,7 +1,7 @@
 import type { OnMount } from '@monaco-editor/react'
 import { Loader2 } from 'lucide-react'
 import type { MutableRefObject } from 'react'
-import { lazy, Suspense, useCallback, useRef } from 'react'
+import { lazy, Suspense, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useTheme } from '@/components/theme-provider'
 
@@ -40,11 +40,9 @@ export function FileEditor({
 }: FileEditorProps) {
   const { t } = useTranslation('file')
   const { theme } = useTheme()
-  const internalEditorRef = useRef<MonacoEditorInstance | null>(null)
 
   const handleMount: OnMount = useCallback(
     (editor, monaco) => {
-      internalEditorRef.current = editor
       if (externalEditorRef) {
         externalEditorRef.current = editor
       }

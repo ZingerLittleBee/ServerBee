@@ -11,7 +11,6 @@ final class FakeWebSocketTransport: WebSocketTransport, @unchecked Sendable {
         var pending: [Result<URLSessionWebSocketTask.Message, Error>] = []
         var continuations: [CheckedContinuation<URLSessionWebSocketTask.Message, Error>] = []
         var isCancelled = false
-        var resumed = false
         var pingCount = 0
         var pingError: Error?
         var pingHangs = false
@@ -21,7 +20,6 @@ final class FakeWebSocketTransport: WebSocketTransport, @unchecked Sendable {
 
     private let state = OSAllocatedUnfairLock(initialState: State())
 
-    var resumed: Bool { state.withLock { $0.resumed } }
     var pingCount: Int { state.withLock { $0.pingCount } }
     var sentMessages: [URLSessionWebSocketTask.Message] {
         state.withLock { $0.sentMessages }
@@ -36,9 +34,7 @@ final class FakeWebSocketTransport: WebSocketTransport, @unchecked Sendable {
     }
     var isCancelled: Bool { state.withLock { $0.isCancelled } }
 
-    func resume() {
-        state.withLock { $0.resumed = true }
-    }
+    func resume() {}
 
     func cancel(with closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
         let (waiters, pingWaiters) = state.withLock { s in

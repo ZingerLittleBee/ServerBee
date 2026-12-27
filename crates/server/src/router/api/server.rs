@@ -281,14 +281,10 @@ fn runtime_capability_fields(
     agent_manager: &AgentManager,
     server_id: &str,
 ) -> (Option<i32>, Option<i32>) {
-    (
-        agent_manager
-            .get_agent_local_capabilities(server_id)
-            .map(|caps| caps as i32),
-        agent_manager
-            .get_effective_capabilities(server_id)
-            .map(|caps| caps as i32),
-    )
+    let caps = agent_manager
+        .get_agent_local_capabilities(server_id)
+        .map(|caps| caps as i32);
+    (caps, caps)
 }
 
 fn build_server_response(
@@ -981,10 +977,7 @@ async fn get_authority_history(
             server_id: parse_server_id(query.server_id)?,
             limit: query.limit,
         })
-        .await
-        .map_err(|error| match error {
-            crate::service::agent_authority::HistoryError::Store(error) => error,
-        })?;
+        .await?;
     ok(events
         .into_iter()
         .map(|event| AuthorityEventResponse {
@@ -1248,11 +1241,6 @@ pub struct UpgradeRequest {
     version: String,
 }
 
-/// Normalize version string: strip optional 'v' prefix.
-fn normalize_version(version: &str) -> &str {
-    version.strip_prefix('v').unwrap_or(version)
-}
-
 #[utoipa::path(
     post,
     path = "/api/servers/{id}/upgrade",
@@ -1291,7 +1279,7 @@ async fn trigger_upgrade(
     )
     .await?;
 
-    let version = normalize_version(&body.version);
+    let version = body.version.strip_prefix('v').unwrap_or(&body.version);
 
     // Validate version format (SemVer, with optional pre-release / build metadata).
     if semver::Version::parse(version).is_err() {
@@ -1582,18 +1570,6 @@ mod cleanup_tests {
         assert_eq!(result, Some(r#"["a","c"]"#.to_string()));
     }
 
-}
-
-#[cfg(test)]
-mod upgrade_tests {
-    use super::*;
-
-    #[test]
-    fn test_normalize_version() {
-        assert_eq!(normalize_version("v0.7.1"), "0.7.1");
-        assert_eq!(normalize_version("0.7.1"), "0.7.1");
-        assert_eq!(normalize_version("v1.0.0"), "1.0.0");
-    }
 }
 
 #[cfg(test)]

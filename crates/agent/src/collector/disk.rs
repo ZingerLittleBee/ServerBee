@@ -36,12 +36,6 @@ fn collect_disks_from(disks: &Disks) -> Vec<DiskEntry> {
     }
 }
 
-#[cfg(test)]
-fn collect_disks() -> Vec<DiskEntry> {
-    let disks = Disks::new_with_refreshed_list();
-    collect_disks_from(&disks)
-}
-
 /// On macOS, APFS exposes the same disk (e.g. "Macintosh HD") at both
 /// `/` and `/System/Volumes/Data`, causing double-counting.
 fn dedup_by_source(entries: Vec<DiskEntry>) -> Vec<DiskEntry> {
@@ -100,16 +94,6 @@ pub fn total_from_disks(disks: &Disks) -> i64 {
 }
 
 #[cfg(test)]
-pub fn used() -> i64 {
-    used_from_disks(&Disks::new_with_refreshed_list())
-}
-
-#[cfg(test)]
-pub fn total() -> i64 {
-    total_from_disks(&Disks::new_with_refreshed_list())
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -129,28 +113,6 @@ mod tests {
 
     fn sum_used(entries: &[DiskEntry]) -> u64 {
         entries.iter().map(DiskEntry::used).sum()
-    }
-
-    #[test]
-    fn test_collect_disks_used_le_total_per_entry() {
-        for e in collect_disks() {
-            assert!(
-                e.available <= e.total,
-                "available must not exceed total: {e:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn test_used_le_total_aggregate() {
-        let used = used();
-        let total = total();
-        assert!(used >= 0);
-        assert!(total >= 0);
-        assert!(
-            used <= total,
-            "aggregate used {used} must not exceed total {total}"
-        );
     }
 
     /// The layout from issue #183: one data disk bind-mounted nine times and

@@ -20,7 +20,7 @@ use crate::state::AppState;
 /// as [`require_capability`], resolved through the same funnel.
 pub async fn effective_capabilities(state: &AppState, server_id: &str) -> u32 {
     // Hot path: a reported bitmask decides without touching the DB.
-    if let Some(caps) = state.agent_manager.get_effective_capabilities(server_id) {
+    if let Some(caps) = state.agent_manager.get_agent_local_capabilities(server_id) {
         return caps;
     }
     let mirror = ServerService::get_server(&state.db, server_id)

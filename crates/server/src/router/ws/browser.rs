@@ -48,14 +48,13 @@ async fn browser_ws_handler(
 
 async fn handle_browser_ws(socket: WebSocket, state: Arc<AppState>, auth: AuthenticatedConnection) {
     let (mut ws_sink, mut ws_stream) = socket.split();
-    let is_admin = auth.user.role == "admin";
     let mobile_expires = auth.mobile_expires;
     let auth_lease = super::session::auth_lease_invalidated(&state, &auth);
     tokio::pin!(auth_lease);
 
     let connection_id = uuid::Uuid::new_v4().to_string();
 
-    let full_sync = build_full_sync(&state, is_admin).await;
+    let full_sync = build_full_sync(&state).await;
     if let Err(e) = send_browser_message(&mut ws_sink, &full_sync).await {
         tracing::error!("Failed to send FullSync to browser: {e}");
         return;
@@ -73,14 +72,14 @@ async fn handle_browser_ws(socket: WebSocket, state: Arc<AppState>, auth: Authen
             msg = browser_rx.recv() => {
                 match msg {
                     Ok(frame) => {
-                        if let Err(e) = send_browser_frame(&mut ws_sink, frame).await {
+                        if let Err(e) = send_ws_frame(&mut ws_sink, Message::Text(frame)).await {
                             tracing::debug!("Failed to send to browser WS: {e}");
                             break;
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                         tracing::warn!("Browser WS lagged by {n} messages, sending full resync");
-                        let resync = build_full_sync(&state, is_admin).await;
+                        let resync = build_full_sync(&state).await;
                         if let Err(e) = send_browser_message(&mut ws_sink, &resync).await {
                             tracing::debug!("Failed to send resync to browser WS: {e}");
                             break;
@@ -200,7 +199,7 @@ async fn handle_browser_client_message(
     }
 }
 
-async fn build_full_sync(state: &Arc<AppState>, _is_admin: bool) -> BrowserMessage {
+async fn build_full_sync(state: &Arc<AppState>) -> BrowserMessage {
     let servers = match ServerService::list_servers(&state.db).await {
         Ok(servers) => servers,
         Err(e) => {
@@ -272,46 +271,7 @@ async fn build_full_sync(state: &Arc<AppState>, _is_admin: bool) -> BrowserMessa
         .map(|server| {
             let online = state.agent_manager.is_online(&server.id);
             let report = state.agent_manager.get_latest_report(&server.id);
-
-            let (cpu, mem_used, swap_used, disk_used, net_in_speed, net_out_speed) =
-                if let Some(ref r) = report {
-                    (
-                        r.cpu,
-                        r.mem_used,
-                        r.swap_used,
-                        r.disk_used,
-                        r.net_in_speed,
-                        r.net_out_speed,
-                    )
-                } else {
-                    (0.0, 0, 0, 0, 0, 0)
-                };
-
-            let (
-                net_in_transfer,
-                net_out_transfer,
-                load1,
-                load5,
-                load15,
-                tcp_conn,
-                udp_conn,
-                process_count,
-                uptime,
-            ) = if let Some(ref r) = report {
-                (
-                    r.net_in_transfer,
-                    r.net_out_transfer,
-                    r.load1,
-                    r.load5,
-                    r.load15,
-                    r.tcp_conn,
-                    r.udp_conn,
-                    r.process_count,
-                    r.uptime,
-                )
-            } else {
-                (0, 0, 0.0, 0.0, 0.0, 0, 0, 0, 0)
-            };
+            let r = report.as_deref();
 
             let last_active = if online {
                 chrono::Utc::now().timestamp()
@@ -319,10 +279,8 @@ async fn build_full_sync(state: &Arc<AppState>, _is_admin: bool) -> BrowserMessa
                 server.updated_at.timestamp()
             };
 
-            let (disk_read_bytes_per_sec, disk_write_bytes_per_sec) = report
-                .as_ref()
-                .map(|r| aggregate_disk_io(r))
-                .unwrap_or((0, 0));
+            let (disk_read_bytes_per_sec, disk_write_bytes_per_sec) =
+                r.map_or((0, 0), aggregate_disk_io);
 
             let agent_authority = authority_by_server.remove(&server.id).unwrap_or_default();
             let outstanding_enrollment = agent_authority.outstanding_offer.clone();
@@ -333,24 +291,24 @@ async fn build_full_sync(state: &Arc<AppState>, _is_admin: bool) -> BrowserMessa
                 name: server.name.clone(),
                 online,
                 last_active,
-                uptime,
-                cpu,
-                mem_used,
+                uptime: r.map_or(0, |r| r.uptime),
+                cpu: r.map_or(0.0, |r| r.cpu),
+                mem_used: r.map_or(0, |r| r.mem_used),
                 mem_total: server.mem_total.unwrap_or(0),
-                swap_used,
+                swap_used: r.map_or(0, |r| r.swap_used),
                 swap_total: server.swap_total.unwrap_or(0),
-                disk_used,
+                disk_used: r.map_or(0, |r| r.disk_used),
                 disk_total: server.disk_total.unwrap_or(0),
-                net_in_speed,
-                net_out_speed,
-                net_in_transfer,
-                net_out_transfer,
-                load1,
-                load5,
-                load15,
-                tcp_conn,
-                udp_conn,
-                process_count,
+                net_in_speed: r.map_or(0, |r| r.net_in_speed),
+                net_out_speed: r.map_or(0, |r| r.net_out_speed),
+                net_in_transfer: r.map_or(0, |r| r.net_in_transfer),
+                net_out_transfer: r.map_or(0, |r| r.net_out_transfer),
+                load1: r.map_or(0.0, |r| r.load1),
+                load5: r.map_or(0.0, |r| r.load5),
+                load15: r.map_or(0.0, |r| r.load15),
+                tcp_conn: r.map_or(0, |r| r.tcp_conn),
+                udp_conn: r.map_or(0, |r| r.udp_conn),
+                process_count: r.map_or(0, |r| r.process_count),
                 cpu_name: server.cpu_name,
                 os: server.os,
                 region: server.region,
@@ -392,17 +350,10 @@ async fn send_ws_frame(
         })?
 }
 
-async fn send_browser_frame(
-    sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
-    frame: Utf8Bytes,
-) -> Result<(), axum::Error> {
-    send_ws_frame(sink, Message::Text(frame)).await
-}
-
 async fn send_browser_message(
     sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
     msg: &BrowserMessage,
 ) -> Result<(), axum::Error> {
     let text = serde_json::to_string(msg).map_err(axum::Error::new)?;
-    send_browser_frame(sink, Utf8Bytes::from(text)).await
+    send_ws_frame(sink, Message::Text(Utf8Bytes::from(text))).await
 }

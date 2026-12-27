@@ -4,7 +4,6 @@ import { useTranslation } from 'react-i18next'
 import { DashboardCard } from '@/components/dashboard/dashboard-card'
 import { WIDGET_PADDING_CLASS_NAME, WidgetHeader } from '@/components/dashboard/widget-chrome'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import type { ServerMetrics } from '@/lib/server-catalog'
 import { cn } from '@/lib/utils'
 import { parseConfig } from '@/lib/widget-helpers'
 import type { DashboardWidget } from '@/lib/widget-types'
@@ -12,7 +11,6 @@ import { useWidgetRegistry } from '@/widgets-runtime/registry'
 
 interface ModuleWidgetHostProps {
   isEditing?: boolean
-  servers: ServerMetrics[]
   widget: DashboardWidget
 }
 
@@ -24,7 +22,7 @@ function Placeholder({ message }: { message: string }) {
   )
 }
 
-export function ModuleWidgetHost({ isEditing = false, widget, servers: _servers }: ModuleWidgetHostProps) {
+export function ModuleWidgetHost({ isEditing = false, widget }: ModuleWidgetHostProps) {
   const { t } = useTranslation('dashboard')
   const moduleId = widget.module_id ?? ''
   const entry = useWidgetRegistry((state) => (moduleId ? state.modules.get(moduleId) : undefined))

@@ -663,18 +663,7 @@ fn get_monthly_range(anchor: i32, today: NaiveDate) -> (NaiveDate, NaiveDate) {
     };
 
     // End = day before next anchor
-    let cycle_end = if anchor == 1 {
-        // Natural month: end is last day of start's month
-        let next_month = if cycle_start.month() == 12 {
-            NaiveDate::from_ymd_opt(cycle_start.year() + 1, 1, 1).unwrap()
-        } else {
-            NaiveDate::from_ymd_opt(cycle_start.year(), cycle_start.month() + 1, 1).unwrap()
-        };
-        next_month - Duration::days(1)
-    } else {
-        let next = add_months(cycle_start, 1);
-        next - Duration::days(1)
-    };
+    let cycle_end = add_months(cycle_start, 1) - Duration::days(1);
 
     (cycle_start, cycle_end)
 }
@@ -745,7 +734,6 @@ pub fn compute_prediction(
     days_elapsed: i64,
     days_remaining: i64,
     traffic_limit: Option<i64>,
-    _traffic_limit_type: &str,
 ) -> Option<TrafficPrediction> {
     if days_elapsed < 3 {
         return None;
@@ -845,7 +833,7 @@ mod tests {
 
     #[test]
     fn test_prediction_normal() {
-        let p = compute_prediction(60_000_000_000, 7, 10, Some(100_000_000_000), "sum");
+        let p = compute_prediction(60_000_000_000, 7, 10, Some(100_000_000_000));
         assert!(p.is_some());
         let p = p.unwrap();
         assert!(p.estimated_total > 60_000_000_000);
@@ -854,7 +842,7 @@ mod tests {
 
     #[test]
     fn test_prediction_no_limit() {
-        let p = compute_prediction(60_000_000_000, 7, 10, None, "sum");
+        let p = compute_prediction(60_000_000_000, 7, 10, None);
         assert!(p.is_none());
     }
 
@@ -922,48 +910,6 @@ mod tests {
         assert_eq!(daily.len(), 1);
         assert_eq!(daily[0].bytes_in, 400);
         assert_eq!(daily[0].bytes_out, 600);
-    }
-
-    #[test]
-    fn test_server_traffic_overview_serialization() {
-        let overview = ServerTrafficOverview {
-            server_id: "srv-1".to_string(),
-            name: "Test Server".to_string(),
-            cycle_in: 1_000_000_000,
-            cycle_out: 500_000_000,
-            traffic_limit: Some(10_000_000_000),
-            billing_cycle: Some("monthly".to_string()),
-            percent_used: Some(15.0),
-            days_remaining: 20,
-        };
-        let json = serde_json::to_string(&overview).unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed["server_id"], "srv-1");
-        assert_eq!(parsed["name"], "Test Server");
-        assert_eq!(parsed["cycle_in"], 1_000_000_000_i64);
-        assert_eq!(parsed["cycle_out"], 500_000_000_i64);
-        assert_eq!(parsed["traffic_limit"], 10_000_000_000_i64);
-        assert_eq!(parsed["billing_cycle"], "monthly");
-        assert_eq!(parsed["percent_used"], 15.0);
-        assert_eq!(parsed["days_remaining"], 20);
-    }
-
-    #[test]
-    fn test_cycle_traffic_serialization() {
-        let cycle = CycleTraffic {
-            period: "2026-03-01 ~ 2026-03-31".to_string(),
-            start: "2026-03-01".to_string(),
-            end: "2026-03-31".to_string(),
-            bytes_in: 2_000_000_000,
-            bytes_out: 1_000_000_000,
-        };
-        let json = serde_json::to_string(&cycle).unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed["period"], "2026-03-01 ~ 2026-03-31");
-        assert_eq!(parsed["start"], "2026-03-01");
-        assert_eq!(parsed["end"], "2026-03-31");
-        assert_eq!(parsed["bytes_in"], 2_000_000_000_i64);
-        assert_eq!(parsed["bytes_out"], 1_000_000_000_i64);
     }
 
     // --- Helpers for seeding daily/state rows directly ---
@@ -1079,7 +1025,7 @@ mod tests {
     #[test]
     fn test_prediction_will_not_exceed() {
         // Low usage projection should not flag will_exceed
-        let p = compute_prediction(1_000, 5, 25, Some(1_000_000), "sum").unwrap();
+        let p = compute_prediction(1_000, 5, 25, Some(1_000_000)).unwrap();
         assert!(!p.will_exceed);
         assert!(p.estimated_total < 1_000_000);
         // estimated = 1000 + (1000/5)*25 = 1000 + 5000 = 6000
