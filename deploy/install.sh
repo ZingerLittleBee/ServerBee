@@ -84,16 +84,16 @@ AGENT_INSTALL_PROOF=""
 # ─── Agent capability toggles ────────────────────────────────────────────────
 # Keys MUST match the CapabilityKey strings in crates/common/src/constants.rs.
 # Order in AGENT_CAPS_ALL is the display order in the interactive picker.
-AGENT_CAPS_ALL="upgrade ping_icmp ping_tcp ping_http security_events firewall_block ip_quality terminal exec file docker"
+AGENT_CAPS_ALL="upgrade ping_icmp ping_tcp ping_http security_events firewall_block ip_quality tailscale terminal exec file docker"
 AGENT_CAPS_COUNT=$(set -- $AGENT_CAPS_ALL; echo $#)
 # Final selection as a comma-separated list of cap keys. Empty + not user-specified = use defaults.
 AGENT_CAPS_SELECTED=""
 AGENT_CAPS_USER_SPECIFIED=false
 
-# Mirror of CAP_DEFAULT (1852): caps that are on by default.
+# Mirror of CAP_DEFAULT (3900): caps that are on by default.
 cap_default_on() {
     case "$1" in
-        upgrade|ping_icmp|ping_tcp|ping_http|security_events|firewall_block|ip_quality) return 0 ;;
+        upgrade|ping_icmp|ping_tcp|ping_http|security_events|firewall_block|ip_quality|tailscale) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -102,6 +102,7 @@ cap_risk() {
     case "$1" in
         terminal|exec|file|docker|firewall_block) echo "high" ;;
         ip_quality) echo "medium" ;;
+        tailscale) echo "low" ;;
         *) echo "low" ;;
     esac
 }
@@ -120,6 +121,7 @@ cap_desc() {
             security_events) echo "SSH 登录 / 爆破 / 端口扫描事件采集" ;;
             firewall_block) echo "nftables 黑名单（需 root + nft）" ;;
             ip_quality) echo "第三方 IP 质量评分" ;;
+            tailscale) echo "Tailscale 状态与节点信息采集" ;;
         esac
     else
         case "$1" in
@@ -134,6 +136,7 @@ cap_desc() {
             security_events) echo "SSH login / brute-force / port-scan events" ;;
             firewall_block) echo "nftables blocklist (needs root + nft)" ;;
             ip_quality) echo "Third-party IP quality scoring" ;;
+            tailscale) echo "Tailscale status and peer reporting" ;;
         esac
     fi
 }
@@ -2309,7 +2312,7 @@ svc_remove() {
 
 # ─── Install helpers ─────────────────────────────────────────────────────────
 install_binary_server() {
-    local version os arch filename url
+    local version os arch filename url staged
     os=$(detect_os)
     arch=$(detect_arch)
     version=$(get_latest_version)
@@ -2321,10 +2324,18 @@ install_binary_server() {
     else
         filename="serverbee-server-${os}-${arch}"
         url="https://github.com/${REPO}/releases/download/${version}/${filename}"
+        staged=$(mktemp "${INSTALL_DIR}/.serverbee-server.install.XXXXXX") \
+            || error "Could not create a temporary file in ${INSTALL_DIR}"
         info "Downloading serverbee-server ${version} for ${os}/${arch}..."
-        download_verified "$url" "/tmp/serverbee-server" "$filename" "$version"
-        chmod +x "/tmp/serverbee-server"
-        mv "/tmp/serverbee-server" "${INSTALL_DIR}/serverbee-server"
+        download_verified "$url" "$staged" "$filename" "$version"
+        chmod 755 "$staged" || {
+            rm -f "$staged"
+            error "Could not make serverbee-server executable"
+        }
+        mv "$staged" "${INSTALL_DIR}/serverbee-server" || {
+            rm -f "$staged"
+            error "Could not install ${INSTALL_DIR}/serverbee-server"
+        }
         info "Installed to ${INSTALL_DIR}/serverbee-server"
     fi
 
@@ -2352,7 +2363,7 @@ TOML
 }
 
 install_binary_agent() {
-    local version os arch filename url cap_args
+    local version os arch filename url cap_args staged
     os=$(detect_os)
     arch=$(detect_arch)
     version=$(get_latest_version)
@@ -2364,10 +2375,18 @@ install_binary_agent() {
     else
         filename="serverbee-agent-${os}-${arch}"
         url="https://github.com/${REPO}/releases/download/${version}/${filename}"
+        staged=$(mktemp "${INSTALL_DIR}/.serverbee-agent.install.XXXXXX") \
+            || error "Could not create a temporary file in ${INSTALL_DIR}"
         info "Downloading serverbee-agent ${version} for ${os}/${arch}..."
-        download_verified "$url" "/tmp/serverbee-agent" "$filename" "$version"
-        chmod +x "/tmp/serverbee-agent"
-        mv "/tmp/serverbee-agent" "${INSTALL_DIR}/serverbee-agent"
+        download_verified "$url" "$staged" "$filename" "$version"
+        chmod 755 "$staged" || {
+            rm -f "$staged"
+            error "Could not make serverbee-agent executable"
+        }
+        mv "$staged" "${INSTALL_DIR}/serverbee-agent" || {
+            rm -f "$staged"
+            error "Could not install ${INSTALL_DIR}/serverbee-agent"
+        }
         info "Installed to ${INSTALL_DIR}/serverbee-agent"
     fi
 
@@ -2863,30 +2882,44 @@ check_http_ports_available() {
 }
 
 write_caddyfile() {
-    local first_nonblank
+    local first_nonblank tmp_caddyfile
     mkdir -p "$CADDY_CONFIG_DIR"
     if [ -f "$CADDYFILE" ]; then
         cp "$CADDYFILE" "${CADDYFILE}.serverbee.$(date +%Y%m%d%H%M%S).bak"
         if [ -n "$EMAIL" ] && ! grep -q "^[[:space:]]*email[[:space:]]" "$CADDYFILE"; then
             first_nonblank=$(awk 'NF {print; exit}' "$CADDYFILE")
+            tmp_caddyfile=$(mktemp "${CADDY_CONFIG_DIR}/.Caddyfile.tmp.XXXXXX") \
+                || error "Could not create a temporary file in ${CADDY_CONFIG_DIR}"
             if [ "$first_nonblank" = "{" ]; then
-                awk -v email="$EMAIL" '
+                if ! awk -v email="$EMAIL" '
                     !inserted && $0 == "{" { print; print "    email "email; inserted=1; next }
                     { print }
-                ' "$CADDYFILE" > /tmp/serverbee-caddyfile
+                ' "$CADDYFILE" > "$tmp_caddyfile"; then
+                    rm -f "$tmp_caddyfile"
+                    error "Could not stage updated ${CADDYFILE}"
+                fi
             else
-                {
+                if ! {
                     echo "{"
                     echo "    email ${EMAIL}"
                     echo "}"
                     echo ""
                     cat "$CADDYFILE"
-                } > /tmp/serverbee-caddyfile
+                } > "$tmp_caddyfile"; then
+                    rm -f "$tmp_caddyfile"
+                    error "Could not stage updated ${CADDYFILE}"
+                fi
             fi
-            mv /tmp/serverbee-caddyfile "$CADDYFILE"
+            if ! atomic_replace_preserving_mode "$CADDYFILE" "$tmp_caddyfile"; then
+                rm -f "$tmp_caddyfile"
+                error "Could not update ${CADDYFILE}"
+            fi
+            rm -f "$tmp_caddyfile"
         fi
         if grep -q "^${DOMAIN}[[:space:]]*{" "$CADDYFILE"; then
-            awk -v domain="$DOMAIN" '
+            tmp_caddyfile=$(mktemp "${CADDY_CONFIG_DIR}/.Caddyfile.tmp.XXXXXX") \
+                || error "Could not create a temporary file in ${CADDY_CONFIG_DIR}"
+            if ! awk -v domain="$DOMAIN" '
                 $0 ~ "^"domain"[[:space:]]*{" { print domain" {\n    reverse_proxy 127.0.0.1:9527\n}"; in_block=1; depth=1; next }
                 in_block {
                     depth += gsub(/\{/, "{")
@@ -2895,8 +2928,15 @@ write_caddyfile() {
                     next
                 }
                 { print }
-            ' "$CADDYFILE" > /tmp/serverbee-caddyfile
-            mv /tmp/serverbee-caddyfile "$CADDYFILE"
+            ' "$CADDYFILE" > "$tmp_caddyfile"; then
+                rm -f "$tmp_caddyfile"
+                error "Could not stage updated ${CADDYFILE}"
+            fi
+            if ! atomic_replace_preserving_mode "$CADDYFILE" "$tmp_caddyfile"; then
+                rm -f "$tmp_caddyfile"
+                error "Could not update ${CADDYFILE}"
+            fi
+            rm -f "$tmp_caddyfile"
         else
             cat >> "$CADDYFILE" << EOF
 

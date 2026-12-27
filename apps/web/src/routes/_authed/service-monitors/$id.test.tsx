@@ -2,7 +2,7 @@ import { cleanup, render, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const monitorState = vi.hoisted(() => ({ isLoading: false, notFound: false }))
+const monitorState = vi.hoisted(() => ({ detailJson: 'null', isLoading: false, notFound: false }))
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children }: { children?: ReactNode }) => <a href="/">{children}</a>,
@@ -36,7 +36,7 @@ vi.mock('@tanstack/react-query', () => ({
           last_checked_at: '2026-04-14T00:00:00Z',
           last_status: false,
           latest_record: {
-            detail_json: 'null',
+            detail_json: monitorState.detailJson,
             error: 'TLS handshake failed',
             id: 1,
             latency: null,
@@ -60,7 +60,7 @@ vi.mock('@tanstack/react-query', () => ({
       return {
         data: [
           {
-            detail_json: 'null',
+            detail_json: monitorState.detailJson,
             error: 'TLS handshake failed',
             id: 1,
             latency: null,
@@ -139,6 +139,7 @@ const { ServiceMonitorDetailPage } = await import('./$id')
 
 describe('ServiceMonitorDetailPage', () => {
   beforeEach(() => {
+    monitorState.detailJson = 'null'
     monitorState.isLoading = false
     monitorState.notFound = false
   })
@@ -153,6 +154,27 @@ describe('ServiceMonitorDetailPage', () => {
     expect(screen.getByText('Test SSL Monitor')).toBeInTheDocument()
     expect(screen.getByText('history.title')).toBeInTheDocument()
     expect(container.querySelector('[data-boneyard]')).toBeNull()
+  })
+
+  it('wraps the main page in PageBody instead of wrapping DetailItem inside dl', () => {
+    monitorState.detailJson = JSON.stringify({
+      days_remaining: 42,
+      issuer: 'Example CA',
+      not_after: '2026-06-01T00:00:00Z',
+      not_before: '2026-03-01T00:00:00Z',
+      sha256_fingerprint: 'AA:BB:CC',
+      subject: 'example.com'
+    })
+    const { container } = render(<ServiceMonitorDetailPage />)
+
+    expect(screen.getByText('example.com')).toBeInTheDocument()
+    const pageBodies = container.querySelectorAll('[data-slot="page-body"]')
+    expect(pageBodies).toHaveLength(1)
+    expect(container.firstElementChild?.getAttribute('data-slot')).toBe('page-body')
+
+    const dl = container.querySelector('dl')
+    expect(dl).not.toBeNull()
+    expect(dl?.querySelector('[data-slot="page-body"]')).toBeNull()
   })
 
   it('renders the generated service-monitor-detail skeleton while loading', () => {

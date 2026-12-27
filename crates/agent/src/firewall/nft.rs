@@ -247,20 +247,20 @@ pub async fn ensure_resources(exec: &dyn NftExecutor) -> Result<(), NftError> {
     Ok(())
 }
 
-/// Returns true when the `nft -j list chain ...` output contains a rule
-/// matching against the named set. Parsed structurally instead of via
-/// substring matching so reformatted JSON or unrelated string occurrences
-/// can't false-positive or false-negative the check.
+/// Returns true when the `nft -j list chain ...` output contains a drop rule
+/// matching against the named set. Per `libnftables-json(5)`, named set
+/// references serialize as JSON string `"right": "@<set_name>"` alongside a
+/// `{"drop": null}` verdict statement in the same rule's `expr` array.
+/// Parsed structurally instead of via substring matching so reformatted JSON
+/// or unrelated string occurrences can't false-positive or false-negative.
 fn chain_has_set_drop_rule(listing: &str, set_name: &str) -> bool {
     let v: serde_json::Value = match serde_json::from_str(listing) {
         Ok(v) => v,
         Err(_) => return false, // treat malformed listing as "rule missing" → safe to add
     };
-    let items = v
-        .get("nftables")
-        .and_then(|n| n.as_array())
-        .cloned()
-        .unwrap_or_default();
+    let Some(items) = v.get("nftables").and_then(|n| n.as_array()) else {
+        return false;
+    };
     for item in items {
         let Some(rule) = item.get("rule") else {
             continue;
@@ -268,13 +268,29 @@ fn chain_has_set_drop_rule(listing: &str, set_name: &str) -> bool {
         let Some(expr) = rule.get("expr").and_then(|e| e.as_array()) else {
             continue;
         };
+        let mut matches_set = false;
+        let mut has_drop = false;
         for stmt in expr {
-            if let Some(m) = stmt.get("match")
-                && let Some(set) = m.get("right").and_then(|r| r.get("set"))
-                && set.as_str() == Some(set_name)
-            {
-                return true;
+            if let Some(m) = stmt.get("match") {
+                let op_ok = m
+                    .get("op")
+                    .and_then(|o| o.as_str())
+                    .is_none_or(|op| op == "==" || op == "in");
+                let right_matches = m
+                    .get("right")
+                    .and_then(|r| r.as_str())
+                    .and_then(|s| s.strip_prefix('@'))
+                    == Some(set_name);
+                if op_ok && right_matches {
+                    matches_set = true;
+                }
             }
+            if stmt.get("drop").is_some() {
+                has_drop = true;
+            }
+        }
+        if matches_set && has_drop {
+            return true;
         }
     }
     false
@@ -452,7 +468,14 @@ mod tests {
 
     #[test]
     fn chain_has_set_drop_rule_detects_rule() {
-        let listing = r#"{"nftables":[{"rule":{"expr":[{"match":{"left":{},"op":"==","right":{"set":"block_v4"}}},{"drop":null}]}}]}"#;
+        let listing = r#"{"nftables":[
+            {"metainfo":{"version":"1.0.9","json_schema_version":1}},
+            {"chain":{"family":"inet","table":"serverbee","name":"input","handle":1,"type":"filter","hook":"input","prio":-10,"policy":"accept"}},
+            {"rule":{"family":"inet","table":"serverbee","chain":"input","handle":4,"expr":[
+                {"match":{"op":"==","left":{"payload":{"protocol":"ip","field":"saddr"}},"right":"@block_v4"}},
+                {"drop":null}
+            ]}}
+        ]}"#;
         assert!(super::chain_has_set_drop_rule(listing, "block_v4"));
         assert!(!super::chain_has_set_drop_rule(listing, "block_v6"));
     }
@@ -576,8 +599,9 @@ mod tests {
 
     // ----- ensure_resources when drop rules already exist -----
 
-    /// Mock whose `list_json` reports both drop rules already present, so
-    /// `ensure_resources` must SKIP both `add rule` invocations.
+    /// Mock whose `list_json` reports both drop rules already present using the
+    /// real `libnftables-json(5)` schema, so `ensure_resources` must SKIP both
+    /// `add rule` invocations.
     #[derive(Default)]
     struct RulesPresentExec {
         calls: Mutex<Vec<Vec<String>>>,
@@ -594,8 +618,10 @@ mod tests {
         }
         async fn list_json(&self, _args: &[&str]) -> Result<String, NftError> {
             Ok(r#"{"nftables":[
-                {"rule":{"expr":[{"match":{"right":{"set":"block_v4"}}},{"drop":null}]}},
-                {"rule":{"expr":[{"match":{"right":{"set":"block_v6"}}},{"drop":null}]}}
+                {"metainfo":{"version":"1.0.9","json_schema_version":1}},
+                {"chain":{"family":"inet","table":"serverbee","name":"input","handle":1}},
+                {"rule":{"expr":[{"match":{"op":"==","left":{"payload":{"protocol":"ip","field":"saddr"}},"right":"@block_v4"}},{"drop":null}]}},
+                {"rule":{"expr":[{"match":{"op":"==","left":{"payload":{"protocol":"ip6","field":"saddr"}},"right":"@block_v6"}},{"drop":null}]}}
             ]}"#
             .into())
         }
@@ -685,10 +711,10 @@ mod tests {
     #[test]
     fn chain_has_set_drop_rule_item_without_rule_is_skipped() {
         // First item has no "rule" key (e.g. a "table"/"chain" metadata item),
-        // second carries the matching rule.
+        // second carries the matching drop rule.
         let listing = r#"{"nftables":[
             {"table":{"name":"serverbee"}},
-            {"rule":{"expr":[{"match":{"right":{"set":"block_v4"}}}]}}
+            {"rule":{"expr":[{"match":{"op":"==","right":"@block_v4"}},{"drop":null}]}}
         ]}"#;
         assert!(super::chain_has_set_drop_rule(listing, "block_v4"));
     }
@@ -712,9 +738,9 @@ mod tests {
 
     #[test]
     fn chain_has_set_drop_rule_match_without_set_right_is_skipped() {
-        // match present but right side has no "set" key.
+        // match present but right side is not a named set reference ("@...").
         assert!(!super::chain_has_set_drop_rule(
-            r#"{"nftables":[{"rule":{"expr":[{"match":{"right":{"payload":{}}}}]}}]}"#,
+            r#"{"nftables":[{"rule":{"expr":[{"match":{"op":"==","right":{"payload":{}}}},{"drop":null}]}}]}"#,
             "block_v4"
         ));
     }
@@ -723,8 +749,47 @@ mod tests {
     fn chain_has_set_drop_rule_different_set_name_is_skipped() {
         // A rule that references a *different* set must not match.
         assert!(!super::chain_has_set_drop_rule(
-            r#"{"nftables":[{"rule":{"expr":[{"match":{"right":{"set":"some_other_set"}}}]}}]}"#,
+            r#"{"nftables":[{"rule":{"expr":[{"match":{"op":"==","right":"@some_other_set"}},{"drop":null}]}}]}"#,
             "block_v4"
         ));
+    }
+
+    #[test]
+    fn chain_has_set_drop_rule_requires_drop_verdict() {
+        // A rule matching @block_v4 with accept or log (no drop) must not count.
+        let accept_rule = r#"{"nftables":[{"rule":{"expr":[{"match":{"op":"==","right":"@block_v4"}},{"accept":null}]}}]}"#;
+        assert!(!super::chain_has_set_drop_rule(accept_rule, "block_v4"));
+
+        let log_only = r#"{"nftables":[{"rule":{"expr":[{"match":{"op":"==","right":"@block_v4"}},{"log":{"prefix":"sb"}}]}}]}"#;
+        assert!(!super::chain_has_set_drop_rule(log_only, "block_v4"));
+    }
+
+    #[test]
+    fn chain_has_set_drop_rule_requires_match_and_drop_in_same_rule() {
+        let split_rules = r#"{"nftables":[
+            {"rule":{"expr":[{"match":{"op":"==","right":"@block_v4"}},{"log":{"prefix":"sb"}}]}},
+            {"rule":{"expr":[{"drop":null}]}}
+        ]}"#;
+        assert!(!super::chain_has_set_drop_rule(split_rules, "block_v4"));
+    }
+
+    #[test]
+    fn chain_has_set_drop_rule_rejects_negated_match_and_legacy_object_shape() {
+        let negated = r#"{"nftables":[{"rule":{"expr":[{"match":{"op":"!=","right":"@block_v4"}},{"drop":null}]}}]}"#;
+        assert!(!super::chain_has_set_drop_rule(negated, "block_v4"));
+
+        // Anonymous set JSON object is not how libnftables serializes named sets.
+        let wrong_schema = r#"{"nftables":[{"rule":{"expr":[{"match":{"op":"==","right":{"set":"block_v4"}}},{"drop":null}]}}]}"#;
+        assert!(!super::chain_has_set_drop_rule(wrong_schema, "block_v4"));
+    }
+
+    #[test]
+    fn chain_has_set_drop_rule_allows_counter_before_drop() {
+        let with_counter = r#"{"nftables":[{"rule":{"expr":[
+            {"match":{"op":"==","left":{"payload":{"protocol":"ip","field":"saddr"}},"right":"@block_v4"}},
+            {"counter":{"packets":3,"bytes":180}},
+            {"drop":null}
+        ]}}]}"#;
+        assert!(super::chain_has_set_drop_rule(with_counter, "block_v4"));
     }
 }

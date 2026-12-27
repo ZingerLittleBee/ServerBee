@@ -31,6 +31,10 @@ pub struct UpdateStatusPage {
     /// Nullable in the entity — `Option<Option<String>>` so callers can
     /// distinguish "leave alone" (absent / null at the outer Option) from
     /// "explicitly clear" (`Some(None)`). Mirrors `UpdateMaintenance`.
+    #[serde(
+        default,
+        deserialize_with = "super::server::deserialize_optional_nullable"
+    )]
     pub description: Option<Option<String>>,
     /// Replace the full set of pinned servers. `None` = leave alone,
     /// `Some(vec![])` = explicitly no servers. The service serialises
@@ -415,4 +419,35 @@ mod tests {
         assert!(matches!(err, Err(AppError::NotFound(_))));
     }
 
+    #[tokio::test]
+    async fn update_singleton_json_null_clears_description() {
+        let (db, _tmp) = setup_test_db().await;
+
+        let set_input: UpdateStatusPage =
+            serde_json::from_str(r#"{"description": "Live status"}"#).unwrap();
+        assert_eq!(set_input.description, Some(Some("Live status".to_string())));
+        let after_set = StatusPageService::update_singleton(&db, set_input)
+            .await
+            .unwrap();
+        assert_eq!(after_set.description.as_deref(), Some("Live status"));
+
+        // Omitting `description` leaves it unchanged (outer None).
+        let omit_input: UpdateStatusPage = serde_json::from_str(r#"{}"#).unwrap();
+        assert_eq!(omit_input.description, None);
+        let after_omit = StatusPageService::update_singleton(&db, omit_input)
+            .await
+            .unwrap();
+        assert_eq!(after_omit.description.as_deref(), Some("Live status"));
+
+        // Explicit JSON null deserializes as Some(None) and clears the column to NULL.
+        let clear_input: UpdateStatusPage =
+            serde_json::from_str(r#"{"description": null}"#).unwrap();
+        assert_eq!(clear_input.description, Some(None));
+        let after_clear = StatusPageService::update_singleton(&db, clear_input)
+            .await
+            .unwrap();
+        assert!(after_clear.description.is_none());
+        let reloaded = StatusPageService::get_singleton(&db).await.unwrap();
+        assert!(reloaded.description.is_none());
+    }
 }

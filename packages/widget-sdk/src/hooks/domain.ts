@@ -41,16 +41,121 @@ export function useServiceMonitors() {
   return useApiQuery<ServiceMonitor[]>('/api/service-monitors')
 }
 
+export interface DailyTraffic {
+  bytes_in: number
+  bytes_out: number
+  date: string
+}
+
+export interface HourlyTraffic {
+  bytes_in: number
+  bytes_out: number
+  hour: string
+}
+
+export interface TrafficPrediction {
+  estimated_percent: number
+  estimated_total: number
+  will_exceed: boolean
+}
+
+export interface TrafficResponse {
+  bytes_in: number
+  bytes_out: number
+  bytes_total: number
+  cycle_end: string
+  cycle_start: string
+  daily: DailyTraffic[]
+  hourly: HourlyTraffic[]
+  prediction: TrafficPrediction | null
+  traffic_limit: number | null
+  traffic_limit_type: string | null
+  usage_percent: number | null
+}
+
 export interface TrafficPoint {
   rx: number
   ts: number
   tx: number
 }
 
-export function useTraffic(serverId: string | null, range?: string) {
-  return useApiQuery<TrafficPoint[]>(serverId ? `/api/servers/${serverId}/traffic` : '/api/traffic/overview/daily', {
-    params: { range },
-    enabled: true
+const DEFAULT_TRAFFIC_DAYS = 30
+const POSITIVE_INT_RE = /^\d+$/
+const DURATION_RE = /^(\d+)(s|m|h|d)$/
+
+const DURATION_UNIT_MS: Record<string, number> = {
+  s: 1000,
+  m: 60_000,
+  h: 3_600_000,
+  d: 86_400_000
+}
+
+function parseDurationMs(range: string): number | null {
+  const match = DURATION_RE.exec(range.trim())
+  if (!match) {
+    return null
+  }
+  const amount = Number(match[1])
+  const unitMs = DURATION_UNIT_MS[match[2]]
+  if (!Number.isFinite(amount) || amount <= 0 || !unitMs) {
+    return null
+  }
+  return amount * unitMs
+}
+
+function parseTrafficDays(range: string | number | undefined): number | null {
+  if (range === undefined) {
+    return DEFAULT_TRAFFIC_DAYS
+  }
+  if (typeof range === 'number') {
+    if (!Number.isFinite(range) || range <= 0) {
+      return null
+    }
+    return Math.max(1, Math.round(range))
+  }
+  const trimmed = range.trim()
+  if (POSITIVE_INT_RE.test(trimmed)) {
+    const days = Number(trimmed)
+    return Number.isFinite(days) && days > 0 ? days : null
+  }
+  const durationMs = parseDurationMs(trimmed)
+  if (durationMs === null) {
+    return null
+  }
+  return Math.max(1, Math.ceil(durationMs / DURATION_UNIT_MS.d))
+}
+
+function extractTrafficPoints(rows: DailyTraffic[]): TrafficPoint[] {
+  const points: TrafficPoint[] = []
+  for (const row of rows) {
+    const ts = Date.parse(row.date.includes('T') ? row.date : `${row.date}T00:00:00Z`)
+    if (Number.isFinite(ts) && Number.isFinite(row.bytes_in) && Number.isFinite(row.bytes_out)) {
+      points.push({ ts, rx: row.bytes_in, tx: row.bytes_out })
+    }
+  }
+  return points
+}
+
+export function useTraffic(serverId: string | null, range?: string | number): UseQueryResult<TrafficPoint[]> {
+  const hasServerId = Boolean(serverId)
+  const days = parseTrafficDays(range)
+  const sliceDays = range === undefined ? null : days
+
+  return useQuery<TrafficResponse | DailyTraffic[], Error, TrafficPoint[]>({
+    queryKey: hasServerId ? ['widget-api', 'traffic', 'server', serverId] : ['widget-api', 'traffic', 'overview', days],
+    queryFn: () => {
+      if (hasServerId) {
+        return request<TrafficResponse>('GET', `/api/servers/${encodeURIComponent(serverId ?? '')}/traffic`)
+      }
+      const params = new URLSearchParams({ days: String(days ?? DEFAULT_TRAFFIC_DAYS) })
+      return request<DailyTraffic[]>('GET', `/api/traffic/overview/daily?${params.toString()}`)
+    },
+    select: (data) => {
+      const rows = Array.isArray(data) ? data : (data.daily ?? [])
+      const scopedRows = sliceDays !== null ? rows.slice(-sliceDays) : rows
+      return extractTrafficPoints(scopedRows)
+    },
+    enabled: days !== null
   })
 }
 
@@ -96,28 +201,6 @@ export interface ServerRecord {
 export interface HistoryPoint {
   ts: number
   value: number
-}
-
-const DURATION_RE = /^(\d+)(s|m|h|d)$/
-
-const DURATION_UNIT_MS: Record<string, number> = {
-  s: 1000,
-  m: 60_000,
-  h: 3_600_000,
-  d: 86_400_000
-}
-
-function parseDurationMs(range: string): number | null {
-  const match = DURATION_RE.exec(range.trim())
-  if (!match) {
-    return null
-  }
-  const amount = Number(match[1])
-  const unitMs = DURATION_UNIT_MS[match[2]]
-  if (!Number.isFinite(amount) || amount <= 0 || !unitMs) {
-    return null
-  }
-  return amount * unitMs
 }
 
 function readRecordValue(record: ServerRecord, field: string): number | null {

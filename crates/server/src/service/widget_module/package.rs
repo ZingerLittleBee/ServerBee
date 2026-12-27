@@ -50,16 +50,34 @@ impl UnpackedPackage {
                     "entry too large: {name}"
                 )));
             }
-            total = total.saturating_add(entry.size());
+            let remaining_total = MAX_TOTAL_UNCOMPRESSED.saturating_sub(total);
+            if entry.size() > remaining_total {
+                return Err(WidgetModuleError::ManifestExtraction(
+                    "zip too large".into(),
+                ));
+            }
+            let entry_cap = MAX_ENTRY_BYTES.min(remaining_total);
+            // Cap initial preallocation so a forged large header cannot force an
+            // oversized allocation before decompression begins, and cap actual
+            // decompressed bytes with `Read::take(entry_cap + 1)` so a forged
+            // small header cannot trigger unbounded decompression (zip-bomb OOM).
+            let mut buf = Vec::with_capacity(entry.size().min(entry_cap).min(64 * 1024) as usize);
+            (&mut entry)
+                .take(entry_cap.saturating_add(1))
+                .read_to_end(&mut buf)
+                .map_err(|e| WidgetModuleError::ManifestExtraction(format!("read: {e}")))?;
+            let actual_len = buf.len() as u64;
+            if actual_len > MAX_ENTRY_BYTES {
+                return Err(WidgetModuleError::ManifestExtraction(format!(
+                    "entry too large: {name}"
+                )));
+            }
+            total = total.saturating_add(actual_len);
             if total > MAX_TOTAL_UNCOMPRESSED {
                 return Err(WidgetModuleError::ManifestExtraction(
                     "zip too large".into(),
                 ));
             }
-            let mut buf = Vec::with_capacity(entry.size() as usize);
-            entry
-                .read_to_end(&mut buf)
-                .map_err(|e| WidgetModuleError::ManifestExtraction(format!("read: {e}")))?;
             entries.insert(name, buf);
         }
         Ok(Self { entries })
@@ -71,5 +89,82 @@ impl UnpackedPackage {
             return None;
         }
         self.entries.get(normalised).map(|v| v.as_slice())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    /// Build a valid deflated ZIP archive, then forge every entry's declared
+    /// uncompressed size in both Local File Headers and Central Directory Headers
+    /// to `forged_uncompressed_size` so header-only size checks are bypassed.
+    fn build_forged_size_zip(files: &[(&str, usize)], forged_uncompressed_size: u32) -> Vec<u8> {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = ZipWriter::new(&mut cursor);
+            let options = SimpleFileOptions::default()
+                .compression_method(CompressionMethod::Deflated);
+            for (name, real_size) in files {
+                writer.start_file(*name, options).unwrap();
+                writer.write_all(&vec![0u8; *real_size]).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        let mut bytes = cursor.into_inner();
+        let forged = forged_uncompressed_size.to_le_bytes();
+
+        // Patch Local File Header (0x04034b50) uncompressed_size at offset +22..+26
+        // and Central Directory Header (0x02014b50) uncompressed_size at offset +24..+28.
+        let mut i = 0;
+        while i + 28 <= bytes.len() {
+            if &bytes[i..i + 4] == b"PK\x03\x04" {
+                bytes[i + 22..i + 26].copy_from_slice(&forged);
+                i += 26;
+            } else if &bytes[i..i + 4] == b"PK\x01\x02" {
+                bytes[i + 24..i + 28].copy_from_slice(&forged);
+                i += 28;
+            } else {
+                i += 1;
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn from_zip_rejects_forged_header_single_entry_zip_bomb() {
+        // Real uncompressed size (6 MiB) exceeds MAX_ENTRY_BYTES (5 MiB), while
+        // the ZIP headers lie and declare only 10 bytes.
+        let blob = build_forged_size_zip(&[("index.js", 6 * 1024 * 1024)], 10);
+        let err = match UnpackedPackage::from_zip(&blob) {
+            Ok(_) => panic!("forged-header oversized entry must be rejected"),
+            Err(err) => err,
+        };
+        assert!(
+            matches!(err, WidgetModuleError::ManifestExtraction(ref m) if m.contains("entry too large")),
+            "expected entry too large error, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn from_zip_rejects_forged_header_total_uncompressed_zip_bomb() {
+        // 9 entries of 4 MiB each (each < 5 MiB limit, total 36 MiB > 32 MiB limit),
+        // all declaring only 10 bytes in their ZIP headers.
+        let files: Vec<(String, usize)> = (0..9)
+            .map(|i| (format!("part-{i}.js"), 4 * 1024 * 1024))
+            .collect();
+        let file_refs: Vec<(&str, usize)> = files.iter().map(|(n, s)| (n.as_str(), *s)).collect();
+        let blob = build_forged_size_zip(&file_refs, 10);
+        let err = match UnpackedPackage::from_zip(&blob) {
+            Ok(_) => panic!("forged-header oversized total zip must be rejected"),
+            Err(err) => err,
+        };
+        assert!(
+            matches!(err, WidgetModuleError::ManifestExtraction(ref m) if m.contains("zip too large")),
+            "expected zip too large error, got {err:?}"
+        );
     }
 }

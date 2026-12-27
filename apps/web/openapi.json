@@ -1525,7 +1525,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/Model"
+                    "$ref": "#/components/schemas/Dashboard"
                   }
                 }
               }
@@ -1565,7 +1565,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Model"
+                  "$ref": "#/components/schemas/Dashboard"
                 }
               }
             }
@@ -2528,6 +2528,9 @@
           },
           "409": {
             "description": "Guardrail rejected or duplicate target"
+          },
+          "422": {
+            "description": "Invalid cover_type"
           }
         },
         "security": [
@@ -11477,10 +11480,106 @@
           }
         }
       },
+      "Dashboard": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "is_default",
+          "sort_order",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "is_default": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sort_order": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        }
+      },
+      "DashboardWidget": {
+        "type": "object",
+        "required": [
+          "id",
+          "dashboard_id",
+          "widget_type",
+          "config_json",
+          "grid_x",
+          "grid_y",
+          "grid_w",
+          "grid_h",
+          "sort_order",
+          "created_at"
+        ],
+        "properties": {
+          "config_json": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "dashboard_id": {
+            "type": "string"
+          },
+          "grid_h": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "grid_w": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "grid_x": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "grid_y": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "id": {
+            "type": "string"
+          },
+          "module_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sort_order": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "widget_type": {
+            "type": "string"
+          }
+        }
+      },
       "DashboardWithWidgets": {
         "allOf": [
           {
-            "$ref": "#/components/schemas/Model"
+            "$ref": "#/components/schemas/Dashboard"
           },
           {
             "type": "object",
@@ -11491,7 +11590,7 @@
               "widgets": {
                 "type": "array",
                 "items": {
-                  "$ref": "#/components/schemas/Model"
+                  "$ref": "#/components/schemas/DashboardWidget"
                 }
               }
             }
@@ -12808,70 +12907,6 @@
             "type": "string"
           },
           "username": {
-            "type": "string"
-          }
-        }
-      },
-      "Model": {
-        "type": "object",
-        "required": [
-          "id",
-          "dashboard_id",
-          "widget_type",
-          "config_json",
-          "grid_x",
-          "grid_y",
-          "grid_w",
-          "grid_h",
-          "sort_order",
-          "created_at"
-        ],
-        "properties": {
-          "config_json": {
-            "type": "string"
-          },
-          "created_at": {
-            "type": "string"
-          },
-          "dashboard_id": {
-            "type": "string"
-          },
-          "grid_h": {
-            "type": "integer",
-            "format": "int32"
-          },
-          "grid_w": {
-            "type": "integer",
-            "format": "int32"
-          },
-          "grid_x": {
-            "type": "integer",
-            "format": "int32"
-          },
-          "grid_y": {
-            "type": "integer",
-            "format": "int32"
-          },
-          "id": {
-            "type": "string"
-          },
-          "module_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "sort_order": {
-            "type": "integer",
-            "format": "int32"
-          },
-          "title": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "widget_type": {
             "type": "string"
           }
         }

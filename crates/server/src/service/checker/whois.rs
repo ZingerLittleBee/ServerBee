@@ -309,7 +309,11 @@ fn truncate_whois(text: &str, max_len: usize) -> String {
     if text.len() <= max_len {
         text.to_string()
     } else {
-        format!("{}...", &text[..max_len])
+        let mut end = max_len;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}...", &text[..end])
     }
 }
 
@@ -497,6 +501,22 @@ mod tests {
 
     // ---- truncate_whois: one-over and zero-length boundaries ----
 
+    #[test]
+    fn test_truncate_whois_multibyte_utf8_boundary_does_not_panic() {
+        // 499 ASCII bytes + 3-byte CJK char ("中") + trailing ASCII: byte 500
+        // lands inside the multi-byte character and must back up to 499.
+        let text = format!("{}中trailing", "a".repeat(499));
+        let truncated = truncate_whois(&text, 500);
+        assert_eq!(truncated, format!("{}...", "a".repeat(499)));
+
+        // Repeated 3-byte characters across max_len=500 (500 % 3 == 2 -> 498 bytes).
+        let cjk = "中".repeat(200);
+        let truncated_cjk = truncate_whois(&cjk, 500);
+        assert_eq!(truncated_cjk, format!("{}...", "中".repeat(166)));
+
+        // 4-byte emoji when max_len is smaller than one char backs up to 0.
+        assert_eq!(truncate_whois("🎉whois", 2), "...");
+    }
     // ---- parse_registrar: first-match ordering and CRLF handling ----
 
     #[test]
