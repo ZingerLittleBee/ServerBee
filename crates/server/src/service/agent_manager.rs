@@ -334,14 +334,6 @@ impl AgentManager {
             .map(|r| Arc::clone(r.value()))
     }
 
-    /// Get all latest cached reports as (server_id, report) pairs.
-    pub fn all_latest_reports(&self) -> Vec<(String, Arc<SystemReport>)> {
-        self.latest_reports
-            .iter()
-            .map(|entry| (entry.key().clone(), Arc::clone(entry.value())))
-            .collect()
-    }
-
     /// Cached reports for servers that are *currently connected* only.
     ///
     /// The record writer must persist only live data: a disconnected agent's
@@ -355,10 +347,6 @@ impl AgentManager {
             .filter(|entry| self.connections.contains_key(entry.key()))
             .map(|entry| (entry.key().clone(), Arc::clone(entry.value())))
             .collect()
-    }
-
-    pub fn remove_cached_report(&self, server_id: &str) {
-        self.evict_server_state(server_id);
     }
 
     pub fn evict_server_state(&self, server_id: &str) {
@@ -720,13 +708,6 @@ impl AgentManager {
 
     pub fn get_agent_local_capabilities(&self, server_id: &str) -> Option<u32> {
         self.agent_local_capabilities.get(server_id).map(|cap| *cap)
-    }
-
-    /// Effective capabilities == the agent's reported capabilities. Kept as a
-    /// named accessor so call sites read intent clearly even though there is no
-    /// longer a server-side mask to intersect with.
-    pub fn get_effective_capabilities(&self, server_id: &str) -> Option<u32> {
-        self.get_agent_local_capabilities(server_id)
     }
 
     /// The one encoding of the capability priority rule: the live
@@ -1095,31 +1076,6 @@ mod tests {
     }
 
     #[test]
-    fn test_all_latest_reports() {
-        let (mgr, _rx) = make_manager();
-        let (tx1, _) = mpsc::channel(1);
-        let (tx2, _) = mpsc::channel(1);
-        mgr.add_connection("s1".into(), "A".into(), tx1, test_addr());
-        mgr.add_connection("s2".into(), "B".into(), tx2, test_addr());
-        mgr.update_report(
-            "s1",
-            SystemReport {
-                cpu: 10.0,
-                ..Default::default()
-            },
-        );
-        mgr.update_report(
-            "s2",
-            SystemReport {
-                cpu: 20.0,
-                ..Default::default()
-            },
-        );
-        let all = mgr.all_latest_reports();
-        assert_eq!(all.len(), 2);
-    }
-
-    #[test]
     fn test_online_latest_reports_excludes_disconnected() {
         let (mgr, _rx) = make_manager();
         let (tx1, _) = mpsc::channel(1);
@@ -1143,12 +1099,12 @@ mod tests {
             mgr.get_latest_report("s2").is_some(),
             "disconnect keeps the display cache"
         );
-        assert_eq!(mgr.all_latest_reports().len(), 2);
+        assert!(mgr.get_latest_report("s1").is_some());
 
         // Deleting the server row purges the cache to close the leak.
-        mgr.remove_cached_report("s2");
+        mgr.evict_server_state("s2");
         assert!(mgr.get_latest_report("s2").is_none());
-        assert_eq!(mgr.all_latest_reports().len(), 1);
+        assert!(mgr.get_latest_report("s1").is_some());
     }
 
     #[test]

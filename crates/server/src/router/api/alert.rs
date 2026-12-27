@@ -223,8 +223,6 @@ pub async fn get_alert_event_detail(
             let (rule, server) = alert_key.split_once(':').ok_or_else(invalid)?;
             (rule.to_string(), server.to_string(), String::new(), None)
         };
-    let alert_key_owned = alert_key.clone();
-
     // Find the alert_state row
     let mut query = crate::entity::alert_state::Entity::find()
         .filter(crate::entity::alert_state::Column::RuleId.eq(&rule_id))
@@ -261,10 +259,10 @@ pub async fn get_alert_event_detail(
     };
 
     ok(AlertEventDetailResponse {
-        alert_key: alert_key_owned,
-        rule_id: rule_id.to_string(),
+        alert_key,
+        rule_id,
         rule_name: rule.name,
-        server_id: server_id.to_string(),
+        server_id,
         server_name,
         status: status.to_string(),
         message,

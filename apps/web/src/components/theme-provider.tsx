@@ -1,4 +1,3 @@
-/* eslint-disable react-refresh/only-export-components */
 import { createContext, type ReactNode, use, useCallback, useEffect, useMemo, useState } from 'react'
 
 type Theme = 'dark' | 'light' | 'system'
@@ -85,8 +84,7 @@ export function ThemeProvider({
   children,
   defaultTheme = 'system',
   storageKey = 'theme',
-  disableTransitionOnChange = true,
-  ...props
+  disableTransitionOnChange = true
 }: ThemeProviderProps) {
   const [theme, setThemeState] = useState<Theme>(() => {
     try {
@@ -217,11 +215,7 @@ export function ThemeProvider({
     [theme, setTheme]
   )
 
-  return (
-    <ThemeProviderContext.Provider {...props} value={value}>
-      {children}
-    </ThemeProviderContext.Provider>
-  )
+  return <ThemeProviderContext.Provider value={value}>{children}</ThemeProviderContext.Provider>
 }
 
 export const useTheme = () => {

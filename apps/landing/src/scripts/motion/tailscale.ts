@@ -300,16 +300,6 @@ export function mountTailscale(): void {
     }
   }
 
-  const resetMode = (mode: Mode): void => {
-    if (mode === 'knock') {
-      resetKnock()
-    } else if (mode === 'ssh') {
-      resetSsh()
-    } else {
-      resetBaremetal()
-    }
-  }
-
   const runCurrentMode = (autoApprove: boolean): void => {
     runToken += 1
     startMode(activeMode, runToken, autoApprove)
@@ -325,9 +315,6 @@ export function mountTailscale(): void {
     runToken += 1
     const token = runToken
     activeMode = mode
-    stage.dataset.mode = mode
-    stage.dataset.switched = ''
-    resetMode(mode)
     for (const tab of tabs) {
       const selected = tab.dataset.tsTab === mode
       tab.setAttribute('aria-selected', String(selected))

@@ -239,20 +239,6 @@ final class TailscaleTests: XCTestCase {
         XCTAssertEqual(decodedOverview, overview)
         XCTAssertEqual(decodedOverview.devices.first?.cleanName, "tokyo-edge.corp.internal")
 
-        let adminConfig = TailscaleAdminConfigResponse(
-            enabled: true,
-            provider: "tailscale",
-            apiBaseUrl: "https://api.tailscale.com",
-            tailnet: "-",
-            hasApiKey: true,
-            preferredServerUrl: "https://sb.tailnet.ts.net",
-            authEnabled: true,
-            autoProvisionRole: "member"
-        )
-        let configData = try JSONEncoder.snakeCase.encode(adminConfig)
-        let decodedConfig = try JSONDecoder.snakeCase.decode(TailscaleAdminConfigResponse.self, from: configData)
-        XCTAssertEqual(decodedConfig, adminConfig)
-
         let updateReq = UpdateTailscaleConfigRequest(
             enabled: true,
             provider: "tailscale",

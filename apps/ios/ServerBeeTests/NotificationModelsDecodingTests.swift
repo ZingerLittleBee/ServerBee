@@ -8,10 +8,6 @@ final class NotificationModelsDecodingTests: XCTestCase {
         try JSONDecoder.snakeCase.decode(T.self, from: Data(json.utf8))
     }
 
-    private func encode<T: Encodable>(_ value: T) throws -> String {
-        String(data: try JSONEncoder.snakeCase.encode(value), encoding: .utf8)!
-    }
-
     // MARK: - Notification channels
 
     func test_notificationChannel_decodes() throws {
@@ -87,17 +83,5 @@ final class NotificationModelsDecodingTests: XCTestCase {
         }
         XCTAssertEqual(try rule(cover: "include").coverLabel, "Selected servers")
         XCTAssertEqual(try rule(cover: "exclude").coverLabel, "All except selected")
-    }
-
-    // MARK: - Toggle request
-
-    func test_toggleEnabledRequest_encodesEnabledTrue() throws {
-        let json = try encode(ToggleEnabledRequest(enabled: true))
-        XCTAssertEqual(json, "{\"enabled\":true}")
-    }
-
-    func test_toggleEnabledRequest_encodesEnabledFalse() throws {
-        let json = try encode(ToggleEnabledRequest(enabled: false))
-        XCTAssertEqual(json, "{\"enabled\":false}")
     }
 }

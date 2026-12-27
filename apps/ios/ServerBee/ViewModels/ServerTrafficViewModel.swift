@@ -17,12 +17,6 @@ final class ServerTrafficViewModel {
 
     private var hasLoaded = false
 
-    /// Load all three datasets once. Pull-to-refresh calls `reload`.
-    func loadIfNeeded(serverId: String, apiClient: APIClient) async {
-        guard !hasLoaded else { return }
-        await reload(serverId: serverId, apiClient: apiClient)
-    }
-
     func refreshCost(serverId: String, apiClient: APIClient) async {
         let refreshed = await fetchCost(serverId: serverId, apiClient: apiClient)
         guard !Task.isCancelled else { return }

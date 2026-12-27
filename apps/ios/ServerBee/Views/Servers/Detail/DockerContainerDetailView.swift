@@ -98,21 +98,18 @@ struct DockerContainerDetailView: View {
     private func statsCard(_ stats: DockerContainerStats) -> some View {
         SectionCard(String(localized: "Stats"), systemImage: "chart.bar") {
             VStack(spacing: 10) {
-                statRow(String(localized: "CPU"), Formatters.formatPercentage(stats.cpuPercent),
-                        color: Formatters.cpuColor(for: stats.cpuPercent))
-                statRow(String(localized: "Memory"),
-                        "\(Formatters.formatBytes(stats.memoryUsage)) / \(Formatters.formatBytes(stats.memoryLimit)) (\(Formatters.formatPercentage(stats.memoryPercent)))",
-                        color: Formatters.usageColor(for: stats.memoryPercent))
-                statRow(String(localized: "Network"),
-                        "↓ \(Formatters.formatBytes(stats.networkRx))  ↑ \(Formatters.formatBytes(stats.networkTx))")
-                statRow(String(localized: "Block I/O"),
-                        "R \(Formatters.formatBytes(stats.blockRead))  W \(Formatters.formatBytes(stats.blockWrite))")
+                DetailRow(label: String(localized: "CPU"),
+                          value: Formatters.formatPercentage(stats.cpuPercent),
+                          valueColor: Formatters.cpuColor(for: stats.cpuPercent))
+                DetailRow(label: String(localized: "Memory"),
+                          value: "\(Formatters.formatBytes(stats.memoryUsage)) / \(Formatters.formatBytes(stats.memoryLimit)) (\(Formatters.formatPercentage(stats.memoryPercent)))",
+                          valueColor: Formatters.usageColor(for: stats.memoryPercent))
+                DetailRow(label: String(localized: "Network"),
+                          value: "↓ \(Formatters.formatBytes(stats.networkRx))  ↑ \(Formatters.formatBytes(stats.networkTx))")
+                DetailRow(label: String(localized: "Block I/O"),
+                          value: "R \(Formatters.formatBytes(stats.blockRead))  W \(Formatters.formatBytes(stats.blockWrite))")
             }
         }
-    }
-
-    private func statRow(_ label: String, _ value: String, color: Color = .primary) -> some View {
-        DetailRow(label: label, value: value, valueColor: color)
     }
 
     // MARK: - Logs

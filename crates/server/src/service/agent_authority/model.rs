@@ -650,12 +650,6 @@ pub enum StateError {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum HistoryError {
-    #[error("agent authority store failed: {0}")]
-    Store(#[from] AppError),
-}
-
-#[derive(Debug, thiserror::Error)]
 pub enum AdmissionError {
     #[error("agent run token rejected")]
     Rejected,

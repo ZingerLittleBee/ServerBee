@@ -218,9 +218,6 @@ fn spawn_browser_frame_coalescer(
 }
 
 impl AppState {
-    pub fn notify_auth_invalidated(&self, event: AuthInvalidationEvent) {
-        let _ = self.auth_invalidation_tx.send(event);
-    }
     /// Check rate limit against a given DashMap. Returns true if allowed.
     fn check_rate(map: &DashMap<String, RateLimitEntry>, ip: &str, max: u32) -> bool {
         let count = RATE_CHECK_COUNTER.fetch_add(1, Ordering::Relaxed);

@@ -53,12 +53,9 @@ final class ServersViewModelMergeTests: XCTestCase {
 
     private func config(_ id: String) -> ServerStatus {
         var s = ServerStatus(
-            id: id, name: "srv-\(id)", online: nil, cpuUsage: nil,
-            memoryTotal: 2000, memoryUsed: nil, diskTotal: 10000, diskUsed: nil,
-            networkIn: nil, networkOut: nil, load1: nil, load5: nil, load15: nil,
-            processCount: nil, tcpCount: nil, udpCount: nil, uptime: nil,
-            os: "Linux", cpuName: "CPU", ipv4: "1.2.3.4", ipv6: nil,
-            region: nil, country: "JP", groupName: nil, lastActiveAt: nil
+            id: id, name: "srv-\(id)",
+            memoryTotal: 2000, diskTotal: 10000,
+            os: "Linux", cpuName: "CPU", ipv4: "1.2.3.4", country: "JP"
         )
         s.capabilities = 1084
         return s

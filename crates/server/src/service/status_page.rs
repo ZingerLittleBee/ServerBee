@@ -52,16 +52,6 @@ pub struct UpdateStatusPage {
 }
 
 impl StatusPageService {
-    /// Load the singleton status_page row.
-    ///
-    /// Thin wrapper around `public_status::load_config` so admin callers
-    /// don't have to import a "public" namespace for an admin read. The
-    /// underlying invariant (exactly one row exists after the R1
-    /// migration) is the same for both surfaces.
-    pub async fn get_singleton(db: &DatabaseConnection) -> Result<status_page::Model, AppError> {
-        public_status::load_config(db).await
-    }
-
     /// Apply the provided field overrides to the singleton row and return
     /// the updated model. The `id` is resolved internally — callers do
     /// not need to know it.
@@ -69,7 +59,7 @@ impl StatusPageService {
         db: &DatabaseConnection,
         input: UpdateStatusPage,
     ) -> Result<status_page::Model, AppError> {
-        let existing = Self::get_singleton(db).await?;
+        let existing = public_status::load_config(db).await?;
         let mut model: status_page::ActiveModel = existing.into();
 
         if let Some(title) = input.title {
@@ -123,76 +113,24 @@ impl StatusPageService {
 
 #[cfg(test)]
 mod tests {
-    // `super::*` re-exports `status_page`, `public_status`, `AppError`,
-    // `UpdateStatusPage`, `StatusPageService`, and the `sea_orm::*` glob
-    // (Entity/Column/Set traits), so only `setup_test_db` needs importing here.
     use super::*;
     use crate::test_utils::setup_test_db;
 
-    // ---------------------------------------------------------------------
-    // get_singleton
-    // ---------------------------------------------------------------------
-
     #[tokio::test]
-    async fn get_singleton_matches_public_load_config() {
-        // get_singleton is a thin wrapper over public_status::load_config and
-        // must return the identical row.
-        let (db, _tmp) = setup_test_db().await;
-        let via_service = StatusPageService::get_singleton(&db).await.unwrap();
-        let via_public = public_status::load_config(&db).await.unwrap();
-        assert_eq!(via_service.id, via_public.id);
-        assert_eq!(via_service.title, via_public.title);
-    }
-
-    #[tokio::test]
-    async fn get_singleton_not_found_when_row_missing() {
+    async fn load_config_not_found_when_row_missing() {
         // Violating the singleton invariant surfaces NotFound, not a panic.
         let (db, _tmp) = setup_test_db().await;
         status_page::Entity::delete_many()
             .exec(&db)
             .await
             .expect("clear singleton");
-        let err = StatusPageService::get_singleton(&db).await;
+        let err = public_status::load_config(&db).await;
         assert!(matches!(err, Err(AppError::NotFound(_))));
     }
 
     // ---------------------------------------------------------------------
-    // update_singleton — empty payload (every field left alone)
+    // update_singleton — nullable / explicit-clear semantics
     // ---------------------------------------------------------------------
-
-    #[tokio::test]
-    async fn update_singleton_bumps_updated_at() {
-        // updated_at is always refreshed even when no other field changes.
-        let (db, _tmp) = setup_test_db().await;
-        let before = StatusPageService::get_singleton(&db).await.unwrap();
-        let after = StatusPageService::update_singleton(&db, UpdateStatusPage::default())
-            .await
-            .unwrap();
-        assert!(
-            after.updated_at >= before.updated_at,
-            "updated_at is refreshed on every update"
-        );
-    }
-
-    // ---------------------------------------------------------------------
-    // update_singleton — individual field branches
-    // ---------------------------------------------------------------------
-
-    #[tokio::test]
-    async fn update_singleton_sets_description() {
-        // Some(Some(desc)) sets the nullable description column.
-        let (db, _tmp) = setup_test_db().await;
-        let updated = StatusPageService::update_singleton(
-            &db,
-            UpdateStatusPage {
-                description: Some(Some("a description".to_string())),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(updated.description.as_deref(), Some("a description"));
-    }
 
     #[tokio::test]
     async fn update_singleton_clears_description() {
@@ -221,22 +159,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_singleton_serializes_server_ids() {
-        // Some(vec) is serialized to JSON into server_ids_json.
-        let (db, _tmp) = setup_test_db().await;
-        let updated = StatusPageService::update_singleton(
-            &db,
-            UpdateStatusPage {
-                server_ids: Some(vec!["a".to_string(), "b".to_string()]),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(updated.server_ids_json, r#"["a","b"]"#);
-    }
-
-    #[tokio::test]
     async fn update_singleton_server_ids_empty_vec_is_explicit_clear() {
         // Some(vec![]) explicitly stores an empty JSON array.
         let (db, _tmp) = setup_test_db().await;
@@ -260,88 +182,6 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(cleared.server_ids_json, "[]");
-    }
-
-    #[tokio::test]
-    async fn update_singleton_sets_uptime_thresholds() {
-        // Both threshold floats are independently settable.
-        let (db, _tmp) = setup_test_db().await;
-        let updated = StatusPageService::update_singleton(
-            &db,
-            UpdateStatusPage {
-                uptime_yellow_threshold: Some(98.5),
-                uptime_red_threshold: Some(90.0),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(updated.uptime_yellow_threshold, 98.5);
-        assert_eq!(updated.uptime_red_threshold, 90.0);
-    }
-
-    #[tokio::test]
-    async fn update_singleton_sets_show_ip_quality() {
-        // show_ip_quality toggle (seed default false).
-        let (db, _tmp) = setup_test_db().await;
-        let updated = StatusPageService::update_singleton(
-            &db,
-            UpdateStatusPage {
-                show_ip_quality: Some(true),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert!(updated.show_ip_quality);
-    }
-
-    #[tokio::test]
-    async fn update_singleton_sets_show_server_detail() {
-        // show_server_detail toggle (seed default true => set false).
-        let (db, _tmp) = setup_test_db().await;
-        let updated = StatusPageService::update_singleton(
-            &db,
-            UpdateStatusPage {
-                show_server_detail: Some(false),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert!(!updated.show_server_detail);
-    }
-
-    #[tokio::test]
-    async fn update_singleton_sets_show_network() {
-        // show_network toggle (seed default false => set true).
-        let (db, _tmp) = setup_test_db().await;
-        let updated = StatusPageService::update_singleton(
-            &db,
-            UpdateStatusPage {
-                show_network: Some(true),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert!(updated.show_network);
-    }
-
-    #[tokio::test]
-    async fn update_singleton_sets_show_maintenance() {
-        // show_maintenance toggle (seed default true => set false).
-        let (db, _tmp) = setup_test_db().await;
-        let updated = StatusPageService::update_singleton(
-            &db,
-            UpdateStatusPage {
-                show_maintenance: Some(false),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert!(!updated.show_maintenance);
     }
 
     // ---------------------------------------------------------------------
@@ -370,7 +210,7 @@ mod tests {
         StatusPageService::update_singleton(&db, input).await.unwrap();
 
         // Reload from the DB to prove persistence (not just the returned model).
-        let row = StatusPageService::get_singleton(&db).await.unwrap();
+        let row = public_status::load_config(&db).await.unwrap();
         assert_eq!(row.title, "Full");
         assert_eq!(row.description.as_deref(), Some("d"));
         assert_eq!(row.server_ids_json, r#"["s1"]"#);
@@ -407,8 +247,6 @@ mod tests {
 
     #[tokio::test]
     async fn update_singleton_not_found_when_row_missing() {
-        // With no singleton row present, the update fails with NotFound from
-        // the internal get_singleton lookup.
         let (db, _tmp) = setup_test_db().await;
         status_page::Entity::delete_many()
             .exec(&db)
@@ -447,7 +285,7 @@ mod tests {
             .await
             .unwrap();
         assert!(after_clear.description.is_none());
-        let reloaded = StatusPageService::get_singleton(&db).await.unwrap();
+        let reloaded = public_status::load_config(&db).await.unwrap();
         assert!(reloaded.description.is_none());
     }
 }

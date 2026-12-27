@@ -187,7 +187,7 @@ async fn recover_validated(
         {
             Some(target) => {
                 ensure_owner(&target, &params)?;
-                Some(expected)
+                expected
             }
             None => {
                 if MobileAuthService::has_operational_mobile_state(&txn, &expected).await? {
@@ -206,7 +206,7 @@ async fn recover_validated(
             return Err(unresolved());
         }
         match identities.into_iter().next() {
-            Some(id) => Some(id),
+            Some(id) => id,
             None => {
                 let candidates = recovery_candidates(&txn, &params).await?;
                 if !candidates.is_empty() {
@@ -228,8 +228,6 @@ async fn recover_validated(
             }
         }
     };
-
-    let target_id = target_id.ok_or_else(unresolved)?;
     device_token::Entity::delete_many()
         .filter(device_token::Column::MobileSessionId.eq(&target_id))
         .exec(&txn)

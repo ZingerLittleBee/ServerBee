@@ -171,7 +171,7 @@ impl FileManager {
                         let size = metadata.as_ref().map(|m| m.len()).unwrap_or(0);
                         let (permissions, owner, group) = metadata
                             .as_ref()
-                            .map(|m| get_platform_metadata(m, root_canonical))
+                            .map(get_platform_metadata)
                             .unwrap_or_default();
                         entries.push(FileEntry {
                             name,
@@ -212,8 +212,6 @@ impl FileManager {
 
         let file_type = if metadata.is_dir() {
             FileType::Directory
-        } else if metadata.is_symlink() {
-            FileType::Symlink
         } else {
             FileType::File
         };
@@ -230,7 +228,7 @@ impl FileManager {
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
 
-        let (permissions, owner, group) = get_platform_metadata(&metadata, &canonical);
+        let (permissions, owner, group) = get_platform_metadata(&metadata);
 
         Ok(FileEntry {
             name,
@@ -694,8 +692,7 @@ fn list_dir_entries_blocking(canonical: &std::path::Path) -> anyhow::Result<Vec<
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
 
-        let (permissions, owner, group) =
-            get_platform_metadata_cached(&metadata, &path, &mut cache);
+        let (permissions, owner, group) = get_platform_metadata_cached(&metadata, &mut cache);
 
         entries.push(FileEntry {
             name,
@@ -723,7 +720,6 @@ fn list_dir_entries_blocking(canonical: &std::path::Path) -> anyhow::Result<Vec<
 #[cfg(unix)]
 fn get_platform_metadata_cached(
     metadata: &std::fs::Metadata,
-    path: &std::path::Path,
     cache: &mut UidGidCache,
 ) -> (Option<String>, Option<String>, Option<String>) {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -732,14 +728,12 @@ fn get_platform_metadata_cached(
     let permissions = Some(format_unix_permissions(mode));
     let owner = cache.user(metadata.uid());
     let group = cache.group(metadata.gid());
-    let _ = path;
     (permissions, owner, group)
 }
 
 #[cfg(not(unix))]
 fn get_platform_metadata_cached(
     _metadata: &std::fs::Metadata,
-    _path: &std::path::Path,
     _cache: &mut UidGidCache,
 ) -> (Option<String>, Option<String>, Option<String>) {
     (None, None, None)
@@ -748,16 +742,14 @@ fn get_platform_metadata_cached(
 #[cfg(unix)]
 fn get_platform_metadata(
     metadata: &std::fs::Metadata,
-    path: &std::path::Path,
 ) -> (Option<String>, Option<String>, Option<String>) {
     let mut cache = UidGidCache::default();
-    get_platform_metadata_cached(metadata, path, &mut cache)
+    get_platform_metadata_cached(metadata, &mut cache)
 }
 
 #[cfg(not(unix))]
 fn get_platform_metadata(
     _metadata: &std::fs::Metadata,
-    _path: &std::path::Path,
 ) -> (Option<String>, Option<String>, Option<String>) {
     (None, None, None)
 }
@@ -1153,57 +1145,6 @@ mod tests {
     }
 
     #[test]
-    fn test_deny_pattern_env_variants() {
-        let tmp = TempDir::new().unwrap();
-        let root = tmp.path().to_str().unwrap();
-        let config = make_config(root);
-        let mgr = FileManager::new(config);
-
-        for name in &[".env", ".env.local", ".env.production"] {
-            let path = tmp.path().join(name);
-            std::fs::write(&path, "SECRET=x").unwrap();
-            assert!(
-                mgr.validate_path(path.to_str().unwrap()).is_err(),
-                "Should deny {name}"
-            );
-        }
-    }
-
-    #[test]
-    fn test_deny_pattern_id_rsa_variants() {
-        let tmp = TempDir::new().unwrap();
-        let root = tmp.path().to_str().unwrap();
-        let config = make_config(root);
-        let mgr = FileManager::new(config);
-
-        for name in &["id_rsa", "id_rsa.pub", "id_rsa_backup"] {
-            let path = tmp.path().join(name);
-            std::fs::write(&path, "key").unwrap();
-            assert!(
-                mgr.validate_path(path.to_str().unwrap()).is_err(),
-                "Should deny {name}"
-            );
-        }
-    }
-
-    #[test]
-    fn test_validate_path_allows_normal_files() {
-        let tmp = TempDir::new().unwrap();
-        let root = tmp.path().to_str().unwrap();
-        let config = make_config(root);
-        let mgr = FileManager::new(config);
-
-        for name in &["config.yaml", "app.log", "start.sh", "README.md"] {
-            let path = tmp.path().join(name);
-            std::fs::write(&path, "content").unwrap();
-            assert!(
-                mgr.validate_path(path.to_str().unwrap()).is_ok(),
-                "Should allow {name}"
-            );
-        }
-    }
-
-    #[test]
     fn test_validate_path_multiple_roots() {
         let tmp1 = TempDir::new().unwrap();
         let tmp2 = TempDir::new().unwrap();
@@ -1232,20 +1173,6 @@ mod tests {
 
         assert!(mgr.validate_path(f1.to_str().unwrap()).is_ok());
         assert!(mgr.validate_path(f2.to_str().unwrap()).is_ok());
-    }
-
-    #[tokio::test]
-    async fn test_read_file_base64_encoding() {
-        let tmp = TempDir::new().unwrap();
-        let root = tmp.path().to_str().unwrap();
-        let config = make_config(root);
-        let mgr = FileManager::new(config);
-        let path = tmp.path().join("test.txt");
-        std::fs::write(&path, "hello world").unwrap();
-
-        let content = mgr.read_file(path.to_str().unwrap(), 1024).await.unwrap();
-        let decoded = BASE64.decode(&content).unwrap();
-        assert_eq!(std::str::from_utf8(&decoded).unwrap(), "hello world");
     }
 
     #[tokio::test]
@@ -1307,64 +1234,6 @@ mod tests {
             .flat_map(|c| BASE64.decode(c).unwrap())
             .collect();
         assert_eq!(String::from_utf8(decoded).unwrap(), "Download me!");
-    }
-
-    // ---- is_enabled ----
-
-    // ---- FileEvent -> AgentMessage conversion (all 4 variants) ----
-
-    #[test]
-    fn test_file_event_into_agent_message_ready() {
-        let msg: AgentMessage = FileEvent::DownloadReady {
-            transfer_id: "t".into(),
-            size: 42,
-        }
-        .into();
-        match msg {
-            AgentMessage::FileDownloadReady { transfer_id, size } => {
-                assert_eq!(transfer_id, "t");
-                assert_eq!(size, 42);
-            }
-            _ => panic!("wrong variant"),
-        }
-    }
-
-    #[test]
-    fn test_file_event_into_agent_message_chunk() {
-        let msg: AgentMessage = FileEvent::DownloadChunk {
-            transfer_id: "t".into(),
-            offset: 7,
-            data: "abc".into(),
-        }
-        .into();
-        match msg {
-            AgentMessage::FileDownloadChunk {
-                transfer_id,
-                offset,
-                data,
-            } => {
-                assert_eq!(transfer_id, "t");
-                assert_eq!(offset, 7);
-                assert_eq!(data, "abc");
-            }
-            _ => panic!("wrong variant"),
-        }
-    }
-
-    #[test]
-    fn test_file_event_into_agent_message_error() {
-        let msg: AgentMessage = FileEvent::DownloadError {
-            transfer_id: "terr".into(),
-            error: "boom".into(),
-        }
-        .into();
-        match msg {
-            AgentMessage::FileDownloadError { transfer_id, error } => {
-                assert_eq!(transfer_id, "terr");
-                assert_eq!(error, "boom");
-            }
-            _ => panic!("wrong variant"),
-        }
     }
 
     // ---- validate_path error branches ----

@@ -118,9 +118,3 @@ fn read_nvml_report(
         detailed_info: gpus,
     }))
 }
-
-#[cfg(test)]
-mod tests {
-    
-
-}

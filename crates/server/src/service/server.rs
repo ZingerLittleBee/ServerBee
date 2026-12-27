@@ -81,16 +81,7 @@ impl ServerService {
         id: &str,
         input: UpdateServerInput,
     ) -> Result<server::Model, AppError> {
-        Self::update_server_at(db, id, input, Utc::now()).await
-    }
-
-    pub async fn update_server_at(
-        db: &DatabaseConnection,
-        id: &str,
-        input: UpdateServerInput,
-        now: chrono::DateTime<Utc>,
-    ) -> Result<server::Model, AppError> {
-        Self::update_server_inner(db, id, input, now, None).await
+        Self::update_server_inner(db, id, input, Utc::now(), None).await
     }
 
     pub async fn update_server_at_with_alerts(

@@ -48,7 +48,6 @@ struct ServerTailscaleNavigationCard: View {
 /// Native Tailscale detail view for a single server (`GET /api/servers/{id}/tailscale/status`).
 struct ServerTailscaleView: View {
     let serverId: String
-    var serverName: String = ""
     var embedded = false
 
     @Environment(\.apiClient) private var apiClient
@@ -68,7 +67,7 @@ struct ServerTailscaleView: View {
         }
         .background(Color(.systemGroupedBackground))
         .refreshable {
-            await viewModel.refresh(serverId: serverId, apiClient: apiClient)
+            await viewModel.load(serverId: serverId, apiClient: apiClient)
         }
         .task {
             if !viewModel.hasLoaded {

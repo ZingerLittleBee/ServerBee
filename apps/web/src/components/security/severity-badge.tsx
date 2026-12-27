@@ -2,8 +2,6 @@ import { useTranslation } from 'react-i18next'
 import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
 
-export type SecurityEventTypeKey = 'ssh_brute_force' | 'ssh_login' | 'port_scan'
-
 interface Props {
   className?: string
   eventType: string

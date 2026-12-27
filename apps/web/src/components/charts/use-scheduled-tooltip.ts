@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 export interface ScheduledTooltipControls<T> {
   clearTooltip: () => void
-  resetTooltipDedupe: () => void
   scheduleTooltip: (tooltip: T, dedupeKey?: string) => void
   setTooltipData: React.Dispatch<React.SetStateAction<T | null>>
   tooltipData: T | null
@@ -83,15 +82,10 @@ export function useScheduledTooltip<T>(): ScheduledTooltipControls<T> {
     setTooltipData(null)
   }, [])
 
-  const resetTooltipDedupe = useCallback(() => {
-    lastKeyRef.current = null
-  }, [])
-
   return {
     tooltipData,
     setTooltipData,
     scheduleTooltip,
-    clearTooltip,
-    resetTooltipDedupe
+    clearTooltip
   }
 }

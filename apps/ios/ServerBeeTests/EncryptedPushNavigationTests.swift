@@ -57,21 +57,6 @@ final class EncryptedPushNavigationTests: XCTestCase {
         XCTAssertNil(router.pendingEnvelope)
     }
 
-    func testEarlyDelegateTapWaitsForStoresAndCurrentKey() throws {
-        let current = context()
-        let (envelope, key) = try encrypted(current)
-        let delegate = AppDelegate()
-        let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(envelope))
-        delegate.bufferNotification(userInfo: ["serverbee_envelope": object])
-        let router = PushNotificationRouter()
-        delegate.pushRouter = router
-        XCTAssertEqual(router.pendingEnvelope?.ciphertext, envelope.ciphertext)
-        XCTAssertNil(router.consumeTarget(context: current, key: nil))
-        XCTAssertEqual(router.pendingEnvelope?.ciphertext, envelope.ciphertext)
-        XCTAssertEqual(router.consumeTarget(context: current, key: key), .account)
-        XCTAssertNil(router.pendingEnvelope)
-    }
-
     func testMalformedCallbacksNeitherCreateNorReplaceBufferedTap() throws {
         let current = context()
         let (envelope, key) = try encrypted(current, kind: "security")

@@ -7,18 +7,14 @@ import { type RefObject, useCallback, useId, useMemo, useRef, useState } from 'r
 import { chartCssVars, useChartStable, useYScale } from './chart-context'
 import type { LoadingStyle } from './chart-phase'
 import { type FadeEdges, fadeGradientStops, resolveFadeSides, viewportFadeGradientAttrs } from './fade-edges'
+import { HighlightSegment } from './highlight-segment'
 import { type LineLoadingPulseMode, LineLoadingPulseStroke, resolveLineLoadingPulseMode } from './line-loading-pulse'
 import { LINE_LOADING_LOOP_PAUSE_MS } from './line-loading-timing'
 import { LineLoadingSweep } from './loading-sweep'
-import { resolveDashTailBounds, usePathStrokeMetrics } from './path-stroke-utils'
-import { SeriesDashTailOverlay } from './series-dash-tail-overlay'
-import { SeriesHighlightLayer } from './series-highlight-layer'
 import { SeriesHoverDim } from './series-hover-dim'
-import { SeriesMarkers } from './series-markers'
-import type { SeriesPointMarkerStyle } from './series-point-marker'
 import { useAnimatedSeriesPath } from './use-animated-series-path'
 
-export function isLineDatumDefined(datum: Record<string, unknown>, dataKey: string): boolean {
+function isLineDatumDefined(datum: Record<string, unknown>, dataKey: string): boolean {
   const value = datum[dataKey]
   return typeof value === 'number' && Number.isFinite(value)
 }
@@ -30,13 +26,6 @@ export interface LineProps {
   connectNulls?: boolean
   /** Curve function. Default: curveNatural */
   curve?: CurveFactory
-  /** Dash pattern for the tail segment when `dashFromIndex` is set. Default: "6,4" */
-  dashArray?: string
-  /**
-   * Data index from which the line stroke becomes dashed (inclusive).
-   * Useful for projecting incomplete periods, e.g. dashed from yesterday through today.
-   */
-  dashFromIndex?: number
   /** Key in data to use for y values */
   dataKey: string
   /**
@@ -63,14 +52,10 @@ export interface LineProps {
    * line. Default: `"pulse"`.
    */
   loadingStyle?: LoadingStyle
-  /** Marker styling (same options as Scatter). */
-  markers?: SeriesPointMarkerStyle
   /** Called when a loop-mode pulse cycle completes. */
   onLoadingPulseCycleComplete?: () => void
   /** Whether to show highlight segment on hover. Default: true */
   showHighlight?: boolean
-  /** Render scatter-style circle markers at each data point. Default: false */
-  showMarkers?: boolean
   /** Stroke color. Default: var(--chart-line-primary) */
   stroke?: string
   /** Stroke width. Default: 2.5 */
@@ -199,10 +184,6 @@ export function Line({
   connectNulls = false,
   fadeEdges = true,
   showHighlight = true,
-  showMarkers = false,
-  markers,
-  dashFromIndex,
-  dashArray = '6,4',
   loading,
   loadingStroke = chartCssVars.foreground,
   loadingStrokeOpacity = 0.5,
@@ -211,19 +192,15 @@ export function Line({
   loadingStyle = 'pulse'
 }: LineProps) {
   // Stable slice only: hover state lives inside `<SeriesHoverDim>` and
-  // `<SeriesHighlightLayer>` so this component (and its expensive
-  // <SeriesDashTailOverlay> child) does not re-render on cursor motion.
-  // The reveal-clip is now a single shared clipPath at the chart-shell
-  // level (`time-series-chart-shell.tsx`); we no longer render a per-line
-  // `<ChartRevealClip>` or read `revealEpoch` here.
+  // `<HighlightSegment>` so this component does not re-render on cursor motion.
+  // The reveal-clip is a single shared clipPath at the chart-shell level
+  // (`time-series-chart-shell.tsx`).
   const {
-    data,
     renderData,
     xScale,
     innerHeight,
     innerWidth,
     xAccessor,
-    lines,
     chartPhase,
     notifyLoadingPulseComplete,
     yDomainTweenDuration
@@ -265,13 +242,7 @@ export function Line({
     notifyLoadingPulseComplete?.()
   }, [notifyLoadingPulseComplete, onLoadingPulseCycleComplete, pulseMode])
 
-  const seriesIndex = useMemo(() => {
-    const index = lines.findIndex((line) => line.dataKey === dataKey)
-    return index >= 0 ? index : 0
-  }, [lines, dataKey])
-
   const pathRef = useRef<SVGPathElement>(null)
-  const { pathLength, pathD } = usePathStrokeMetrics(pathRef)
 
   const reactId = useId()
   const gradientId = `line-gradient-${dataKey}-${reactId}`
@@ -284,15 +255,13 @@ export function Line({
     [dataKey, yScale]
   )
 
-  const hasDashTail = resolveDashTailBounds(dashFromIndex, data.length)
   const fadeSides = resolveFadeSides(fadeEdges)
   const lineStroke = fadeSides.any ? `url(#${gradientId})` : stroke
   const fadeStops = fadeSides.any ? fadeGradientStops(fadeSides) : null
   const showSeriesStroke = chartPhase === 'revealing' || chartPhase === 'ready' || chartPhase === 'exitingReady'
-  let visibleStroke = 'transparent'
-  if (showSeriesStroke && !hasDashTail) {
-    visibleStroke = lineStroke
-  }
+  const visibleStroke = showSeriesStroke ? lineStroke : 'transparent'
+  const pulsePathD =
+    showLoadingPulse && innerWidth > 0 && loadingStyle !== 'sweep' ? (pathRef.current?.getAttribute('d') ?? null) : null
 
   return (
     <>
@@ -306,7 +275,7 @@ export function Line({
         </defs>
       ) : null}
 
-      <SeriesHoverDim dimOpacity={0.3} enabled={effectiveShowHighlight} seriesIndex={seriesIndex}>
+      <SeriesHoverDim dimOpacity={0.3} enabled={effectiveShowHighlight}>
         <LineSeriesStroke
           animatedPathD={animatedPathD}
           curve={curve}
@@ -320,33 +289,9 @@ export function Line({
           xAccessor={xAccessor}
           xScale={xScale}
         />
-
-        <SeriesDashTailOverlay
-          dashArray={dashArray}
-          dashFromIndex={dashFromIndex}
-          data={data}
-          innerHeight={innerHeight}
-          innerWidth={innerWidth}
-          pathD={pathD}
-          pathLength={pathLength}
-          stroke={lineStroke}
-          strokeWidth={strokeWidth}
-          xAccessor={xAccessor}
-          xScale={xScale}
-        />
       </SeriesHoverDim>
 
-      {showMarkers ? (
-        <SeriesMarkers
-          animate={animate}
-          dataKey={dataKey}
-          {...markers}
-          fill={markers?.fill ?? stroke}
-          stroke={markers?.stroke ?? markers?.fill ?? stroke}
-        />
-      ) : null}
-
-      <SeriesHighlightLayer
+      <HighlightSegment
         enabled={effectiveShowHighlight}
         height={innerHeight}
         pathRef={pathRef}
@@ -361,7 +306,7 @@ export function Line({
         loadingStroke={loadingStroke}
         loadingStrokeOpacity={loadingStrokeOpacity}
         loadingStyle={loadingStyle}
-        pathD={pathD}
+        pathD={pulsePathD}
         pulseEpoch={pulseEpoch}
         pulseMode={pulseMode}
         showLoadingPulse={showLoadingPulse}

@@ -1,5 +1,4 @@
 const ROUTE_LABELS: Record<string, string> = {
-  '/': 'nav_dashboard',
   '/servers': 'nav_servers',
   '/network': 'nav_network',
   '/traffic': 'nav_traffic',
@@ -69,14 +68,6 @@ export function buildBreadcrumbs(
         label: dynamicLabel ?? translate(labelKey),
         to: isLast ? undefined : accumulated
       })
-    }
-  }
-
-  if (crumbs.length === 0) {
-    const firstSegment = segments[0]
-    const parentKey = ROUTE_LABELS[`/${firstSegment}`]
-    if (parentKey) {
-      crumbs.push({ label: translate(parentKey), to: `/${firstSegment}` })
     }
   }
 

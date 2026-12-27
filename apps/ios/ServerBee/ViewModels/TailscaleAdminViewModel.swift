@@ -52,18 +52,6 @@ final class TailscaleAdminViewModel {
         }
     }
 
-    func refreshOverview(apiClient: APIClient) async {
-        do {
-            overview = try await apiClient.get("/api/tailscale/overview")
-            actionError = nil
-        } catch {
-            actionError = AccountSecurityViewModel.message(
-                for: error,
-                fallback: String(localized: "Failed to refresh Tailnet overview.")
-            )
-        }
-    }
-
     @discardableResult
     func save(_ request: UpdateTailscaleConfigRequest, apiClient: APIClient) async -> Bool {
         isSaving = true

@@ -8,19 +8,12 @@
 
 use once_cell::sync::Lazy;
 use regex::Regex;
+use serverbee_common::security::SshAuthMethod;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthOutcome {
-    Success { auth_method: AuthMethodHint },
+    Success { auth_method: SshAuthMethod },
     Failure { invalid_user: bool },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AuthMethodHint {
-    Publickey,
-    Password,
-    KeyboardInteractive,
-    Other,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,10 +40,10 @@ static RE_INVALID_USER: Lazy<Regex> = Lazy::new(|| {
 pub fn parse_sshd_line(line: &str) -> Option<AuthAttempt> {
     if let Some(c) = RE_ACCEPTED.captures(line) {
         let method = match &c[1] {
-            "publickey" => AuthMethodHint::Publickey,
-            "password" => AuthMethodHint::Password,
-            "keyboard-interactive" => AuthMethodHint::KeyboardInteractive,
-            _ => AuthMethodHint::Other,
+            "publickey" => SshAuthMethod::Publickey,
+            "password" => SshAuthMethod::Password,
+            "keyboard-interactive" => SshAuthMethod::KeyboardInteractive,
+            _ => SshAuthMethod::Other,
         };
         return Some(AuthAttempt {
             outcome: AuthOutcome::Success {
@@ -94,7 +87,7 @@ mod tests {
         assert!(matches!(
             a.outcome,
             AuthOutcome::Success {
-                auth_method: AuthMethodHint::Password
+                auth_method: SshAuthMethod::Password
             }
         ));
     }
@@ -108,7 +101,7 @@ mod tests {
         assert!(matches!(
             a.outcome,
             AuthOutcome::Success {
-                auth_method: AuthMethodHint::Other
+                auth_method: SshAuthMethod::Other
             }
         ));
     }

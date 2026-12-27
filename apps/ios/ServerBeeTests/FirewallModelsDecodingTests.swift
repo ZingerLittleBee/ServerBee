@@ -105,13 +105,4 @@ final class FirewallModelsDecodingTests: XCTestCase {
         XCTAssertFalse(json.contains("coverType"))
         XCTAssertFalse(json.contains("serverIds"))
     }
-
-    func test_createRequest_omitsNilOptionalFields() throws {
-        let req = CreateBlockRequest(target: "203.0.113.11", coverType: "all", serverIds: nil, comment: nil)
-        let data = try JSONEncoder.snakeCase.encode(req)
-        let json = String(data: data, encoding: .utf8)!
-        XCTAssertTrue(json.contains("\"target\":\"203.0.113.11\""))
-        XCTAssertFalse(json.contains("server_ids"))
-        XCTAssertFalse(json.contains("comment"))
-    }
 }

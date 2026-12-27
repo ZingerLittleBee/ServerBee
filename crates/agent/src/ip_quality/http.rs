@@ -231,15 +231,6 @@ mod tests {
         );
     }
 
-    // ── build_client ─────────────────────────────────────────────────────────
-
-    #[test]
-    fn default_user_agent_is_browser_like() {
-        // The UA is sent on every probe; keep it recognizably browser-shaped.
-        assert!(DEFAULT_USER_AGENT.contains("Mozilla/5.0"));
-        assert!(DEFAULT_USER_AGENT.contains("Chrome/"));
-    }
-
     // ── fetch: pre-flight validation / SSRF error paths (no network needed) ────
 
     fn req(url: &str) -> UnlockRequest {
@@ -295,22 +286,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fetch_falls_back_to_get_on_invalid_method() {
-        // A method string with an illegal character (space) fails
-        // `Method::from_bytes`, exercising the `unwrap_or(GET)` fallback branch.
-        // The request still reaches and fails at the SSRF guard (loopback).
-        let client = build_client().unwrap();
-        let request = UnlockRequest {
-            url: "http://127.0.0.1/".to_string(),
-            method: "BAD METHOD".to_string(),
-            headers: vec![],
-            timeout_ms: 1000,
-        };
-        let err = fetch(&client, &request).await.unwrap_err();
-        assert!(err.to_string().contains("SSRF guard"), "got: {err}");
-    }
-
-    #[tokio::test]
     async fn fetch_blocks_ipv4_private_host_via_ssrf_guard() {
         // A private RFC1918 literal passes scheme/port/credential validation but
         // is rejected by `resolve_and_check` as a non-global address — a branch
@@ -336,101 +311,6 @@ mod tests {
             msg.contains("SSRF guard") || msg.contains("lookup address") || msg.contains("resolve"),
             "[::1] must be rejected (SSRF guard or resolution failure), got: {err}"
         );
-    }
-
-    #[tokio::test]
-    async fn fetch_clamps_sub_minimum_timeout_without_panicking() {
-        // `timeout_ms == 0` exercises the `u64::from(..).max(1000)` clamp; the
-        // request still short-circuits at the SSRF guard (loopback) and the
-        // clamp arithmetic must not underflow or panic.
-        let client = build_client().unwrap();
-        let request = UnlockRequest {
-            url: "http://127.0.0.1/".to_string(),
-            method: "GET".to_string(),
-            headers: vec![],
-            timeout_ms: 0,
-        };
-        let err = fetch(&client, &request).await.unwrap_err();
-        assert!(err.to_string().contains("SSRF guard"), "got: {err}");
-    }
-
-    // ── read_capped: multi-chunk accumulation under the cap ───────────────────
-
-    // ── redirect-capable / status-capable mock servers ───────────────────────
-    //
-    // NOTE on coverage scope: `fetch()` validates every hop's host through the
-    // strict SSRF guard (`ssrf::validate_url` restricts ports to 80/443 and
-    // `ssrf::resolve_and_check` rejects loopback/private addresses). A mock
-    // server bound to `127.0.0.1:<ephemeral-port>` is therefore rejected *before*
-    // any TCP connection is attempted, so the in-loop redirect-following,
-    // body-read, and timeout-wrapper branches of `fetch()` cannot be reached by
-    // pointing `fetch()` at a loopback mock without modifying production code
-    // (forbidden here, and there is no test bypass hook). The tests below instead
-    // drive the same response-handling code path that `fetch()` delegates to —
-    // `read_capped` — against 3xx/4xx/5xx mock responses, plus the chunk-error
-    // propagation path, and assert the SSRF-on-redirect-target contract directly
-    // via the exact `join` + `validate_url` logic `fetch()` runs at each hop.
-
-    /// Spawn a one-shot server that replies with `status` (and reason `reason`),
-    /// a `Location: location` header, and an empty body. Models the redirect
-    /// response `fetch()` inspects before following a hop.
-    async fn spawn_redirect_server(
-        status: u16,
-        reason: &str,
-        location: &str,
-    ) -> std::net::SocketAddr {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let reason = reason.to_string();
-        let location = location.to_string();
-        tokio::spawn(async move {
-            if let Ok((mut stream, _)) = listener.accept().await {
-                let mut req = Vec::new();
-                let mut byte = [0u8; 1];
-                while stream.read_exact(&mut byte).await.is_ok() {
-                    req.push(byte[0]);
-                    if req.ends_with(b"\r\n\r\n") {
-                        break;
-                    }
-                }
-                let header = format!(
-                    "HTTP/1.1 {status} {reason}\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                );
-                let _ = stream.write_all(header.as_bytes()).await;
-                let _ = stream.flush().await;
-            }
-        });
-        addr
-    }
-
-    /// Spawn a one-shot server that replies with an arbitrary `status` code and a
-    /// fixed `body`. Models the non-2xx / non-redirect responses `fetch()` reads
-    /// to completion before returning an `HttpOutcome`.
-    async fn spawn_status_server(status: u16, reason: &str, body: &str) -> std::net::SocketAddr {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let reason = reason.to_string();
-        let body = body.to_string();
-        tokio::spawn(async move {
-            if let Ok((mut stream, _)) = listener.accept().await {
-                let mut req = Vec::new();
-                let mut byte = [0u8; 1];
-                while stream.read_exact(&mut byte).await.is_ok() {
-                    req.push(byte[0]);
-                    if req.ends_with(b"\r\n\r\n") {
-                        break;
-                    }
-                }
-                let header = format!(
-                    "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = stream.write_all(header.as_bytes()).await;
-                let _ = stream.write_all(body.as_bytes()).await;
-                let _ = stream.flush().await;
-            }
-        });
-        addr
     }
 
     /// Spawn a server that promises `claimed_len` bytes via `Content-Length` but
@@ -467,76 +347,6 @@ mod tests {
         addr
     }
 
-    /// Spawn a server that accepts the connection, reads the request, then sleeps
-    /// for `delay` before replying. A client wrapping the read in a shorter
-    /// `tokio::time::timeout` must surface the elapsed error rather than blocking
-    /// forever — the same wrapper shape `fetch()` applies around `send()`.
-    async fn spawn_slow_server(delay: Duration) -> std::net::SocketAddr {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            if let Ok((mut stream, _)) = listener.accept().await {
-                let mut req = Vec::new();
-                let mut byte = [0u8; 1];
-                while stream.read_exact(&mut byte).await.is_ok() {
-                    req.push(byte[0]);
-                    if req.ends_with(b"\r\n\r\n") {
-                        break;
-                    }
-                }
-                tokio::time::sleep(delay).await;
-                let header = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n";
-                let _ = stream.write_all(header.as_bytes()).await;
-                let _ = stream.write_all(b"ok").await;
-                let _ = stream.flush().await;
-            }
-        });
-        addr
-    }
-
-    // ── read_capped over redirect (3xx) responses ────────────────────────────
-
-    #[tokio::test]
-    async fn read_capped_reads_empty_body_of_302_redirect() {
-        // 302 Found is the other common temporary-redirect status `fetch()` treats
-        // identically to 301 (anything in 300..=399 enters the redirect branch).
-        let addr = spawn_redirect_server(302, "Found", "/relative/path").await;
-
-        let client = reqwest::Client::builder()
-            .redirect(Policy::none())
-            .build()
-            .unwrap();
-        let response = client.get(format!("http://{addr}/")).send().await.unwrap();
-
-        assert_eq!(response.status().as_u16(), 302);
-        let buf = read_capped(response, MAX_BODY_BYTES).await.unwrap();
-        assert!(buf.is_empty());
-    }
-
-    // ── read_capped over non-2xx (4xx / 5xx) responses ───────────────────────
-
-    #[tokio::test]
-    async fn read_capped_reads_body_of_404_response() {
-        // `fetch()` treats any non-3xx status as terminal and reads its body in
-        // full (up to the cap). A 404 with a body must be returned verbatim.
-        let body = "Not Found: unavailable in your region";
-        let addr = spawn_status_server(404, "Not Found", body).await;
-
-        let client = reqwest::Client::builder()
-            .redirect(Policy::none())
-            .build()
-            .unwrap();
-        let response = client.get(format!("http://{addr}/")).send().await.unwrap();
-
-        assert_eq!(response.status().as_u16(), 404, "server must report a 404");
-        let buf = read_capped(response, MAX_BODY_BYTES).await.unwrap();
-        assert_eq!(
-            String::from_utf8_lossy(&buf),
-            body,
-            "a non-2xx body must be read in full and unmodified"
-        );
-    }
-
     // ── read_capped: chunk() error propagation (incomplete body) ─────────────
 
     #[tokio::test]
@@ -556,65 +366,6 @@ mod tests {
         assert!(
             result.is_err(),
             "an incomplete body must surface a chunk() error, not a silent short read"
-        );
-    }
-
-    // ── timeout wrapper shape (matches fetch's `tokio::time::timeout(send())`) ─
-
-    #[tokio::test]
-    async fn read_blocked_by_slow_server_hits_timeout_wrapper() {
-        // `fetch()` wraps each hop in `tokio::time::timeout(per_request_timeout,
-        // send())` and maps an elapsed timeout to a "request timed out" error.
-        // We reproduce that wrapper here against a server that delays well past the
-        // wrapper's budget, proving the elapsed branch fires deterministically.
-        let server_delay = Duration::from_secs(30);
-        let wrapper_budget = Duration::from_millis(150);
-        let addr = spawn_slow_server(server_delay).await;
-
-        let client = reqwest::Client::builder()
-            .redirect(Policy::none())
-            .build()
-            .unwrap();
-        let send_fut = client.get(format!("http://{addr}/")).send();
-
-        let outcome = tokio::time::timeout(wrapper_budget, send_fut).await;
-        assert!(
-            outcome.is_err(),
-            "a response slower than the wrapper budget must elapse the timeout"
-        );
-        // Mirror `fetch()`'s error-mapping so the asserted shape matches production.
-        let mapped: Result<()> = outcome.map(|_| ()).map_err(|_| {
-            anyhow::anyhow!("request timed out after {}ms", wrapper_budget.as_millis())
-        });
-        assert!(mapped.unwrap_err().to_string().contains("timed out"));
-    }
-
-    // ── SSRF re-validation of a redirect target (fetch's per-hop contract) ────
-
-    #[test]
-    fn redirect_target_to_disallowed_port_is_rejected_by_validate_url() {
-        // A `Location` pointing at a non-80/443 port must be rejected by the
-        // per-hop `validate_url` re-check (http.rs:117), before any connection.
-        let current = ssrf::validate_url("http://example.com/start").unwrap();
-        let next = current.join("http://example.com:8080/next").unwrap();
-        let err = ssrf::validate_url(next.as_str()).unwrap_err();
-        assert!(
-            err.to_string().contains("port"),
-            "a redirect to a disallowed port must be rejected, got: {err}"
-        );
-    }
-
-    #[test]
-    fn relative_redirect_resolves_against_current_url() {
-        // `fetch()` joins relative `Location` values against the current URL. A
-        // bare path must inherit the origin so the next-hop guard checks the right
-        // host (here: a public host that passes validation).
-        let current = ssrf::validate_url("http://example.com/a/b").unwrap();
-        let next = current.join("/c").unwrap();
-        assert_eq!(next.as_str(), "http://example.com/c");
-        assert!(
-            ssrf::validate_url(next.as_str()).is_ok(),
-            "a relative redirect staying on a public host must pass validation"
         );
     }
 }

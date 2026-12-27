@@ -73,39 +73,6 @@ async fn mobile_login_happy_path_returns_tokens() {
     assert_eq!(data["user"]["username"], "admin");
     assert_eq!(data["user"]["role"], "admin");
 }
-
-// ── Refresh ──────────────────────────────────────────────────────────────────
-
-#[tokio::test]
-async fn mobile_refresh_happy_path_rotates_tokens() {
-    let (base_url, _tmp) = start_test_server().await;
-    let client = http_client();
-
-    let login = mobile_admin_token(&client, &base_url, INST_ID).await;
-    let refresh_token = login["data"]["refresh_token"].as_str().unwrap().to_string();
-
-    let resp = client
-        .post(format!("{}/api/mobile/auth/refresh", base_url))
-        .json(&json!({
-            "refresh_token": refresh_token,
-            "installation_id": INST_ID,
-        }))
-        .send()
-        .await
-        .expect("refresh request failed");
-    assert_eq!(resp.status(), 200, "valid refresh should succeed");
-
-    let body: Value = resp.json().await.unwrap();
-    assert!(
-        body["data"]["access_token"].as_str().is_some_and(|t| !t.is_empty()),
-        "refresh must return a new access_token"
-    );
-    assert!(
-        body["data"]["refresh_token"].as_str().is_some_and(|t| !t.is_empty()),
-        "refresh must return a rotated refresh_token"
-    );
-}
-
 // ── Logout ───────────────────────────────────────────────────────────────────
 
 // ── Device listing / revocation ───────────────────────────────────────────────

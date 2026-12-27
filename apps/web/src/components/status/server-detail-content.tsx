@@ -117,14 +117,6 @@ function useAdminGpuRecords(
   })
 }
 
-// Pulls the live-traffic strip data from the WS-driven server catalog.
-// Public variant intentionally does not subscribe; the strip falls back to
-// the snapshot in `PublicServerDetail.metrics`.
-function useLiveServerMetrics(serverId: string, enabled: boolean) {
-  const { data } = useLiveServer(serverId, { enabled })
-  return Array.isArray(data) ? undefined : data
-}
-
 export function ServerDetailContent(props: ServerDetailContentProps) {
   const { activeTab, networkTab, rangeKey, server, serverId, onRangeChange, onTabChange, variant } = props
   const { t } = useTranslation('servers')
@@ -144,7 +136,10 @@ export function ServerDetailContent(props: ServerDetailContentProps) {
   )
   const realtimeData = useRealtimeMetrics(serverId, isAdminVariant && isRealtime && isMetricsTabActive)
   const { data: gpuRecords } = useAdminGpuRecords(serverId, range, isAdminVariant, isRealtime, isMetricsTabActive)
-  const liveData = useLiveServerMetrics(serverId, isAdminVariant && isMetricsTabActive)
+  // Pulls the live-traffic strip data from the WS-driven server catalog.
+  // Public variant intentionally does not subscribe; the strip falls back to
+  // the snapshot in `PublicServerDetail.metrics`.
+  const { data: liveData } = useLiveServer(serverId, { enabled: isAdminVariant && isMetricsTabActive })
 
   const memTotal = server.mem_total ?? 0
   const diskTotal = server.disk_total ?? 0
@@ -159,9 +154,15 @@ export function ServerDetailContent(props: ServerDetailContentProps) {
     diskTotal
   })
 
-  const chartFormatTime = useChartTickFormatter(isRealtime, range, chartData)
-  const tooltipFormatTime = useTooltipFormatter(isRealtime, range)
-  const gpuChartData = useGpuChartData(isAdminVariant, gpuRecords, publicMetrics)
+  const chartFormatTime = useMemo(
+    () => makeTickFormatter(isRealtime, range.hours, chartData),
+    [isRealtime, chartData, range]
+  )
+  const tooltipFormatTime = useMemo(() => makeTooltipFormatter(isRealtime, range.hours), [isRealtime, range])
+  const gpuChartData = useMemo(
+    () => buildGpuChartRows(isAdminVariant, gpuRecords, publicMetrics),
+    [isAdminVariant, gpuRecords, publicMetrics]
+  )
 
   const diskIoMergedData = useMemo(
     () => (isAdminVariant && !isRealtime && adminRecords ? buildMergedDiskIoSeries(adminRecords) : []),
@@ -176,10 +177,7 @@ export function ServerDetailContent(props: ServerDetailContentProps) {
     !isRealtime && chartData.some((d) => 'temperature' in d && d.temperature != null && (d.temperature as number) > 0)
   const hasDiskIo = isAdminVariant && !isRealtime && diskIoPerDiskData.length > 0
   const hasGpu = !isRealtime && gpuChartData.length > 0
-  const availableMetrics = useMemo<AvailableMetrics>(
-    () => ({ diskIo: hasDiskIo, gpu: hasGpu, temperature: hasTemperature }),
-    [hasDiskIo, hasGpu, hasTemperature]
-  )
+  const availableMetrics: AvailableMetrics = { diskIo: hasDiskIo, gpu: hasGpu, temperature: hasTemperature }
 
   const publicMetricsSnapshot = isAdminVariant || isAdminServer(server) ? null : server.metrics
   const { netInLabel, netOutLabel, netTotalLabel } = deriveNetworkLabels(
@@ -355,25 +353,6 @@ function useAggregatedChartData(args: {
     }
     return (publicMetrics ?? []).map((p) => toMetricChartRow(p, memTotal, diskTotal))
   }, [adminRecords, diskTotal, isAdminVariant, isRealtime, memTotal, publicMetrics, realtimeData])
-}
-
-function useChartTickFormatter(isRealtime: boolean, range: TimeRange, chartData: Record<string, unknown>[]) {
-  return useMemo(() => makeTickFormatter(isRealtime, range.hours, chartData), [isRealtime, chartData, range])
-}
-
-function useTooltipFormatter(isRealtime: boolean, range: TimeRange) {
-  return useMemo(() => makeTooltipFormatter(isRealtime, range.hours), [isRealtime, range])
-}
-
-function useGpuChartData(
-  isAdminVariant: boolean,
-  gpuRecords: GpuRecordAggregated[] | undefined,
-  publicMetrics: PublicMetricsPoint[] | undefined
-) {
-  return useMemo(
-    () => buildGpuChartRows(isAdminVariant, gpuRecords, publicMetrics),
-    [isAdminVariant, gpuRecords, publicMetrics]
-  )
 }
 
 interface AvailableMetrics {

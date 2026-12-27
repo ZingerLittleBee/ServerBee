@@ -83,10 +83,6 @@ function ApiKeysPage() {
     createMutation.mutate(newKeyName.trim())
   }
 
-  const handleDelete = (id: string) => {
-    deleteMutation.mutate(id)
-  }
-
   const handleCopyKey = () => {
     if (!createdKey) {
       return
@@ -205,7 +201,7 @@ function ApiKeysPage() {
                         <AlertDialogCancel>{t('common:cancel')}</AlertDialogCancel>
                         <AlertDialogAction
                           onClick={() => {
-                            handleDelete(apiKey.id)
+                            deleteMutation.mutate(apiKey.id)
                             setDeleteKeyId(null)
                           }}
                           variant="destructive"

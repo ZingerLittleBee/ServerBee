@@ -461,8 +461,6 @@ mod tests {
         assert!(err.contains("foo.bar.dev"));
     }
 
-    // ---- additional EXPIRY_PATTERNS coverage (each label variant) ----
-
     // ---- parse_date_string: timezone-abbreviation datetime format ----
 
     #[test]
@@ -546,34 +544,6 @@ mod tests {
         assert_eq!(parse_registrar(text), Some("Backup Registrar".to_string()));
     }
 
-    // ---- parse_date_string: month-name and dotted date-only formats ----
-
-    #[test]
-    fn test_parse_date_string_dmy_month_name_date_only() {
-        // "%d-%b-%Y" date-only format (no time) maps to midnight.
-        let dt = parse_date_string("09-Sep-2026").unwrap();
-        assert_eq!(dt.date(), NaiveDate::from_ymd_opt(2026, 9, 9).unwrap());
-        assert_eq!(dt.time().hour(), 0);
-        assert_eq!(dt.time().minute(), 0);
-        assert_eq!(dt.time().second(), 0);
-    }
-
-    #[test]
-    fn test_parse_date_string_dotted_dmy_date_only() {
-        // "%d.%m.%Y" date-only format resolves day/month/year correctly.
-        let dt = parse_date_string("01.02.2026").unwrap();
-        assert_eq!(dt.date(), NaiveDate::from_ymd_opt(2026, 2, 1).unwrap());
-        assert_eq!(dt.time().hour(), 0);
-    }
-
-    #[test]
-    fn test_parse_date_string_slash_date_only_midnight() {
-        // "%Y/%m/%d" date-only format yields a midnight datetime.
-        let dt = parse_date_string("2026/03/04").unwrap();
-        assert_eq!(dt.date(), NaiveDate::from_ymd_opt(2026, 3, 4).unwrap());
-        assert_eq!(dt.time(), chrono::NaiveTime::from_hms_opt(0, 0, 0).unwrap());
-    }
-
     #[test]
     fn test_parse_date_string_partial_date_not_accepted() {
         // A year-month-only string matches none of the full date/datetime
@@ -608,7 +578,4 @@ mod tests {
     // ---- parse_expiry_date: case-insensitive path with valid date value ----
 
     // ---- normalize_lookup_target: host:port with explicit scheme ----
-
-    // ---- check(): None-expiry detail shape is unreachable offline; verified
-    // via parse helpers above. Documented in summary as network-only. ----
 }

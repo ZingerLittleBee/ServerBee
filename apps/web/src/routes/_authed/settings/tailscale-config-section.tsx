@@ -342,8 +342,8 @@ export function TailscaleConfigSection({ config, defaultCollapsed = false, isLoa
   const { t } = useTranslation('tailscale')
   const queryClient = useQueryClient()
 
-  const [open, setOpen] = useState(!defaultCollapsed)
-  const [hasToggled, setHasToggled] = useState(false)
+  const [userOpen, setUserOpen] = useState<boolean | null>(null)
+  const open = userOpen ?? !defaultCollapsed
   const [enabled, setEnabled] = useState(false)
   const [discoveryEnabled, setDiscoveryEnabled] = useState(true)
   const [provider, setProvider] = useState('tailscale')
@@ -359,12 +359,6 @@ export function TailscaleConfigSection({ config, defaultCollapsed = false, isLoa
   const [authEnabled, setAuthEnabled] = useState(false)
   const [autoProvisionRole, setAutoProvisionRole] = useState('')
   const [testResult, setTestResult] = useState<TailscaleConnectionTestResponse | null>(null)
-
-  useEffect(() => {
-    if (!hasToggled) {
-      setOpen(!defaultCollapsed)
-    }
-  }, [defaultCollapsed, hasToggled])
 
   useEffect(() => {
     if (!config) {
@@ -427,6 +421,10 @@ export function TailscaleConfigSection({ config, defaultCollapsed = false, isLoa
   })
 
   const effectiveAuthMode: TailscaleAuthMode = provider === 'headscale' ? 'api_key' : authMode
+  const apiBaseUrlCopy =
+    provider === 'headscale'
+      ? { placeholder: 'https://headscale.example.com', hint: t('settings.apiBaseUrlHintHeadscale') }
+      : { placeholder: 'https://api.tailscale.com', hint: t('settings.apiBaseUrlHintTailscale') }
   const parsedBareMetalTags = parseTailscaleAclTags(bareMetalDefaultTagsInput)
 
   const handleSubmit = (e: FormEvent) => {
@@ -447,9 +445,9 @@ export function TailscaleConfigSection({ config, defaultCollapsed = false, isLoa
       auth_mode: effectiveAuthMode,
       api_base_url: apiBaseUrl.trim() || 'https://api.tailscale.com',
       tailnet: tailnet.trim() || '-',
-      api_key: trimmedKey ? trimmedKey : undefined,
+      api_key: trimmedKey || undefined,
       oauth_client_id: oauthClientId.trim(),
-      oauth_client_secret: trimmedOauthSecret ? trimmedOauthSecret : undefined,
+      oauth_client_secret: trimmedOauthSecret || undefined,
       bare_metal_default_tags: parsedBareMetalTags.tags,
       headscale_user: headscaleUser.trim(),
       preferred_server_url: preferredServerUrl.trim(),
@@ -477,13 +475,7 @@ export function TailscaleConfigSection({ config, defaultCollapsed = false, isLoa
 
   return (
     <Card>
-      <Collapsible
-        onOpenChange={(next) => {
-          setHasToggled(true)
-          setOpen(next)
-        }}
-        open={open}
-      >
+      <Collapsible onOpenChange={setUserOpen} open={open}>
         <CardHeader className="flex flex-row items-start justify-between gap-4">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
@@ -606,16 +598,10 @@ export function TailscaleConfigSection({ config, defaultCollapsed = false, isLoa
                     disabled={isLoading}
                     id="tailscale-api-base-url"
                     onChange={(e) => setApiBaseUrl(e.target.value)}
-                    placeholder={
-                      provider === 'headscale' ? 'https://headscale.example.com' : 'https://api.tailscale.com'
-                    }
+                    placeholder={apiBaseUrlCopy.placeholder}
                     value={apiBaseUrl}
                   />
-                  <p className="text-muted-foreground text-xs">
-                    {provider === 'headscale'
-                      ? t('settings.apiBaseUrlHintHeadscale')
-                      : t('settings.apiBaseUrlHintTailscale')}
-                  </p>
+                  <p className="text-muted-foreground text-xs">{apiBaseUrlCopy.hint}</p>
                 </div>
 
                 {effectiveAuthMode === 'api_key' ? (

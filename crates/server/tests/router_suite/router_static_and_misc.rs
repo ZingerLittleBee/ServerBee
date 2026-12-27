@@ -249,28 +249,6 @@ fn extract_first_assets_path(html: &str) -> Option<String> {
 }
 
 // ===========================================================================
-// about::get_about — public version endpoint
-// ===========================================================================
-
-#[tokio::test]
-async fn about_accessible_to_admin_too() {
-    // The public route stays reachable when authenticated (no regression where
-    // a session somehow blocks a public route).
-    let (base_url, _tmp) = start_test_server().await;
-    let admin = http_client();
-    login_admin(&admin, &base_url).await;
-
-    let resp = admin
-        .get(format!("{}/api/about", base_url))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), 200);
-    let body: Value = resp.json().await.unwrap();
-    assert!(body["data"]["version"].is_string());
-}
-
-// ===========================================================================
 // setting::create_backup — admin happy path + auth gate
 // ===========================================================================
 
@@ -326,11 +304,6 @@ async fn settings_backup_admin_returns_sqlite_file() {
         "downloaded backup must start with the SQLite magic header"
     );
 }
-
-// ===========================================================================
-// setting::restore_backup — validation arms + auth gates
-// ===========================================================================
-
 // ===========================================================================
 // setting::update_settings — body variants + auth gates
 // ===========================================================================

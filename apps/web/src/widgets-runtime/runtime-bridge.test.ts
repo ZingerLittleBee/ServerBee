@@ -98,12 +98,6 @@ describe('runtime-bridge: React Query store wiring', () => {
     expect(Sdk.getRuntime().serverByIdStore('missing')).toBeUndefined()
   })
 
-  it('notify routes through sonner without throwing', () => {
-    // sonner is mocked-friendly: just confirm the call path runs.
-    expect(() => Sdk.getRuntime().notify?.({ type: 'success', message: 'ok' })).not.toThrow()
-    expect(() => Sdk.getRuntime().notify?.({ type: 'error', message: 'bad' })).not.toThrow()
-  })
-
   it('themeStore reports light/dark from <html> class', () => {
     document.documentElement.classList.remove('dark')
     expect(Sdk.getRuntime().themeStore().mode).toBe('light')

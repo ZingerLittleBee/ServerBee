@@ -1,5 +1,5 @@
 import { AlertTriangle, Download, Route as RouteIcon, Settings2 } from 'lucide-react'
-import { useCallback, useMemo, useReducer, useRef } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { LatencyChart } from '@/components/network/latency-chart'
@@ -40,46 +40,6 @@ export interface NetworkTabProps {
   /** Metrics-style range key from the shared `range` search param. */
   rangeKey?: string
   serverId: string
-}
-
-interface NetworkTabState {
-  anomalyOpen: boolean
-  selectedTargetIds: Set<string>
-  showManageDialog: boolean
-  showTracerouteDialog: boolean
-  visibleTargets: Set<string> | null
-}
-
-type NetworkTabAction =
-  | { type: 'set-anomaly-open'; value: boolean }
-  | { type: 'set-manage-dialog-open'; value: boolean }
-  | { type: 'set-selected-target-ids'; value: Set<string> }
-  | { type: 'set-traceroute-dialog-open'; value: boolean }
-  | { type: 'set-visible-targets'; value: Set<string> | null }
-
-const INITIAL_NETWORK_TAB_STATE: NetworkTabState = {
-  anomalyOpen: false,
-  selectedTargetIds: new Set(),
-  showManageDialog: false,
-  showTracerouteDialog: false,
-  visibleTargets: null
-}
-
-function networkTabReducer(state: NetworkTabState, action: NetworkTabAction): NetworkTabState {
-  switch (action.type) {
-    case 'set-anomaly-open':
-      return { ...state, anomalyOpen: action.value }
-    case 'set-manage-dialog-open':
-      return { ...state, showManageDialog: action.value }
-    case 'set-selected-target-ids':
-      return { ...state, selectedTargetIds: action.value }
-    case 'set-traceroute-dialog-open':
-      return { ...state, showTracerouteDialog: action.value }
-    case 'set-visible-targets':
-      return { ...state, visibleTargets: action.value }
-    default:
-      return state
-  }
 }
 
 function TimeRangeControls({
@@ -223,9 +183,13 @@ export function NetworkTab({ onRangeChange, rangeKey, serverId }: NetworkTabProp
   // the badge shown on the network overview card, which is also 24h-based.
   const anomalyHours = isRealtime ? 24 : hours
 
-  const [state, dispatch] = useReducer(networkTabReducer, INITIAL_NETWORK_TAB_STATE)
-  const selectedRef = useRef(state.selectedTargetIds)
-  selectedRef.current = state.selectedTargetIds
+  const [anomalyOpen, setAnomalyOpen] = useState(false)
+  const [selectedTargetIds, setSelectedTargetIds] = useState<Set<string>>(() => new Set())
+  const [showManageDialog, setShowManageDialog] = useState(false)
+  const [showTracerouteDialog, setShowTracerouteDialog] = useState(false)
+  const [visibleTargets, setVisibleTargets] = useState<Set<string> | null>(null)
+  const selectedRef = useRef(selectedTargetIds)
+  selectedRef.current = selectedTargetIds
 
   const { data: summary, isLoading: summaryLoading } = useNetworkServerSummary(serverId)
   const { data: anomalies = [] } = useNetworkAnomalies(serverId, anomalyHours)
@@ -249,24 +213,24 @@ export function NetworkTab({ onRangeChange, rangeKey, serverId }: NetworkTabProp
 
   // Initialize visible targets to all when summary loads
   const effectiveVisible = useMemo(() => {
-    if (state.visibleTargets != null) {
-      return state.visibleTargets
+    if (visibleTargets != null) {
+      return visibleTargets
     }
     return new Set(targets.map((t) => t.target_id))
-  }, [state.visibleTargets, targets])
+  }, [visibleTargets, targets])
 
   const toggleTarget = useCallback(
     (targetId: string) => {
-      const current = state.visibleTargets ?? new Set(targets.map((t) => t.target_id))
+      const current = visibleTargets ?? new Set(targets.map((t) => t.target_id))
       const next = new Set(current)
       if (next.has(targetId)) {
         next.delete(targetId)
       } else {
         next.add(targetId)
       }
-      dispatch({ type: 'set-visible-targets', value: next })
+      setVisibleTargets(next)
     },
-    [state.visibleTargets, targets]
+    [visibleTargets, targets]
   )
 
   const targetColorMap = useMemo(() => {
@@ -330,8 +294,8 @@ export function NetworkTab({ onRangeChange, rangeKey, serverId }: NetworkTabProp
   const openManageDialog = useCallback(() => {
     // Pre-select targets currently assigned to this server
     const currentIds = new Set(targets.map((t) => t.target_id))
-    dispatch({ type: 'set-selected-target-ids', value: currentIds })
-    dispatch({ type: 'set-manage-dialog-open', value: true })
+    setSelectedTargetIds(currentIds)
+    setShowManageDialog(true)
   }, [targets])
 
   const toggleSelectedTarget = useCallback((id: string) => {
@@ -341,22 +305,22 @@ export function NetworkTab({ onRangeChange, rangeKey, serverId }: NetworkTabProp
     } else {
       next.add(id)
     }
-    dispatch({ type: 'set-selected-target-ids', value: next })
+    setSelectedTargetIds(next)
   }, [])
 
   const selectAllTargets = useCallback(() => {
-    dispatch({ type: 'set-selected-target-ids', value: new Set(allTargets.map((t) => t.id)) })
+    setSelectedTargetIds(new Set(allTargets.map((t) => t.id)))
   }, [allTargets])
 
   const deselectAllTargets = useCallback(() => {
-    dispatch({ type: 'set-selected-target-ids', value: new Set() })
+    setSelectedTargetIds(new Set())
   }, [])
 
   const handleSaveTargets = useCallback(() => {
     setServerTargets.mutate(Array.from(selectedRef.current), {
       onSuccess: () => {
         toast.success(t('server_targets_updated', { defaultValue: 'Server targets updated' }))
-        dispatch({ type: 'set-manage-dialog-open', value: false })
+        setShowManageDialog(false)
       },
       onError: (err) => {
         toast.error(
@@ -384,14 +348,14 @@ export function NetworkTab({ onRangeChange, rangeKey, serverId }: NetworkTabProp
         lastProbeAt={summary?.last_probe_at ?? null}
         onExport={exportCsv}
         onManageTargets={openManageDialog}
-        onOpenTraceroute={() => dispatch({ type: 'set-traceroute-dialog-open', value: true })}
+        onOpenTraceroute={() => setShowTracerouteDialog(true)}
         t={t}
       />
 
       {summary ? (
         <NetworkDetailContent
           anomalies={anomalies}
-          anomalyOpen={state.anomalyOpen}
+          anomalyOpen={anomalyOpen}
           anomalyWindowHours={anomalyHours}
           chartSlot={
             <div className="mb-4">
@@ -402,18 +366,12 @@ export function NetworkTab({ onRangeChange, rangeKey, serverId }: NetworkTabProp
             <TimeRangeControls onChange={(key) => onRangeChange?.(key)} rangeKey={effectiveRangeKey} t={t} />
           }
           extraStatsSlot={
-            <NetworkStatsGrid
-              anomalies={anomalies}
-              onAnomalyClick={() => dispatch({ type: 'set-anomaly-open', value: true })}
-              stats={stats}
-              t={t}
-            />
+            <NetworkStatsGrid anomalies={anomalies} onAnomalyClick={() => setAnomalyOpen(true)} stats={stats} t={t} />
           }
           getTargetDisplayName={getSummaryTargetDisplayName}
-          onAnomalyOpenChange={(open) => dispatch({ type: 'set-anomaly-open', value: open })}
+          onAnomalyOpenChange={setAnomalyOpen}
           onToggleTarget={toggleTarget}
           summary={summary}
-          variant="admin"
           visibleTargetIds={effectiveVisible}
         />
       ) : (
@@ -422,22 +380,18 @@ export function NetworkTab({ onRangeChange, rangeKey, serverId }: NetworkTabProp
         </div>
       )}
 
-      <TracerouteDialog
-        onOpenChange={(open) => dispatch({ type: 'set-traceroute-dialog-open', value: open })}
-        open={state.showTracerouteDialog}
-        serverId={serverId}
-      />
+      <TracerouteDialog onOpenChange={setShowTracerouteDialog} open={showTracerouteDialog} serverId={serverId} />
 
       <ManageTargetsDialog
         allTargets={allTargets}
         isPending={setServerTargets.isPending}
         onDeselectAll={deselectAllTargets}
-        onOpenChange={(open) => dispatch({ type: 'set-manage-dialog-open', value: open })}
+        onOpenChange={setShowManageDialog}
         onSave={handleSaveTargets}
         onSelectAll={selectAllTargets}
         onToggleTarget={toggleSelectedTarget}
-        open={state.showManageDialog}
-        selectedTargetIds={state.selectedTargetIds}
+        open={showManageDialog}
+        selectedTargetIds={selectedTargetIds}
       />
     </div>
   )

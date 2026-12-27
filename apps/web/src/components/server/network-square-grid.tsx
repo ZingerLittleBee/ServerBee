@@ -97,9 +97,6 @@ function formatTooltipLabel(point: ServerCardMetricPoint, t: (key: string) => st
 }
 
 function PointTooltip({ point, t }: { point: ServerCardMetricPoint; t: (key: string) => string }) {
-  if (point.targets.length === 0) {
-    return null
-  }
   return (
     <>
       <div className="font-medium">{formatTooltipLabel(point, t)}</div>

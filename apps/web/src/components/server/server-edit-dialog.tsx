@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { TFunction } from 'i18next'
 import { Check, ChevronsUpDown } from 'lucide-react'
-import { type FormEvent, useId, useMemo, useReducer, useState } from 'react'
+import { type FormEvent, useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { RenewalDeadlineInfo } from '@/components/server/renewal-deadline-info'
@@ -99,11 +99,6 @@ interface ServerEditState {
   weight: number
 }
 
-interface ServerEditAction {
-  type: 'patch'
-  value: Partial<ServerEditState>
-}
-
 function serverEditStateFromServer(server: ServerResponse): ServerEditState {
   return {
     automaticRenewal: server.renewal?.enabled ?? false,
@@ -126,29 +121,20 @@ function serverEditStateFromServer(server: ServerResponse): ServerEditState {
   }
 }
 
-function serverEditReducer(state: ServerEditState, action: ServerEditAction): ServerEditState {
-  switch (action.type) {
-    case 'patch':
-      return { ...state, ...action.value }
-    default:
-      return state
-  }
-}
-
 function ServerEditBasicFields({
-  dispatch,
+  patch,
   groups,
   server,
   state,
   tagsInput,
   t
 }: {
-  dispatch: (action: ServerEditAction) => void
   groups: ServerGroup[] | undefined
+  patch: (value: Partial<ServerEditState>) => void
   server: ServerResponse
   state: ServerEditState
-  tagsInput: string
   t: TFunction
+  tagsInput: string
 }) {
   return (
     <fieldset className="space-y-3">
@@ -159,7 +145,7 @@ function ServerEditBasicFields({
         <Input
           aria-label={t('edit_name')}
           name="name"
-          onChange={(e) => dispatch({ type: 'patch', value: { name: e.target.value } })}
+          onChange={(e) => patch({ name: e.target.value })}
           required
           type="text"
           value={state.name}
@@ -171,7 +157,7 @@ function ServerEditBasicFields({
             aria-label={t('edit_weight')}
             autoComplete="off"
             name="weight"
-            onChange={(e) => dispatch({ type: 'patch', value: { weight: Number.parseInt(e.target.value, 10) || 0 } })}
+            onChange={(e) => patch({ weight: Number.parseInt(e.target.value, 10) || 0 })}
             type="number"
             value={state.weight}
           />
@@ -179,10 +165,7 @@ function ServerEditBasicFields({
         <Field label={t('edit_hidden')}>
           {/* biome-ignore lint/a11y/noLabelWithoutControl: Checkbox renders as a labelable button element */}
           <label className="flex cursor-pointer items-center gap-2 pt-1">
-            <Checkbox
-              checked={state.hidden}
-              onCheckedChange={(checked) => dispatch({ type: 'patch', value: { hidden: !!checked } })}
-            />
+            <Checkbox checked={state.hidden} onCheckedChange={(checked) => patch({ hidden: !!checked })} />
             <span className="text-sm">{t('edit_hide_from_status')}</span>
           </label>
         </Field>
@@ -193,9 +176,7 @@ function ServerEditBasicFields({
             { value: '__none__', label: t('edit_no_group') },
             ...(groups?.map((group) => ({ value: group.id, label: group.name })) ?? [])
           ]}
-          onValueChange={(value) =>
-            dispatch({ type: 'patch', value: { groupId: value === '__none__' || value === null ? '' : value } })
-          }
+          onValueChange={(value) => patch({ groupId: value === '__none__' || value === null ? '' : value })}
           value={state.groupId || '__none__'}
         >
           <SelectTrigger className="w-full">
@@ -215,7 +196,7 @@ function ServerEditBasicFields({
         <Input
           aria-label={t('edit_remark')}
           name="remark"
-          onChange={(e) => dispatch({ type: 'patch', value: { remark: e.target.value } })}
+          onChange={(e) => patch({ remark: e.target.value })}
           placeholder={t('edit_remark_placeholder')}
           type="text"
           value={state.remark}
@@ -225,14 +206,14 @@ function ServerEditBasicFields({
         <Input
           aria-label={t('edit_public_remark')}
           name="public_remark"
-          onChange={(e) => dispatch({ type: 'patch', value: { publicRemark: e.target.value } })}
+          onChange={(e) => patch({ publicRemark: e.target.value })}
           placeholder={t('edit_public_remark_placeholder')}
           type="text"
           value={state.publicRemark}
         />
       </Field>
       <CountryOverrideField
-        onChange={(countryCode) => dispatch({ type: 'patch', value: { countryCode } })}
+        onChange={(countryCode) => patch({ countryCode })}
         server={server}
         value={state.countryCode}
       />
@@ -240,7 +221,7 @@ function ServerEditBasicFields({
         <Input
           aria-label={t('tags_label')}
           name="tags"
-          onChange={(e) => dispatch({ type: 'patch', value: { tagsDraft: { dirty: true, value: e.target.value } } })}
+          onChange={(e) => patch({ tagsDraft: { dirty: true, value: e.target.value } })}
           placeholder={t('tags_placeholder')}
           type="text"
           value={tagsInput}
@@ -252,12 +233,12 @@ function ServerEditBasicFields({
 }
 
 function ServerEditBillingFields({
-  dispatch,
+  patch,
   server,
   state,
   t
 }: {
-  dispatch: (action: ServerEditAction) => void
+  patch: (value: Partial<ServerEditState>) => void
   server: ServerResponse
   state: ServerEditState
   t: TFunction
@@ -281,7 +262,7 @@ function ServerEditBillingFields({
             autoComplete="off"
             min="0"
             name="price"
-            onChange={(e) => dispatch({ type: 'patch', value: { price: e.target.value } })}
+            onChange={(e) => patch({ price: e.target.value })}
             placeholder="0.00"
             step="0.01"
             type="number"
@@ -289,10 +270,7 @@ function ServerEditBillingFields({
           />
         </Field>
         <Field label={t('edit_currency')}>
-          <Select
-            onValueChange={(value) => value !== null && dispatch({ type: 'patch', value: { currency: value } })}
-            value={state.currency}
-          >
+          <Select onValueChange={(value) => value !== null && patch({ currency: value })} value={state.currency}>
             <SelectTrigger className="w-full">
               <SelectValue />
             </SelectTrigger>
@@ -313,12 +291,7 @@ function ServerEditBillingFields({
               quarterly: t('edit_cycle_quarterly'),
               yearly: t('edit_cycle_yearly')
             }}
-            onValueChange={(value) =>
-              dispatch({
-                type: 'patch',
-                value: { billingCycle: value === '__none__' || value === null ? '' : value }
-              })
-            }
+            onValueChange={(value) => patch({ billingCycle: value === '__none__' || value === null ? '' : value })}
             value={state.billingCycle || '__none__'}
           >
             <SelectTrigger className="w-full">
@@ -336,7 +309,7 @@ function ServerEditBillingFields({
       <Field label={t('edit_expiration')}>
         <ExpiryDateField
           ariaLabel={t('edit_expiration')}
-          onChange={(expiredAt) => dispatch({ type: 'patch', value: { expiredAt } })}
+          onChange={(expiredAt) => patch({ expiredAt })}
           value={state.expiredAt}
         />
       </Field>
@@ -346,7 +319,7 @@ function ServerEditBillingFields({
           autoComplete="off"
           list={timezoneListId}
           name="billing_timezone"
-          onChange={(e) => dispatch({ type: 'patch', value: { billingTimezone: e.target.value } })}
+          onChange={(e) => patch({ billingTimezone: e.target.value })}
           placeholder="America/New_York"
           type="text"
           value={state.billingTimezone}
@@ -368,7 +341,7 @@ function ServerEditBillingFields({
               aria-label={t('edit_automatic_renewal')}
               checked={state.automaticRenewal}
               disabled={!(state.automaticRenewal || hasPrerequisites)}
-              onCheckedChange={(automaticRenewal) => dispatch({ type: 'patch', value: { automaticRenewal } })}
+              onCheckedChange={(automaticRenewal) => patch({ automaticRenewal })}
             />
           </div>
           <p
@@ -390,7 +363,7 @@ function ServerEditBillingFields({
             autoComplete="off"
             min="0"
             name="traffic_limit"
-            onChange={(e) => dispatch({ type: 'patch', value: { trafficLimit: e.target.value } })}
+            onChange={(e) => patch({ trafficLimit: e.target.value })}
             placeholder={t('edit_unlimited')}
             step="0.1"
             type="number"
@@ -404,7 +377,7 @@ function ServerEditBillingFields({
               up: t('edit_limit_upload'),
               down: t('edit_limit_download')
             }}
-            onValueChange={(value) => value !== null && dispatch({ type: 'patch', value: { trafficLimitType: value } })}
+            onValueChange={(value) => value !== null && patch({ trafficLimitType: value })}
             value={state.trafficLimitType}
           >
             <SelectTrigger className="w-full">
@@ -425,7 +398,7 @@ function ServerEditBillingFields({
           max="28"
           min="1"
           name="billing_start_day"
-          onChange={(e) => dispatch({ type: 'patch', value: { billingStartDay: e.target.value } })}
+          onChange={(e) => patch({ billingStartDay: e.target.value })}
           placeholder={t('edit_billing_start_day_placeholder', {
             defaultValue: 'Leave empty for natural month (1st)'
           })}
@@ -452,7 +425,8 @@ function ServerEditDialogContent({ server, onClose }: { onClose: () => void; ser
     billingTimezone: server.renewal?.billing_timezone ?? 'UTC',
     enabled: server.renewal?.enabled ?? false
   }))
-  const [state, dispatch] = useReducer(serverEditReducer, server, serverEditStateFromServer)
+  const [state, setState] = useState<ServerEditState>(() => serverEditStateFromServer(server))
+  const patch = (value: Partial<ServerEditState>) => setState((prev) => ({ ...prev, ...value }))
   const invalidAutomaticRenewal = state.automaticRenewal && !hasAutomaticRenewalPrerequisites(state)
 
   const { data: groups } = useQuery<ServerGroup[]>({
@@ -507,7 +481,7 @@ function ServerEditDialogContent({ server, onClose }: { onClose: () => void; ser
       return true
     } catch (err) {
       if (initialTags) {
-        dispatch({ type: 'patch', value: { tagsDraft: { dirty: false, value: '' } } })
+        patch({ tagsDraft: { dirty: false, value: '' } })
       }
       toast.error(err instanceof Error ? err.message : t('tags_save_failed'))
       return false
@@ -546,14 +520,14 @@ function ServerEditDialogContent({ server, onClose }: { onClose: () => void; ser
       <form className="flex min-h-0 flex-1 flex-col gap-4" onSubmit={handleSubmit}>
         <DialogBody className="space-y-4">
           <ServerEditBasicFields
-            dispatch={dispatch}
             groups={groups}
+            patch={patch}
             server={server}
             state={state}
             t={t}
             tagsInput={tagsInput}
           />
-          <ServerEditBillingFields dispatch={dispatch} server={server} state={state} t={t} />
+          <ServerEditBillingFields patch={patch} server={server} state={state} t={t} />
 
           {mutation.error && (
             <div className="rounded-md bg-destructive/10 px-3 py-2 text-destructive text-sm">

@@ -99,9 +99,3 @@ pub enum DockerAction {
     Restart { timeout: Option<i64> },
     Remove { force: bool },
 }
-
-#[cfg(test)]
-mod tests {
-    
-
-}

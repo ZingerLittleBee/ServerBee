@@ -6,7 +6,6 @@ pub mod volumes;
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::capability_grants::CapabilityAuthority;
 use bollard::Docker;
@@ -15,13 +14,11 @@ use serverbee_common::docker_types::{DockerAction, DockerContainer};
 use serverbee_common::protocol::{AgentMessage, ServerMessage};
 use tokio::sync::{Mutex, mpsc};
 use tokio::task::JoinHandle;
-use tokio::time::Interval;
 
 pub struct DockerManager {
     docker: Docker,
     agent_tx: mpsc::Sender<AgentMessage>,
     capabilities: Arc<CapabilityAuthority>,
-    stats_interval: Option<Interval>,
     log_sessions: HashMap<String, JoinHandle<()>>,
     event_stream_handle: Option<JoinHandle<()>>,
     last_containers: Arc<Mutex<Option<Vec<DockerContainer>>>>,
@@ -37,7 +34,6 @@ impl DockerManager {
             docker,
             agent_tx,
             capabilities,
-            stats_interval: None,
             log_sessions: HashMap::new(),
             event_stream_handle: None,
             last_containers: Arc::new(Mutex::new(None)),
@@ -54,7 +50,6 @@ impl DockerManager {
             docker,
             agent_tx,
             capabilities,
-            stats_interval: None,
             log_sessions: HashMap::new(),
             event_stream_handle: None,
             last_containers: Arc::new(Mutex::new(None)),
@@ -75,7 +70,6 @@ impl DockerManager {
             tracing::debug!("Aborting event stream");
             handle.abort();
         }
-        self.stats_interval = None;
         self.last_containers = Arc::new(Mutex::new(None));
     }
 
@@ -114,12 +108,6 @@ impl DockerManager {
         match msg {
             ServerMessage::DockerListContainers { msg_id } => {
                 self.handle_list_containers(Some(msg_id)).await?;
-            }
-            ServerMessage::DockerStartStats { interval_secs } => {
-                self.handle_start_stats(interval_secs);
-            }
-            ServerMessage::DockerStopStats => {
-                self.handle_stop_stats();
             }
             ServerMessage::DockerLogsStart {
                 session_id,
@@ -206,20 +194,6 @@ impl DockerManager {
                 Err(e)
             }
         }
-    }
-
-    fn handle_start_stats(&mut self, interval_secs: u32) {
-        let secs = interval_secs.max(1);
-        tracing::info!("Starting Docker stats polling every {secs}s");
-        let mut interval = tokio::time::interval(Duration::from_secs(secs as u64));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        self.stats_interval = Some(interval);
-    }
-
-    fn handle_stop_stats(&mut self) {
-        tracing::info!("Stopping Docker stats polling");
-        self.stats_interval = None;
-        self.last_containers = Arc::new(Mutex::new(None));
     }
 
     fn handle_logs_start(
@@ -469,7 +443,6 @@ async fn poll_stats_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    
 
     /// Build a DockerManager pointing at a bogus HTTP endpoint.
     ///
@@ -489,19 +462,11 @@ mod tests {
             docker,
             agent_tx: tx,
             capabilities: CapabilityAuthority::fixed(caps),
-            stats_interval: None,
             log_sessions: HashMap::new(),
             event_stream_handle: None,
             last_containers: Arc::new(Mutex::new(None)),
         };
         (manager, rx)
-    }
-
-    #[test]
-    fn is_capable_true_when_docker_bit_set() {
-        // CAP_DOCKER bit present -> capability check passes
-        let (manager, _rx) = make_manager(CAP_DOCKER);
-        assert!(manager.is_capable());
     }
 
     #[test]
@@ -511,25 +476,6 @@ mod tests {
         assert!(!manager.is_capable());
         manager.capabilities.set_effective_for_test(CAP_DOCKER);
         assert!(manager.is_capable());
-    }
-
-    #[tokio::test]
-    async fn start_stats_sets_interval() {
-        // Starting stats with a positive interval arms the polling timer
-        let (mut manager, _rx) = make_manager(CAP_DOCKER);
-        assert!(manager.stats_interval.is_none());
-        manager.handle_start_stats(5);
-        assert!(manager.stats_interval.is_some());
-    }
-
-    #[tokio::test]
-    async fn stop_stats_clears_interval() {
-        // Stopping stats disarms a previously-armed polling timer
-        let (mut manager, _rx) = make_manager(CAP_DOCKER);
-        manager.handle_start_stats(2);
-        assert!(manager.stats_interval.is_some());
-        manager.handle_stop_stats();
-        assert!(manager.stats_interval.is_none());
     }
 
     #[tokio::test]
@@ -555,7 +501,7 @@ mod tests {
 
     #[tokio::test]
     async fn cleanup_drains_sessions_and_clears_handles() {
-        // cleanup() drains all log sessions, the event handle, and the stats interval
+        // cleanup() drains all log sessions and the event handle
         let (mut manager, _rx) = make_manager(CAP_DOCKER);
         manager.log_sessions.insert(
             "a".to_string(),
@@ -567,47 +513,24 @@ mod tests {
         );
         manager.event_stream_handle =
             Some(tokio::spawn(async { std::future::pending::<()>().await }));
-        manager.handle_start_stats(3);
 
         manager.cleanup();
 
         assert!(manager.log_sessions.is_empty());
         assert!(manager.event_stream_handle.is_none());
-        assert!(manager.stats_interval.is_none());
     }
 
     #[tokio::test]
     async fn handle_server_message_ignored_when_capability_disabled() {
-        // With docker capability off, a stats-start message is dropped without arming the timer
-        let (mut manager, _rx) = make_manager(0);
+        // With docker capability off, a docker request is dropped without daemon access
+        let (mut manager, mut rx) = make_manager(0);
         manager
-            .handle_server_message(ServerMessage::DockerStartStats { interval_secs: 5 })
+            .handle_server_message(ServerMessage::DockerListContainers {
+                msg_id: "req-disabled".to_string(),
+            })
             .await
             .expect("disabled capability returns Ok without daemon access");
-        assert!(manager.stats_interval.is_none());
-    }
-
-    #[tokio::test]
-    async fn handle_server_message_dispatches_start_stats_when_capable() {
-        // A capable manager routes DockerStartStats to the in-memory interval handler
-        let (mut manager, _rx) = make_manager(CAP_DOCKER);
-        manager
-            .handle_server_message(ServerMessage::DockerStartStats { interval_secs: 4 })
-            .await
-            .expect("start stats does not touch the daemon");
-        assert!(manager.stats_interval.is_some());
-    }
-
-    #[tokio::test]
-    async fn handle_server_message_dispatches_stop_stats_when_capable() {
-        // DockerStopStats clears a previously-armed interval via the dispatcher
-        let (mut manager, _rx) = make_manager(CAP_DOCKER);
-        manager.handle_start_stats(2);
-        manager
-            .handle_server_message(ServerMessage::DockerStopStats)
-            .await
-            .expect("stop stats does not touch the daemon");
-        assert!(manager.stats_interval.is_none());
+        assert!(rx.try_recv().is_err());
     }
 
     #[tokio::test]
@@ -637,33 +560,8 @@ mod tests {
             })
             .await
             .expect("unknown variant is ignored");
-        assert!(manager.stats_interval.is_none());
         assert!(manager.log_sessions.is_empty());
         assert!(manager.event_stream_handle.is_none());
-    }
-
-    #[tokio::test]
-    async fn notify_unavailable_sends_message_with_msg_id() {
-        // notify_unavailable forwards a DockerUnavailable carrying the provided msg_id
-        let (manager, mut rx) = make_manager(CAP_DOCKER);
-        manager.notify_unavailable(Some("req-7".to_string())).await;
-        match rx.recv().await {
-            Some(AgentMessage::DockerUnavailable { msg_id }) => {
-                assert_eq!(msg_id, Some("req-7".to_string()));
-            }
-            other => panic!("expected DockerUnavailable, got {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn notify_unavailable_sends_message_with_none_id() {
-        // notify_unavailable also handles the None msg_id branch (stats-poll path)
-        let (manager, mut rx) = make_manager(CAP_DOCKER);
-        manager.notify_unavailable(None).await;
-        match rx.recv().await {
-            Some(AgentMessage::DockerUnavailable { msg_id }) => assert!(msg_id.is_none()),
-            other => panic!("expected DockerUnavailable, got {other:?}"),
-        }
     }
 
     #[tokio::test]

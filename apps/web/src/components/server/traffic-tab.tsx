@@ -9,10 +9,6 @@ import { formatDateShort } from '@/lib/format'
 import { cn, formatBytes } from '@/lib/utils'
 import { inclusiveUtcDateWindow } from './traffic-day-range'
 
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
 interface CycleData {
   current: {
     bytes_in: number
@@ -37,11 +33,6 @@ interface DailyItem extends Record<string, unknown> {
   date: string
 }
 
-// ---------------------------------------------------------------------------
-// Chart configs
-// ---------------------------------------------------------------------------
-
-// Localized Inbound/Outbound series labels, shared by both traffic charts.
 function trafficChartSeries(t: (key: string) => string): StackedBarSeries[] {
   return [
     { dataKey: 'bytes_in', label: t('traffic_inbound'), color: 'var(--chart-1)' },
@@ -58,10 +49,6 @@ function formatCycleTick(period: string): string {
   return period.split(' ~ ')[0] ?? period
 }
 
-// ---------------------------------------------------------------------------
-// Time range options
-// ---------------------------------------------------------------------------
-
 type DayRange = 7 | 30 | 90
 
 const DAY_RANGES: { days: DayRange; labelKey: string }[] = [
@@ -69,10 +56,6 @@ const DAY_RANGES: { days: DayRange; labelKey: string }[] = [
   { days: 30, labelKey: 'traffic_30d' },
   { days: 90, labelKey: 'traffic_90d' }
 ]
-
-// ---------------------------------------------------------------------------
-// Cycle overview card
-// ---------------------------------------------------------------------------
 
 function CycleOverviewCard({ cycle, t }: { cycle: CycleData['current']; t: (key: string) => string }) {
   const percent = cycle.percent ?? 0
@@ -151,10 +134,6 @@ function CycleOverviewCard({ cycle, t }: { cycle: CycleData['current']; t: (key:
   )
 }
 
-// ---------------------------------------------------------------------------
-// Daily trend chart
-// ---------------------------------------------------------------------------
-
 function DailyTrendChart({ serverId, t }: { serverId: string; t: (key: string) => string }) {
   const [dayRange, setDayRange] = useState<DayRange>(30)
   const dailySeries = useMemo(() => trafficChartSeries(t), [t])
@@ -221,10 +200,6 @@ function DailyTrendChart({ serverId, t }: { serverId: string; t: (key: string) =
   )
 }
 
-// ---------------------------------------------------------------------------
-// Historical cycle comparison chart
-// ---------------------------------------------------------------------------
-
 function HistoryCycleChart({ history, t }: { history: CycleData['history']; t: (key: string) => string }) {
   if (history.length === 0) {
     return null
@@ -259,10 +234,6 @@ function HistoryCycleChart({ history, t }: { history: CycleData['history']; t: (
     </Card>
   )
 }
-
-// ---------------------------------------------------------------------------
-// Main Traffic Tab component
-// ---------------------------------------------------------------------------
 
 export function TrafficTab({ billingCycle, serverId }: { billingCycle: string | null | undefined; serverId: string }) {
   const { t } = useTranslation('servers')

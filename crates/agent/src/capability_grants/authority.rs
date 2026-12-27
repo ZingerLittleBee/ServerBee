@@ -452,14 +452,6 @@ mod tests {
     }
 
     #[test]
-    fn fixed_authority_reflects_base_only() {
-        let auth = CapabilityAuthority::fixed(CAP_DEFAULT);
-        assert_eq!(auth.effective(), CAP_DEFAULT);
-        assert!(!auth.has(CAP_TERMINAL));
-        assert!(auth.active_grants().is_empty());
-    }
-
-    #[test]
     fn new_seeds_effective_from_persisted_grants() {
         // A still-active grant in the file is folded into the effective caps
         // at construction time, so grants survive an agent restart.

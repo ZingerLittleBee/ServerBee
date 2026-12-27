@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use bollard::Docker;
 use bollard::container::{ListContainersOptions, MemoryStatsStats, Stats, StatsOptions};
 use bollard::models::ContainerSummary;
@@ -48,23 +46,8 @@ fn map_container(c: ContainerSummary) -> DockerContainer {
 
 /// List all containers (running and stopped).
 pub async fn list_containers(docker: &Docker) -> anyhow::Result<Vec<DockerContainer>> {
-    let mut filters = HashMap::new();
-    filters.insert(
-        "status",
-        vec![
-            "created",
-            "restarting",
-            "running",
-            "removing",
-            "paused",
-            "exited",
-            "dead",
-        ],
-    );
-
-    let options = ListContainersOptions {
+    let options = ListContainersOptions::<String> {
         all: true,
-        filters,
         ..Default::default()
     };
 
@@ -416,6 +399,8 @@ mod tests {
     }
 
     // --- map_container: pure ContainerSummary -> DockerContainer mapping ---
+
+    use std::collections::HashMap;
 
     use bollard::models::{Port, PortTypeEnum};
 

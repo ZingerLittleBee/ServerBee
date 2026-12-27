@@ -123,15 +123,9 @@ const BUILTIN_WIDGET_RENDERERS: Record<WidgetTypeId, (ctx: BuiltinWidgetRenderCo
   'uptime-timeline': ({ config, servers }) => (
     <UptimeTimelineWidget config={config as unknown as UptimeTimelineConfig} servers={servers} />
   ),
-  'network-quality': ({ config, servers }) => (
-    <NetworkQualityWidget config={config as unknown as NetworkQualityConfig} servers={servers} />
-  ),
-  'network-latency': ({ config, servers }) => (
-    <NetworkLatencyWidget config={config as unknown as NetworkLatencyConfig} servers={servers} />
-  ),
-  'network-overview': ({ config, servers }) => (
-    <NetworkOverviewWidget config={config as unknown as NetworkOverviewConfig} servers={servers} />
-  )
+  'network-quality': ({ config }) => <NetworkQualityWidget config={config as unknown as NetworkQualityConfig} />,
+  'network-latency': ({ config }) => <NetworkLatencyWidget config={config as unknown as NetworkLatencyConfig} />,
+  'network-overview': ({ config }) => <NetworkOverviewWidget config={config as unknown as NetworkOverviewConfig} />
 }
 
 function isBuiltinWidgetType(widgetType: string): widgetType is WidgetTypeId {
@@ -142,7 +136,7 @@ function WidgetContent({ isEditing = false, widget, servers }: WidgetRendererPro
   const config = useMemo(() => parseCachedWidgetConfig(widget.config_json), [widget.config_json])
 
   if (widget.widget_type === 'module') {
-    return <ModuleWidgetHost isEditing={isEditing} servers={servers} widget={widget} />
+    return <ModuleWidgetHost isEditing={isEditing} widget={widget} />
   }
 
   if (isBuiltinWidgetType(widget.widget_type)) {

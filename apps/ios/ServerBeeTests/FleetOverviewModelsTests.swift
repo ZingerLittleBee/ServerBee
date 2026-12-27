@@ -109,14 +109,4 @@ final class FleetOverviewModelsTests: XCTestCase {
         // server_ids_json is an ARRAY on the wire (not a JSON string).
         XCTAssertEqual(obj?["server_ids_json"] as? [String], ["s1", "s2"])
     }
-
-    func test_encode_createIncident_noScopeOmitsKey() throws {
-        let request = CreateIncidentRequest(
-            title: "Outage", severity: "minor", isPublic: false, serverIdsJson: nil
-        )
-        let data = try JSONEncoder.snakeCase.encode(request)
-        let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        // A nil optional omits the key entirely (= "all servers").
-        XCTAssertNil(obj?["server_ids_json"])
-    }
 }

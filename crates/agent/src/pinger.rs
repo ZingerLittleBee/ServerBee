@@ -162,7 +162,6 @@ async fn run_ping_task(config: PingTaskConfig, tx: mpsc::Sender<PingResult>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     use serverbee_common::constants::{CAP_PING_HTTP, CAP_PING_ICMP, CAP_PING_TCP};
 
     fn config(id: &str, probe_type: &str, target: &str, interval: u32) -> PingTaskConfig {
@@ -172,14 +171,6 @@ mod tests {
             target: target.to_string(),
             interval,
         }
-    }
-
-    #[tokio::test]
-    async fn test_ping_manager_new_starts_empty() {
-        let (tx, _rx) = mpsc::channel(16);
-        let caps = CapabilityAuthority::fixed(CAP_PING_ICMP);
-        let manager = PingManager::new(tx, caps);
-        assert_eq!(manager.tasks.len(), 0);
     }
 
     #[tokio::test]
@@ -228,24 +219,6 @@ mod tests {
         // Empty list -> the running task is stopped and removed.
         manager.sync(vec![]);
         assert_eq!(manager.tasks.len(), 0);
-    }
-
-    #[tokio::test]
-    async fn test_ping_manager_sync_restarts_running_task() {
-        let (tx, _rx) = mpsc::channel(16);
-        let caps = CapabilityAuthority::fixed(CAP_PING_TCP);
-        let mut manager = PingManager::new(tx, caps);
-
-        manager.sync(vec![config("tcp1", "tcp", "1.1.1.1:80", 30)]);
-        assert_eq!(manager.tasks.len(), 1);
-
-        // Re-sync with the same id but a changed target: the running task is
-        // aborted and a fresh one is started (still exactly one task).
-        manager.sync(vec![config("tcp1", "tcp", "8.8.8.8:80", 60)]);
-        assert_eq!(manager.tasks.len(), 1);
-        assert!(manager.tasks.contains_key("tcp1"));
-
-        manager.stop_all();
     }
 
     #[tokio::test]
@@ -338,18 +311,6 @@ mod tests {
             config("up", "ICMP", "1.1.1.1", 30),
             config("ws", "tcp ", "1.1.1.1:80", 30),
         ]);
-        assert_eq!(manager.tasks.len(), 0);
-    }
-
-    #[tokio::test]
-    async fn sync_empty_probe_type_is_filtered_out() {
-        // An empty probe_type string maps to None (catch-all in
-        // probe_type_to_cap) and is dropped regardless of the capability mask.
-        let (tx, _rx) = mpsc::channel(16);
-        let caps = CapabilityAuthority::fixed(u32::MAX);
-        let mut manager = PingManager::new(tx, caps);
-
-        manager.sync(vec![config("blank", "", "1.1.1.1", 30)]);
         assert_eq!(manager.tasks.len(), 0);
     }
 

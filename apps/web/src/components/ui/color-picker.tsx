@@ -3,6 +3,7 @@
 import { Menu } from '@base-ui/react/menu'
 import { NumberField } from '@base-ui/react/number-field'
 import { Popover } from '@base-ui/react/popover'
+import { ChevronDown, Pipette, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import {
   type CSSProperties,
@@ -22,7 +23,6 @@ import { Tooltip } from '@/components/ui/fluid/tooltip'
 import { useProximityHover } from '@/hooks/use-proximity-hover'
 import { Elevated } from '@/lib/fluid/elevated'
 import { fontWeights } from '@/lib/fluid/font-weight'
-import { useIcon } from '@/lib/fluid/icon-context'
 import { shapeMap, useShape } from '@/lib/fluid/shape-context'
 import { spring } from '@/lib/fluid/springs'
 import { surfaceClasses } from '@/lib/fluid/surface-classes'
@@ -527,7 +527,6 @@ function SaturationSquare({ h, s, v, onChange }: SaturationSquareProps) {
   // State (not a ref): this gates the ghost hover cursor during render, and a
   // ref mutation wouldn't re-render, letting the ghost stick around.
   const [dragging, setDragging] = useState(false)
-  const hasMoved = useRef(false)
   const [focused, setFocused] = useState(false)
   const [hovered, setHovered] = useState(false)
   const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(null)
@@ -564,7 +563,6 @@ function SaturationSquare({ h, s, v, onChange }: SaturationSquareProps) {
       }
       e.preventDefault()
       setDragging(true)
-      hasMoved.current = false
       ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
       updateFromPointer(e.clientX, e.clientY)
     },
@@ -577,7 +575,6 @@ function SaturationSquare({ h, s, v, onChange }: SaturationSquareProps) {
       if (!dragging) {
         return
       }
-      hasMoved.current = true
       updateFromPointer(e.clientX, e.clientY)
     },
     [dragging, updateFromPointer, updateCursorPos]
@@ -585,7 +582,6 @@ function SaturationSquare({ h, s, v, onChange }: SaturationSquareProps) {
 
   const onPointerUp = useCallback(() => {
     setDragging(false)
-    hasMoved.current = false
   }, [])
 
   const onKeyDown = useCallback(
@@ -649,22 +645,18 @@ function SaturationSquare({ h, s, v, onChange }: SaturationSquareProps) {
           background: `linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, hsl(${h}, 100%, 50%))`
         }}
       />
-      <motion.div
-        animate={{
+      <div
+        className="pointer-events-none absolute rounded-full"
+        style={{
           left: `${s * 100}%`,
           top: `${(1 - v) * 100}%`,
           width: 18,
-          height: 18
-        }}
-        className="pointer-events-none absolute rounded-full"
-        initial={false}
-        style={{
+          height: 18,
           transform: 'translate(-50%, -50%)',
           border: '1px solid white',
           boxShadow: '0 0 0 1px rgba(0,0,0,1)',
           backgroundColor: thumbColor
         }}
-        transition={{ duration: 0 }}
       />
       {hovered && !dragging && cursorPos && (
         <div
@@ -754,17 +746,10 @@ function AlphaSlider({
   )
 }
 
-// ---------------------------------------------------------------------------
 // FormatDropdown
-//
-// Built on Base UI's Menu primitive, which owns trigger wiring, positioning
-// (anchor tracking + collision flipping — the old hand-rolled version computed
-// coordinates once on open and detached from the trigger on scroll),
-// dismissal, roving highlight, and typeahead. Menu.RadioGroup/RadioItem carry
-// the radio semantics. This layer keeps the proximity-hover
-// overlays and the spring open/close animation (actionsRef deferred unmount —
-// the same verified pattern as select.tsx / dropdown.tsx).
-// ---------------------------------------------------------------------------
+// Built on Base UI's Menu primitive with Menu.RadioGroup/RadioItem semantics.
+// Uses actionsRef deferred unmount so spring exit animations complete before
+// the portal unmounts.
 
 const FORMAT_LABELS: Record<ColorFormat, string> = {
   hex: 'HEX',
@@ -867,7 +852,6 @@ function FormatDropdown({
   const shape = useShape()
   const portalContainer = useContext(ColorPickerPortalContainerContext)
   const containerRef = useRef<HTMLDivElement>(null)
-  const ChevronDownIcon = useIcon('chevron-down')
 
   const { activeIndex, setActiveIndex, itemRects, sessionRef, handlers, registerItem, measureItems } =
     useProximityHover(containerRef)
@@ -936,7 +920,7 @@ function FormatDropdown({
         style={{ fontVariationSettings: fontWeights.medium }}
       >
         <span>{FORMAT_LABELS[value]}</span>
-        <ChevronDownIcon
+        <ChevronDown
           className={cn('text-muted-foreground transition-transform duration-150', open && 'rotate-180')}
           size={14}
           strokeWidth={1.5}
@@ -1120,27 +1104,7 @@ interface ColorInputProps {
 }
 
 const TextColorInput = forwardRef<HTMLInputElement, ColorInputProps>(
-  (
-    {
-      value,
-      onCommit,
-      ariaLabel,
-      width,
-      className,
-      inputClassName,
-      align = 'left',
-      prefix,
-      inputMode = 'text',
-      nudgeStep,
-      nudgeShiftStep,
-      hasPercent = false,
-      decimals,
-      min,
-      max,
-      wrap = false
-    },
-    ref
-  ) => {
+  ({ value, onCommit, ariaLabel, width, className, inputClassName, align = 'left', prefix, inputMode = 'text' }, ref) => {
     const [draft, setDraft] = useState(value)
     const interactingRef = useRef(false)
     const shape = useShape()
@@ -1150,36 +1114,6 @@ const TextColorInput = forwardRef<HTMLInputElement, ColorInputProps>(
         setDraft(value)
       }
     }, [value])
-
-    const formatNumber = (n: number) => (decimals != null ? n.toFixed(decimals) : String(Math.round(n)))
-
-    const commitNumber = (n: number) => {
-      let bounded = n
-      if (wrap && min != null && max != null) {
-        const range = max - min
-        bounded = ((((bounded - min) % range) + range) % range) + min
-      } else {
-        if (min != null) {
-          bounded = Math.max(min, bounded)
-        }
-        if (max != null) {
-          bounded = Math.min(max, bounded)
-        }
-      }
-      const formatted = formatNumber(bounded)
-      const withSuffix = hasPercent ? `${formatted}%` : formatted
-      setDraft(withSuffix)
-      onCommit(withSuffix)
-    }
-
-    const nudge = (direction: 1 | -1, shift: boolean) => {
-      const baseStep = shift ? (nudgeShiftStep ?? 10) : (nudgeStep ?? 1)
-      const cur = Number.parseFloat(draft.replace('%', ''))
-      if (Number.isNaN(cur)) {
-        return
-      }
-      commitNumber(cur + direction * baseStep)
-    }
 
     return (
       <div
@@ -1203,12 +1137,7 @@ const TextColorInput = forwardRef<HTMLInputElement, ColorInputProps>(
           onBlur={() => {
             interactingRef.current = false
             if (draft !== value) {
-              const numeric = Number.parseFloat(draft.replace('%', ''))
-              if (!Number.isNaN(numeric) && (min != null || max != null)) {
-                commitNumber(numeric)
-              } else {
-                onCommit(draft)
-              }
+              onCommit(draft)
             } else {
               setDraft(value)
             }
@@ -1224,12 +1153,6 @@ const TextColorInput = forwardRef<HTMLInputElement, ColorInputProps>(
             } else if (e.key === 'Escape') {
               setDraft(value)
               ;(e.currentTarget as HTMLInputElement).blur()
-            } else if (
-              (nudgeStep != null || nudgeShiftStep != null) &&
-              (e.key === 'ArrowUp' || e.key === 'ArrowDown')
-            ) {
-              e.preventDefault()
-              nudge(e.key === 'ArrowUp' ? 1 : -1, e.shiftKey)
             }
           }}
           ref={ref}
@@ -1470,7 +1393,6 @@ interface EyeDropperGlobal {
 function EyeDropperButton({ onPick }: { onPick: (hex: string) => void }) {
   const [supported, setSupported] = useState(false)
   const shape = useShape()
-  const PipetteIcon = useIcon('pipette')
 
   useEffect(() => {
     setSupported(typeof window !== 'undefined' && 'EyeDropper' in window)
@@ -1501,7 +1423,7 @@ function EyeDropperButton({ onPick }: { onPick: (hex: string) => void }) {
       onClick={handleClick}
       type="button"
     >
-      <PipetteIcon size={16} strokeWidth={1.5} />
+      <Pipette size={16} strokeWidth={1.5} />
     </button>
   )
 }
@@ -1768,25 +1690,7 @@ const ColorPicker = forwardRef<HTMLDivElement, ColorPickerProps>(
       [hsv.h, currentFormat, isControlled, onValueChange]
     )
 
-    const handleSwatchPick = useCallback(
-      (sw: string) => {
-        handleHexCommit(sw)
-      },
-      [handleHexCommit]
-    )
-
-    const handleEyedrop = useCallback(
-      (hex: string) => {
-        handleHexCommit(hex)
-      },
-      [handleHexCommit]
-    )
-
-    const solidHueRgb = useMemo(() => hsvToRgb(hsv.h, hsv.s, hsv.v), [hsv.h, hsv.s, hsv.v])
-    const solidR = Math.round(solidHueRgb.r)
-    const solidG = Math.round(solidHueRgb.g)
-    const solidB = Math.round(solidHueRgb.b)
-    const solidColorString = `rgb(${solidR}, ${solidG}, ${solidB})`
+    const solidColorString = `rgb(${parsed.r}, ${parsed.g}, ${parsed.b})`
     const shape = useShape()
     const substrate = useSurface()
     // The picker panel uses bg-card (surface-3) by default; when wrapped in
@@ -1816,10 +1720,10 @@ const ColorPicker = forwardRef<HTMLDivElement, ColorPickerProps>(
             <AlphaSlider
               a={hsv.a}
               onChange={(a) => updateHsv({ a })}
-              solidB={solidB}
+              solidB={parsed.b}
               solidColor={solidColorString}
-              solidG={solidG}
-              solidR={solidR}
+              solidG={parsed.g}
+              solidR={parsed.r}
             />
           </div>
 
@@ -1830,7 +1734,7 @@ const ColorPicker = forwardRef<HTMLDivElement, ColorPickerProps>(
               open={formatOpen}
               value={currentFormat}
             />
-            {!hideEyedropper && <EyeDropperButton onPick={handleEyedrop} />}
+            {!hideEyedropper && <EyeDropperButton onPick={handleHexCommit} />}
           </div>
 
           <ColorInputsRow
@@ -1907,7 +1811,7 @@ const ColorPicker = forwardRef<HTMLDivElement, ColorPickerProps>(
           />
 
           {swatches && swatches.length > 0 && (
-            <SwatchStrip current={parsed.hex} onPick={handleSwatchPick} swatches={swatches} />
+            <SwatchStrip current={parsed.hex} onPick={handleHexCommit} swatches={swatches} />
           )}
         </div>
       </SurfaceProvider>
@@ -2144,19 +2048,10 @@ function AlphaInput({ value, onCommit }: { value: number; onCommit: (n: number) 
   )
 }
 
-// ---------------------------------------------------------------------------
 // ColorPickerPopover (trigger button + popover panel)
-//
-// Built on Base UI's Popover primitive, which owns positioning (anchor
-// tracking + collision flipping — the old version placed the panel at a
-// captured rect and could overflow the viewport bottom), dismissal (outside
-// press, focus-out, Escape only while focus is relevant), and focus
-// management (focus moves into the panel on open and restores to the trigger
-// on close). The spring open/close animation stays via the actionsRef
-// deferred-unmount pattern (same as select.tsx) — the previous conditional
-// portal unmounted the AnimatePresence container itself, so the exit
-// animation never played.
-// ---------------------------------------------------------------------------
+// Built on Base UI's Popover primitive (positioning, dismissal, focus
+// management). Uses actionsRef deferred unmount so AnimatePresence exit
+// animations complete before the portal unmounts.
 
 const ColorPickerPopover = forwardRef<HTMLDivElement, ColorPickerPopoverProps>(
   (
@@ -2197,15 +2092,12 @@ const ColorPickerPopover = forwardRef<HTMLDivElement, ColorPickerPopoverProps>(
     const [internalValue, setInternalValue] = useState(pickerProps.value ?? pickerProps.defaultValue ?? '#6B97FF')
     const currentValue = isControlled ? (pickerProps.value as string) : internalValue
 
-    const handleValueChange = useCallback(
-      (v: string, parsed: ParsedColor) => {
-        if (!isControlled) {
-          setInternalValue(v)
-        }
-        pickerProps.onValueChange?.(v, parsed)
-      },
-      [isControlled, pickerProps]
-    )
+    const handleValueChange = (v: string, parsed: ParsedColor) => {
+      if (!isControlled) {
+        setInternalValue(v)
+      }
+      pickerProps.onValueChange?.(v, parsed)
+    }
 
     // Release Base UI's deferred unmount once the exit tween has played.
     // onAnimationComplete on the motion.div is the primary signal; this
@@ -2220,7 +2112,6 @@ const ColorPickerPopover = forwardRef<HTMLDivElement, ColorPickerPopoverProps>(
       return () => clearTimeout(id)
     }, [open])
 
-    const XIcon = useIcon('x')
     const parsed = useMemo(() => parseColor(currentValue), [currentValue])
     const swatchColor = parsed ? rgbToHexStr(parsed.r, parsed.g, parsed.b, parsed.a) : currentValue
     const valueLabel = parsed
@@ -2271,7 +2162,7 @@ const ColorPickerPopover = forwardRef<HTMLDivElement, ColorPickerPopoverProps>(
                 role="button"
                 tabIndex={0}
               >
-                <XIcon size={14} strokeWidth={1.5} />
+                <X size={14} strokeWidth={1.5} />
               </span>
             )}
           </Popover.Trigger>

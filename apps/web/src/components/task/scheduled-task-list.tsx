@@ -51,10 +51,6 @@ export function ScheduledTaskList() {
 
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null)
 
-  const handleDelete = (id: string) => {
-    setDeleteConfirmId(id)
-  }
-
   const confirmDelete = () => {
     if (deleteConfirmId) {
       deleteMutation.mutate(deleteConfirmId)
@@ -183,7 +179,7 @@ export function ScheduledTaskList() {
                     <Edit className="size-4" />
                   </Button>
                   <Button
-                    onClick={() => handleDelete(task.id)}
+                    onClick={() => setDeleteConfirmId(task.id)}
                     size="icon"
                     title={t('common:delete', { defaultValue: 'Delete' })}
                     variant="ghost"

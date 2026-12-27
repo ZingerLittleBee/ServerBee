@@ -29,7 +29,6 @@ export function RenameDialog({ serverId, entry, open, onClose, onRenamed }: Rena
           entry={entry}
           key={entry.path}
           onClose={onClose}
-          onOpenChange={handleOpenChange}
           onRenamed={onRenamed}
           serverId={serverId}
         />
@@ -41,13 +40,11 @@ export function RenameDialog({ serverId, entry, open, onClose, onRenamed }: Rena
 function RenameDialogContent({
   entry,
   onClose,
-  onOpenChange,
   onRenamed,
   serverId
 }: {
   entry: FileEntry
   onClose: () => void
-  onOpenChange: (isOpen: boolean) => void
   onRenamed?: (oldPath: string, newPath: string) => void
   serverId: string
 }) {
@@ -95,7 +92,7 @@ function RenameDialogContent({
           value={newName}
         />
         <DialogFooter>
-          <Button onClick={() => onOpenChange(false)} type="button" variant="outline">
+          <Button onClick={onClose} type="button" variant="outline">
             {t('cancel')}
           </Button>
           <Button disabled={newName.trim().length === 0 || moveMutation.isPending} type="submit">

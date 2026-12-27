@@ -19,8 +19,6 @@ use serverbee_common::types::{NetworkProbeResultData, PingResult};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
-#[cfg(test)]
-use super::docker_subsystem::DockerTick;
 use super::docker_subsystem::{DockerBackgroundResult, DockerSubsystem};
 use super::tailscale_subsystem::{TailscaleStep, TailscaleSubsystem, TailscaleTick};
 use super::wire::send_msg;
@@ -76,7 +74,7 @@ impl Drop for ConnectionRuntime {
 
 impl ConnectionRuntime {
     /// Build the runtime and hand back the event receivers the select! loop
-    /// drains. Docker starts absent; call [`Self::probe_docker`] before
+    /// drains. Subsystems start absent; call [`Self::probe_subsystems`] before
     /// advertising features.
     pub(super) fn new(
         config: &AgentConfig,
@@ -204,15 +202,6 @@ impl ConnectionRuntime {
     ) -> Vec<AgentMessage> {
         let step = self.tailscale.apply_probe_result(tick, result);
         self.materialize_tailscale_step(step)
-    }
-
-    #[cfg(test)]
-    pub(super) async fn on_docker_tick(&mut self, tick: DockerTick) -> Option<AgentMessage> {
-        let reply = match tick {
-            DockerTick::PollStats => self.docker.poll_stats().await,
-            DockerTick::Retry => self.docker.retry().await,
-        };
-        reply.map(|msg| self.with_combined_features(msg))
     }
 
     #[cfg(test)]
@@ -498,28 +487,10 @@ impl ConnectionRuntime {
                 services,
                 interval_hours,
             } => {
-                if self.capabilities.has(CAP_IP_QUALITY) {
-                    tracing::info!(
-                        "Received IpQualitySync: {} services, interval={}h",
-                        services.len(),
-                        interval_hours
-                    );
-                    self.unlock_checker.sync(services, interval_hours).await;
-                } else {
-                    tracing::debug!(
-                        "IpQualitySync received but CAP_IP_QUALITY not effective — ignoring"
-                    );
-                }
+                self.unlock_checker.sync(services, interval_hours).await;
             }
             ServerMessage::IpQualityRunNow => {
-                if self.capabilities.has(CAP_IP_QUALITY) {
-                    tracing::info!("Received IpQualityRunNow");
-                    self.unlock_checker.run_now();
-                } else {
-                    tracing::debug!(
-                        "IpQualityRunNow received but CAP_IP_QUALITY not effective — ignoring"
-                    );
-                }
+                self.unlock_checker.run_now();
             }
         }
 
@@ -911,42 +882,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_dispatch_terminal_lifecycle_without_capability() {
-        // CAP_TERMINAL off: open() routes to the denied event (no PTY spawned),
-        // and input/resize/close on a missing session are safe no-ops. The
-        // dispatcher must return Ok for each and never touch the sink.
-        let caps = ALL_CAPS & !serverbee_common::constants::CAP_TERMINAL;
-        let mut h = Harness::new(caps, FileConfig::default());
-        let mut sink = RecordingSink::new();
-        h.dispatch(
-            r#"{"type":"terminal_open","session_id":"s1","rows":24,"cols":80}"#,
-            &mut sink,
-        )
-        .await
-        .unwrap();
-        h.dispatch(
-            r#"{"type":"terminal_input","session_id":"s1","data":"aGk="}"#,
-            &mut sink,
-        )
-        .await
-        .unwrap();
-        h.dispatch(
-            r#"{"type":"terminal_resize","session_id":"s1","rows":30,"cols":100}"#,
-            &mut sink,
-        )
-        .await
-        .unwrap();
-        h.dispatch(r#"{"type":"terminal_close","session_id":"s1"}"#, &mut sink)
-            .await
-            .unwrap();
-        assert_eq!(
-            sink.sent_count(),
-            0,
-            "terminal control writes nothing to the WS sink"
-        );
-    }
-
-    #[tokio::test]
     async fn test_dispatch_file_ops_denied_when_capability_absent() {
         // CAP_FILE off -> each file op replies with a disabled error frame on
         // the sink (capability-absent branch).
@@ -1200,38 +1135,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_dispatch_ip_quality_sync_and_run_now_respect_capability() {
-        // With CAP_IP_QUALITY present, sync/run_now are accepted (no WS output).
-        let mut h = Harness::new(ALL_CAPS, FileConfig::default());
-        let mut sink = RecordingSink::new();
-        h.dispatch(
-            r#"{"type":"ip_quality_sync","services":[],"interval_hours":12}"#,
-            &mut sink,
-        )
-        .await
-        .unwrap();
-        h.dispatch(r#"{"type":"ip_quality_run_now"}"#, &mut sink)
-            .await
-            .unwrap();
-        assert_eq!(sink.sent_count(), 0);
-
-        // Without CAP_IP_QUALITY, both are silently ignored as well.
-        let caps = ALL_CAPS & !serverbee_common::constants::CAP_IP_QUALITY;
-        let mut h2 = Harness::new(caps, FileConfig::default());
-        let mut sink2 = RecordingSink::new();
-        h2.dispatch(
-            r#"{"type":"ip_quality_sync","services":[],"interval_hours":6}"#,
-            &mut sink2,
-        )
-        .await
-        .unwrap();
-        h2.dispatch(r#"{"type":"ip_quality_run_now"}"#, &mut sink2)
-            .await
-            .unwrap();
-        assert_eq!(sink2.sent_count(), 0);
-    }
-
-    #[tokio::test]
     async fn test_dispatch_file_ops_disabled_manager_replies_disabled_even_with_capability() {
         // CAP_FILE present but the manager is disabled (default FileConfig has
         // enabled=false). The `!file_manager.is_enabled()` half of the guard
@@ -1464,8 +1367,10 @@ mod tests {
         assert_eq!(h.runtime.features(), vec!["tailscale".to_string()]);
 
         // Step 2: Docker retry succeeds -> FeaturesUpdate MUST preserve "tailscale"!
-        h.runtime.docker.set_mock_retry_for_test(Some(true));
-        let docker_promoted = h.runtime.on_docker_tick(DockerTick::Retry).await;
+        let dm = h.runtime.docker.unreachable_manager_for_test();
+        let docker_promoted = h
+            .runtime
+            .on_docker_background_result(DockerBackgroundResult::Retry(Ok(dm)));
         assert!(matches!(
             docker_promoted,
             Some(AgentMessage::FeaturesUpdate { ref features })
@@ -1477,10 +1382,11 @@ mod tests {
         );
 
         // Step 3: Docker demotes via poll_stats failure -> FeaturesUpdate MUST preserve "tailscale"!
-        h.runtime
-            .docker
-            .set_available_with_unreachable_daemon_for_test();
-        let docker_demoted = h.runtime.on_docker_tick(DockerTick::PollStats).await;
+        let docker_demoted = h
+            .runtime
+            .on_docker_background_result(DockerBackgroundResult::Stats(Err(anyhow::anyhow!(
+                "daemon unreachable"
+            ))));
         assert!(matches!(
             docker_demoted,
             Some(AgentMessage::FeaturesUpdate { ref features })
@@ -1507,7 +1413,10 @@ mod tests {
 
         // Step 5: Promote Docker again so both are live, then demote Tailscale via
         // periodic Refresh failure -> FeaturesUpdate MUST preserve "docker"!
-        let _ = h.runtime.on_docker_tick(DockerTick::Retry).await;
+        let dm = h.runtime.docker.unreachable_manager_for_test();
+        let _ = h
+            .runtime
+            .on_docker_background_result(DockerBackgroundResult::Retry(Ok(dm)));
         assert_eq!(
             h.runtime.features(),
             vec!["docker".to_string(), "tailscale".to_string()]

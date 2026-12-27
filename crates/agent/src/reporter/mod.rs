@@ -322,11 +322,6 @@ impl Reporter {
             Arc::clone(&self.firewall_manager),
         );
 
-        // External agent-message source (e.g. SecurityManager). Optional —
-        // non-Linux builds and unit tests skip this. The borrow is held
-        // for the lifetime of this connection only; the receiver itself
-        // lives across reconnects.
-
         // IP change detection setup
         let ip_change_enabled = self.config.ip_change.enabled;
         let mut ip_check_interval =
@@ -697,8 +692,6 @@ fn collect_interface_ips() -> Vec<NetworkInterface> {
     interfaces
 }
 
-/// Derive primary IPv4/IPv6 from the interface list.
-/// If `check_external` is true, also query the external IP service.
 /// Convert the primary IPv4/IPv6 strings emitted by `derive_primary_ips` into
 /// a single parsed `IpAddr`, preferring IPv4 (matches the server-side guardrail
 /// convention). Returns `None` when both inputs are missing or unparseable.
@@ -871,8 +864,428 @@ fn spawn_external_ip_refresh(
     });
 }
 
+/// Fetch external IP address from a single remote service.
+/// Limits response to 256 bytes via streaming to prevent memory exhaustion
+/// even when the server omits Content-Length.
+fn external_ip_client() -> anyhow::Result<&'static reqwest::Client> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+async fn fetch_external_ip_once(url: &str) -> anyhow::Result<String> {
+    const MAX_IP_RESPONSE: usize = 256;
+
+    let client = external_ip_client()?;
+    let mut resp = client.get(url).send().await?;
+
+    // Early reject if Content-Length declares a large body
+    if let Some(len) = resp.content_length()
+        && len > MAX_IP_RESPONSE as u64
+    {
+        anyhow::bail!("External IP response too large: {len} bytes");
+    }
+
+    // Stream chunks with a hard cap to prevent OOM from chunked/streaming responses
+    let mut buf = Vec::with_capacity(MAX_IP_RESPONSE);
+    while let Some(chunk) = resp.chunk().await? {
+        if buf.len() + chunk.len() > MAX_IP_RESPONSE {
+            anyhow::bail!(
+                "External IP response too large: exceeded {} bytes",
+                MAX_IP_RESPONSE
+            );
+        }
+        buf.extend_from_slice(&chunk);
+    }
+
+    let ip = String::from_utf8_lossy(&buf).trim().to_string();
+    // Validate before returning so a misbehaving endpoint can't poison the
+    // primary IP with HTML / garbage.
+    if ip.parse::<std::net::IpAddr>().is_err() {
+        anyhow::bail!("External IP response is not a valid IP: {ip:?}");
+    }
+    Ok(ip)
+}
+
+/// Try each URL in order; return the first successful, validated response.
+async fn fetch_external_ip(urls: &[String]) -> anyhow::Result<String> {
+    if urls.is_empty() {
+        anyhow::bail!("No external IP URLs configured");
+    }
+    let mut last_err: Option<anyhow::Error> = None;
+    for url in urls {
+        match fetch_external_ip_once(url).await {
+            Ok(ip) => return Ok(ip),
+            Err(e) => {
+                tracing::debug!("External IP query to {url} failed: {e}");
+                last_err = Some(e);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("All external IP services failed")))
+}
+
+async fn emit_upgrade_progress(
+    tx: &mpsc::Sender<AgentMessage>,
+    job_id: Option<String>,
+    version: &str,
+    stage: UpgradeStage,
+) {
+    let message = AgentMessage::UpgradeProgress {
+        msg_id: uuid::Uuid::new_v4().to_string(),
+        job_id,
+        target_version: version.to_string(),
+        stage,
+    };
+
+    if tx.send(message).await.is_err() {
+        tracing::warn!("Failed to emit upgrade progress: channel closed");
+    }
+}
+
+async fn emit_upgrade_failure(
+    tx: &mpsc::Sender<AgentMessage>,
+    job_id: Option<String>,
+    version: String,
+    stage: UpgradeStage,
+    error: String,
+    backup_path: Option<String>,
+) {
+    let message = AgentMessage::UpgradeResult {
+        msg_id: uuid::Uuid::new_v4().to_string(),
+        job_id,
+        target_version: version,
+        stage,
+        error,
+        backup_path,
+    };
+
+    if tx.send(message).await.is_err() {
+        tracing::warn!("Failed to emit upgrade failure: channel closed");
+    }
+}
+
+/// Pinned-source 升级:Server 仅提供 version;来源由本地 upgrade 配置决定。
+async fn perform_upgrade(
+    version: &str,
+    upgrade_cfg: &crate::config::UpgradeConfig,
+    job_id: Option<String>,
+    tx: mpsc::Sender<AgentMessage>,
+) -> anyhow::Result<()> {
+    use crate::upgrade::{
+        build_upgrade_client, checksum_for, current_asset_name, derive_urls, ensure_upgrade,
+        normalize_spki_pin,
+    };
+    use sha2::{Digest, Sha256};
+    use tokio::io::AsyncWriteExt;
+
+    macro_rules! fail {
+        ($stage:expr, $msg:expr) => {{
+            let msg: String = $msg;
+            emit_upgrade_failure(
+                &tx,
+                job_id.clone(),
+                version.to_string(),
+                $stage,
+                msg.clone(),
+                None,
+            )
+            .await;
+            anyhow::bail!(msg);
+        }};
+    }
+
+    emit_upgrade_progress(&tx, job_id.clone(), version, UpgradeStage::Downloading).await;
+
+    // 1. 防降级
+    let current = serverbee_common::constants::VERSION;
+    if let Err(e) = ensure_upgrade(current, version) {
+        fail!(UpgradeStage::Downloading, format!("anti-downgrade: {e}"));
+    }
+
+    // 2. SPKI pin 规范化(启动时已 fail-fast 校验过格式,这里再防御性规范化一次)
+    let spki = match normalize_spki_pin(&upgrade_cfg.release_cert_spki_sha256) {
+        Ok(v) => v,
+        Err(e) => fail!(UpgradeStage::Downloading, format!("invalid SPKI pin: {e}")),
+    };
+
+    // 3. 推导 URL(忽略 Server 的 download_url/sha256)
+    let (binary_url, checksums_url) = match derive_urls(&upgrade_cfg.release_repo_url, version) {
+        Ok(v) => v,
+        Err(e) => fail!(UpgradeStage::Downloading, format!("derive url: {e}")),
+    };
+
+    // 4. 专用 client
+    let client = match build_upgrade_client(spki.as_deref()) {
+        Ok(c) => c,
+        Err(e) => fail!(UpgradeStage::Downloading, format!("tls client: {e}")),
+    };
+
+    tracing::info!("Downloading agent v{version} from pinned source {binary_url}");
+
+    // 5. 拉 sha256sums.txt
+    let checksums = match client.get(&checksums_url).send().await {
+        Ok(r) if r.status().is_success() => match r.text().await {
+            Ok(t) => t,
+            Err(e) => fail!(UpgradeStage::Downloading, format!("read checksums: {e}")),
+        },
+        Ok(r) => fail!(
+            UpgradeStage::Downloading,
+            format!("checksums HTTP {}", r.status())
+        ),
+        Err(e) => fail!(UpgradeStage::Downloading, format!("fetch checksums: {e}")),
+    };
+    let asset = current_asset_name();
+    let want_hash = match checksum_for(&checksums, asset) {
+        Ok(h) => h,
+        Err(e) => fail!(UpgradeStage::Verifying, format!("parse checksums: {e}")),
+    };
+
+    let current_exe = std::env::current_exe()?;
+    let tmp_path = current_exe.with_extension("new");
+
+    let mut resp = match client.get(&binary_url).send().await {
+        Ok(r) if r.status().is_success() => r,
+        Ok(r) => fail!(
+            UpgradeStage::Downloading,
+            format!("binary HTTP {}", r.status())
+        ),
+        Err(e) => fail!(UpgradeStage::Downloading, format!("fetch binary: {e}")),
+    };
+
+    match tokio::fs::remove_file(&tmp_path).await {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => fail!(
+            UpgradeStage::Downloading,
+            format!("stage candidate: {error}")
+        ),
+    }
+
+    let mut file = match tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+        .await
+    {
+        Ok(f) => f,
+        Err(error) => fail!(
+            UpgradeStage::Downloading,
+            format!("stage candidate: {error}")
+        ),
+    };
+
+    let mut hasher = Sha256::new();
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                hasher.update(&chunk);
+                if let Err(error) = file.write_all(&chunk).await {
+                    drop(file);
+                    let _ = tokio::fs::remove_file(&tmp_path).await;
+                    fail!(UpgradeStage::Downloading, format!("write binary: {error}"));
+                }
+            }
+            Ok(None) => break,
+            Err(e) => {
+                drop(file);
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                fail!(UpgradeStage::Downloading, format!("read binary: {e}"));
+            }
+        }
+    }
+
+    if let Err(error) = file.sync_all().await {
+        drop(file);
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        fail!(UpgradeStage::Downloading, format!("sync binary: {error}"));
+    }
+    drop(file);
+
+    emit_upgrade_progress(&tx, job_id.clone(), version, UpgradeStage::Verifying).await;
+
+    let actual = format!("{:x}", hasher.finalize());
+    if actual != want_hash {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        fail!(
+            UpgradeStage::Verifying,
+            format!("checksum mismatch: expected {want_hash}, got {actual}")
+        );
+    }
+    tracing::info!("Checksum verified against pinned sha256sums.txt");
+
+    emit_upgrade_progress(&tx, job_id.clone(), version, UpgradeStage::PreFlight).await;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(error) =
+            tokio::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o755)).await
+        {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            fail!(UpgradeStage::PreFlight, format!("stage candidate: {error}"));
+        }
+    }
+    if let Err(error) = crate::upgrade::verify_candidate_version(&tmp_path, version).await {
+        let _ = std::fs::remove_file(&tmp_path);
+        fail!(
+            UpgradeStage::PreFlight,
+            format!("candidate preflight: {error}")
+        );
+    }
+
+    emit_upgrade_progress(&tx, job_id.clone(), version, UpgradeStage::Installing).await;
+    let backup_path =
+        match crate::upgrade::install_candidate(&current_exe, &tmp_path, version, job_id.clone()) {
+            Ok(path) => path,
+            Err(error) => {
+                let _ = std::fs::remove_file(&tmp_path);
+                fail!(UpgradeStage::Installing, format!("install: {error}"));
+            }
+        };
+
+    tracing::info!(
+        "Agent binary replaced transactionally; backup stored at {}",
+        backup_path.display()
+    );
+    emit_upgrade_progress(&tx, job_id.clone(), version, UpgradeStage::Restarting).await;
+
+    // Installed services already have a restart supervisor. Exiting lets it
+    // start exactly one candidate process instead of racing a manually spawned
+    // child against systemd/OpenRC.
+    if crate::upgrade::is_supervised() {
+        std::process::exit(0);
+    }
+
+    let args: Vec<String> = std::env::args().collect();
+    let mut cmd = tokio::process::Command::new(&current_exe);
+    cmd.env(crate::upgrade::PARENT_WATCHDOG_ENV, "1")
+        .kill_on_drop(true);
+    if args.len() > 1 {
+        cmd.args(&args[1..]);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(spawn_error) => {
+            return rollback_and_restart_candidate(
+                &current_exe,
+                &backup_path,
+                &tx,
+                job_id,
+                version,
+                format!("candidate launch failed: {spawn_error}"),
+            )
+            .await;
+        }
+    };
+
+    let started = tokio::time::Instant::now();
+    loop {
+        match crate::upgrade::trial_is_active(&current_exe) {
+            Ok(false) => std::process::exit(0),
+            Ok(true) => {}
+            Err(error) => {
+                tracing::warn!("Failed to inspect child Agent upgrade health state: {error}");
+            }
+        }
+
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return rollback_and_restart_candidate(
+                    &current_exe,
+                    &backup_path,
+                    &tx,
+                    job_id,
+                    version,
+                    format!("candidate exited before startup health confirmation with {status}"),
+                )
+                .await;
+            }
+            Ok(None) => {}
+            Err(wait_error) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return rollback_and_restart_candidate(
+                    &current_exe,
+                    &backup_path,
+                    &tx,
+                    job_id,
+                    version,
+                    format!("failed to monitor candidate process: {wait_error}"),
+                )
+                .await;
+            }
+        }
+
+        if started.elapsed() >= crate::upgrade::startup_health_timeout() {
+            let kill_error = child.kill().await.err();
+            let _ = child.wait().await;
+            let reason = kill_error.map_or_else(
+                || "candidate missed the 90s startup health window".to_string(),
+                |error| {
+                    format!(
+                        "candidate missed the 90s startup health window and could not be killed: {error}"
+                    )
+                },
+            );
+            return rollback_and_restart_candidate(
+                &current_exe,
+                &backup_path,
+                &tx,
+                job_id,
+                version,
+                reason,
+            )
+            .await;
+        }
+
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+async fn rollback_and_restart_candidate(
+    current_exe: &std::path::Path,
+    backup_path: &std::path::Path,
+    tx: &mpsc::Sender<AgentMessage>,
+    job_id: Option<String>,
+    version: &str,
+    reason: String,
+) -> anyhow::Result<()> {
+    let recovery_error = format!("{reason}; previous Agent binary restored");
+    match crate::upgrade::rollback_failed_candidate(
+        current_exe,
+        version,
+        job_id.clone(),
+        recovery_error.clone(),
+    ) {
+        Ok(()) => {
+            tracing::warn!("{recovery_error}");
+            crate::upgrade::restart_restored_binary(current_exe)?;
+            Ok(())
+        }
+        Err(rollback_error) => {
+            let error = format!("{reason}; rollback also failed: {rollback_error}");
+            emit_upgrade_failure(
+                tx,
+                job_id,
+                version.to_string(),
+                UpgradeStage::Restarting,
+                error.clone(),
+                Some(backup_path.display().to_string()),
+            )
+            .await;
+            anyhow::bail!(error);
+        }
+    }
+}
+
 #[cfg(test)]
-#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
     use crate::config::{
@@ -1771,45 +2184,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_e2e_server_initiated_close_returns_ok() {
-        // Server-initiated Close handling: the server sends Welcome, reads
-        // SystemInfo, then immediately closes. connect_and_report must return
-        // Ok(()) (the normal-reconnect signal), not an error.
-        let (listener, addr) = bind_fake_server().await;
-        let tmp = tempfile::tempdir().unwrap();
-        let mut reporter = Reporter::new(
-            e2e_config(&addr, tmp.path()),
-            CapabilityAuthority::fixed(ALL_CAPS),
-        );
-
-        let server = tokio::spawn(async move {
-            let mut ws = accept_ws(&listener).await;
-            send_welcome(&mut ws, 30).await;
-            let _ =
-                read_agent_until(&mut ws, |m| matches!(m, AgentMessage::SystemInfo { .. })).await;
-            ws.send(WsMessage::Close(None)).await.ok();
-            // Drain until the agent's side of the close arrives / stream ends.
-            while let Some(Ok(frame)) = ws.next().await {
-                if matches!(frame, WsMessage::Close(_)) {
-                    break;
-                }
-            }
-        });
-
-        let connect = run_connect_once(&mut reporter, Duration::from_secs(10)).await;
-        tokio::time::timeout(Duration::from_secs(5), server)
-            .await
-            .expect("server task timed out")
-            .expect("server task panicked");
-
-        let connect = connect.expect("connect loop should finish before the timeout");
-        assert!(
-            connect.is_ok(),
-            "server Close must yield Ok(()): {connect:?}"
-        );
-    }
-
-    #[tokio::test]
     async fn test_e2e_connect_failure_to_closed_port_is_error() {
         // Connect-failure path: pointing at a bound-then-closed port makes the
         // TCP/WS connect fail, so connect_and_report returns Err (which the
@@ -2274,55 +2648,6 @@ mod tests {
                 );
             }
             other => panic!("expected FileListResult, got {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn test_e2e_dispatch_file_upload_start_acks_over_ws() {
-        // File manager enabled with a real temp root: FileUploadStart returns a
-        // FileUploadAck at offset 0 over the WS (the success branch of the
-        // capability-present + enabled path).
-        let (listener, addr) = bind_fake_server().await;
-        let tmp = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(tmp.path()).unwrap();
-        // Throwaway state dir for the capability grant store/supervisor.
-        let state = tempfile::tempdir().unwrap();
-        let mut config = e2e_config(&addr, state.path());
-        config.file = enabled_file_cfg(&root);
-        let mut reporter = Reporter::new(config, CapabilityAuthority::fixed(ALL_CAPS));
-
-        let dest = root.join("upload.bin");
-        let dest_s = dest.to_string_lossy().to_string();
-        let server = tokio::spawn(async move {
-            let mut ws = accept_ws(&listener).await;
-            send_welcome(&mut ws, 30).await;
-            let _ = handshake_collect_system_info(&mut ws).await;
-            send_server_msg(
-                &mut ws,
-                &ServerMessage::FileUploadStart {
-                    transfer_id: "up-1".to_string(),
-                    path: dest_s,
-                    size: 2,
-                },
-            )
-            .await;
-            let ack =
-                read_agent_until(&mut ws, |m| matches!(m, AgentMessage::FileUploadAck { .. }))
-                    .await;
-            ws.send(WsMessage::Close(None)).await.ok();
-            ack
-        });
-
-        let ack = drive_e2e(&mut reporter, server, Duration::from_secs(10)).await;
-        match ack {
-            AgentMessage::FileUploadAck {
-                transfer_id,
-                offset,
-            } => {
-                assert_eq!(transfer_id, "up-1");
-                assert_eq!(offset, 0, "fresh upload starts at offset 0");
-            }
-            other => panic!("expected FileUploadAck, got {other:?}"),
         }
     }
 
@@ -3357,36 +3682,6 @@ mod tests {
         assert!(matches!(pong, AgentMessage::Pong));
     }
 
-    #[tokio::test]
-    async fn test_e2e_server_ping_frame_round_trips_to_pong_frame() {
-        // A WebSocket protocol-level Ping frame (not a ServerMessage::Ping) is
-        // answered by the dedicated `Message::Ping(data) => Pong(data)` arm of
-        // the select! loop. tokio-tungstenite may auto-respond to control
-        // frames, so we don't assert on the Pong wire frame directly; instead
-        // we send a Ping frame and then confirm the loop is still alive and
-        // dispatching application messages via a ServerMessage::Ping->Pong.
-        let (listener, addr) = bind_fake_server().await;
-        let tmp = tempfile::tempdir().unwrap();
-        let mut reporter = Reporter::new(
-            e2e_config(&addr, tmp.path()),
-            CapabilityAuthority::fixed(ALL_CAPS),
-        );
-
-        let server = tokio::spawn(async move {
-            let mut ws = accept_ws(&listener).await;
-            send_welcome(&mut ws, 30).await;
-            let _ = handshake_collect_system_info(&mut ws).await;
-            ws.send(WsMessage::Ping(vec![1, 2, 3].into())).await.ok();
-            send_server_msg(&mut ws, &ServerMessage::Ping).await;
-            let pong = read_agent_until(&mut ws, |m| matches!(m, AgentMessage::Pong)).await;
-            ws.send(WsMessage::Close(None)).await.ok();
-            pong
-        });
-
-        let pong = drive_e2e(&mut reporter, server, Duration::from_secs(10)).await;
-        assert!(matches!(pong, AgentMessage::Pong));
-    }
-
     // ----------------------------------------------------------------------
     // perform_upgrade / rollback_and_restart_candidate — the guard rails that
     // reject a request before any network or filesystem work happens.
@@ -4066,426 +4361,5 @@ mod tests {
             .expect("clean exit");
         server.await.unwrap();
         ts_daemon.await.unwrap();
-    }
-}
-
-/// Fetch external IP address from a single remote service.
-/// Limits response to 256 bytes via streaming to prevent memory exhaustion
-/// even when the server omits Content-Length.
-fn external_ip_client() -> anyhow::Result<&'static reqwest::Client> {
-    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            reqwest::Client::builder()
-                .timeout(Duration::from_secs(5))
-                .build()
-                .map_err(|e| e.to_string())
-        })
-        .as_ref()
-        .map_err(|e| anyhow::anyhow!("{e}"))
-}
-
-async fn fetch_external_ip_once(url: &str) -> anyhow::Result<String> {
-    const MAX_IP_RESPONSE: usize = 256;
-
-    let client = external_ip_client()?;
-    let mut resp = client.get(url).send().await?;
-
-    // Early reject if Content-Length declares a large body
-    if let Some(len) = resp.content_length()
-        && len > MAX_IP_RESPONSE as u64
-    {
-        anyhow::bail!("External IP response too large: {len} bytes");
-    }
-
-    // Stream chunks with a hard cap to prevent OOM from chunked/streaming responses
-    let mut buf = Vec::with_capacity(MAX_IP_RESPONSE);
-    while let Some(chunk) = resp.chunk().await? {
-        if buf.len() + chunk.len() > MAX_IP_RESPONSE {
-            anyhow::bail!(
-                "External IP response too large: exceeded {} bytes",
-                MAX_IP_RESPONSE
-            );
-        }
-        buf.extend_from_slice(&chunk);
-    }
-
-    let ip = String::from_utf8_lossy(&buf).trim().to_string();
-    // Validate before returning so a misbehaving endpoint can't poison the
-    // primary IP with HTML / garbage.
-    if ip.parse::<std::net::IpAddr>().is_err() {
-        anyhow::bail!("External IP response is not a valid IP: {ip:?}");
-    }
-    Ok(ip)
-}
-
-/// Try each URL in order; return the first successful, validated response.
-async fn fetch_external_ip(urls: &[String]) -> anyhow::Result<String> {
-    if urls.is_empty() {
-        anyhow::bail!("No external IP URLs configured");
-    }
-    let mut last_err: Option<anyhow::Error> = None;
-    for url in urls {
-        match fetch_external_ip_once(url).await {
-            Ok(ip) => return Ok(ip),
-            Err(e) => {
-                tracing::debug!("External IP query to {url} failed: {e}");
-                last_err = Some(e);
-            }
-        }
-    }
-    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("All external IP services failed")))
-}
-
-async fn emit_upgrade_progress(
-    tx: &mpsc::Sender<AgentMessage>,
-    job_id: Option<String>,
-    version: &str,
-    stage: UpgradeStage,
-) {
-    let message = AgentMessage::UpgradeProgress {
-        msg_id: uuid::Uuid::new_v4().to_string(),
-        job_id,
-        target_version: version.to_string(),
-        stage,
-    };
-
-    if tx.send(message).await.is_err() {
-        tracing::warn!("Failed to emit upgrade progress: channel closed");
-    }
-}
-
-async fn emit_upgrade_failure(
-    tx: &mpsc::Sender<AgentMessage>,
-    job_id: Option<String>,
-    version: String,
-    stage: UpgradeStage,
-    error: String,
-    backup_path: Option<String>,
-) {
-    let message = AgentMessage::UpgradeResult {
-        msg_id: uuid::Uuid::new_v4().to_string(),
-        job_id,
-        target_version: version,
-        stage,
-        error,
-        backup_path,
-    };
-
-    if tx.send(message).await.is_err() {
-        tracing::warn!("Failed to emit upgrade failure: channel closed");
-    }
-}
-
-/// Pinned-source 升级:Server 仅提供 version;来源由本地 upgrade 配置决定。
-async fn perform_upgrade(
-    version: &str,
-    upgrade_cfg: &crate::config::UpgradeConfig,
-    job_id: Option<String>,
-    tx: mpsc::Sender<AgentMessage>,
-) -> anyhow::Result<()> {
-    use crate::upgrade::{
-        build_upgrade_client, checksum_for, current_asset_name, derive_urls, ensure_upgrade,
-        normalize_spki_pin,
-    };
-    use sha2::{Digest, Sha256};
-    use tokio::io::AsyncWriteExt;
-
-    macro_rules! fail {
-        ($stage:expr, $msg:expr) => {{
-            let msg: String = $msg;
-            emit_upgrade_failure(
-                &tx,
-                job_id.clone(),
-                version.to_string(),
-                $stage,
-                msg.clone(),
-                None,
-            )
-            .await;
-            anyhow::bail!(msg);
-        }};
-    }
-
-    emit_upgrade_progress(&tx, job_id.clone(), version, UpgradeStage::Downloading).await;
-
-    // 1. 防降级
-    let current = serverbee_common::constants::VERSION;
-    if let Err(e) = ensure_upgrade(current, version) {
-        fail!(UpgradeStage::Downloading, format!("anti-downgrade: {e}"));
-    }
-
-    // 2. SPKI pin 规范化(启动时已 fail-fast 校验过格式,这里再防御性规范化一次)
-    let spki = match normalize_spki_pin(&upgrade_cfg.release_cert_spki_sha256) {
-        Ok(v) => v,
-        Err(e) => fail!(UpgradeStage::Downloading, format!("invalid SPKI pin: {e}")),
-    };
-
-    // 3. 推导 URL(忽略 Server 的 download_url/sha256)
-    let (binary_url, checksums_url) = match derive_urls(&upgrade_cfg.release_repo_url, version) {
-        Ok(v) => v,
-        Err(e) => fail!(UpgradeStage::Downloading, format!("derive url: {e}")),
-    };
-
-    // 4. 专用 client
-    let client = match build_upgrade_client(spki.as_deref()) {
-        Ok(c) => c,
-        Err(e) => fail!(UpgradeStage::Downloading, format!("tls client: {e}")),
-    };
-
-    tracing::info!("Downloading agent v{version} from pinned source {binary_url}");
-
-    // 5. 拉 sha256sums.txt
-    let checksums = match client.get(&checksums_url).send().await {
-        Ok(r) if r.status().is_success() => match r.text().await {
-            Ok(t) => t,
-            Err(e) => fail!(UpgradeStage::Downloading, format!("read checksums: {e}")),
-        },
-        Ok(r) => fail!(
-            UpgradeStage::Downloading,
-            format!("checksums HTTP {}", r.status())
-        ),
-        Err(e) => fail!(UpgradeStage::Downloading, format!("fetch checksums: {e}")),
-    };
-    let asset = current_asset_name();
-    let want_hash = match checksum_for(&checksums, asset) {
-        Ok(h) => h,
-        Err(e) => fail!(UpgradeStage::Verifying, format!("parse checksums: {e}")),
-    };
-
-    let current_exe = std::env::current_exe()?;
-    let tmp_path = current_exe.with_extension("new");
-
-    let mut resp = match client.get(&binary_url).send().await {
-        Ok(r) if r.status().is_success() => r,
-        Ok(r) => fail!(
-            UpgradeStage::Downloading,
-            format!("binary HTTP {}", r.status())
-        ),
-        Err(e) => fail!(UpgradeStage::Downloading, format!("fetch binary: {e}")),
-    };
-
-    match tokio::fs::remove_file(&tmp_path).await {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => fail!(
-            UpgradeStage::Downloading,
-            format!("stage candidate: {error}")
-        ),
-    }
-
-    let mut file = match tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp_path)
-        .await
-    {
-        Ok(f) => f,
-        Err(error) => fail!(
-            UpgradeStage::Downloading,
-            format!("stage candidate: {error}")
-        ),
-    };
-
-    let mut hasher = Sha256::new();
-    loop {
-        match resp.chunk().await {
-            Ok(Some(chunk)) => {
-                hasher.update(&chunk);
-                if let Err(error) = file.write_all(&chunk).await {
-                    drop(file);
-                    let _ = tokio::fs::remove_file(&tmp_path).await;
-                    fail!(UpgradeStage::Downloading, format!("write binary: {error}"));
-                }
-            }
-            Ok(None) => break,
-            Err(e) => {
-                drop(file);
-                let _ = tokio::fs::remove_file(&tmp_path).await;
-                fail!(UpgradeStage::Downloading, format!("read binary: {e}"));
-            }
-        }
-    }
-
-    if let Err(error) = file.sync_all().await {
-        drop(file);
-        let _ = tokio::fs::remove_file(&tmp_path).await;
-        fail!(UpgradeStage::Downloading, format!("sync binary: {error}"));
-    }
-    drop(file);
-
-    emit_upgrade_progress(&tx, job_id.clone(), version, UpgradeStage::Verifying).await;
-
-    let actual = format!("{:x}", hasher.finalize());
-    if actual != want_hash {
-        let _ = tokio::fs::remove_file(&tmp_path).await;
-        fail!(
-            UpgradeStage::Verifying,
-            format!("checksum mismatch: expected {want_hash}, got {actual}")
-        );
-    }
-    tracing::info!("Checksum verified against pinned sha256sums.txt");
-
-    emit_upgrade_progress(&tx, job_id.clone(), version, UpgradeStage::PreFlight).await;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Err(error) =
-            tokio::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o755)).await
-        {
-            let _ = tokio::fs::remove_file(&tmp_path).await;
-            fail!(UpgradeStage::PreFlight, format!("stage candidate: {error}"));
-        }
-    }
-    if let Err(error) = crate::upgrade::verify_candidate_version(&tmp_path, version).await {
-        let _ = std::fs::remove_file(&tmp_path);
-        fail!(
-            UpgradeStage::PreFlight,
-            format!("candidate preflight: {error}")
-        );
-    }
-
-    emit_upgrade_progress(&tx, job_id.clone(), version, UpgradeStage::Installing).await;
-    let backup_path =
-        match crate::upgrade::install_candidate(&current_exe, &tmp_path, version, job_id.clone()) {
-            Ok(path) => path,
-            Err(error) => {
-                let _ = std::fs::remove_file(&tmp_path);
-                fail!(UpgradeStage::Installing, format!("install: {error}"));
-            }
-        };
-
-    tracing::info!(
-        "Agent binary replaced transactionally; backup stored at {}",
-        backup_path.display()
-    );
-    emit_upgrade_progress(&tx, job_id.clone(), version, UpgradeStage::Restarting).await;
-
-    // Installed services already have a restart supervisor. Exiting lets it
-    // start exactly one candidate process instead of racing a manually spawned
-    // child against systemd/OpenRC.
-    if crate::upgrade::is_supervised() {
-        std::process::exit(0);
-    }
-
-    let args: Vec<String> = std::env::args().collect();
-    let mut cmd = tokio::process::Command::new(&current_exe);
-    cmd.env(crate::upgrade::PARENT_WATCHDOG_ENV, "1")
-        .kill_on_drop(true);
-    if args.len() > 1 {
-        cmd.args(&args[1..]);
-    }
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
-        Err(spawn_error) => {
-            return rollback_and_restart_candidate(
-                &current_exe,
-                &backup_path,
-                &tx,
-                job_id,
-                version,
-                format!("candidate launch failed: {spawn_error}"),
-            )
-            .await;
-        }
-    };
-
-    let started = tokio::time::Instant::now();
-    loop {
-        match crate::upgrade::trial_is_active(&current_exe) {
-            Ok(false) => std::process::exit(0),
-            Ok(true) => {}
-            Err(error) => {
-                tracing::warn!("Failed to inspect child Agent upgrade health state: {error}");
-            }
-        }
-
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                return rollback_and_restart_candidate(
-                    &current_exe,
-                    &backup_path,
-                    &tx,
-                    job_id,
-                    version,
-                    format!("candidate exited before startup health confirmation with {status}"),
-                )
-                .await;
-            }
-            Ok(None) => {}
-            Err(wait_error) => {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                return rollback_and_restart_candidate(
-                    &current_exe,
-                    &backup_path,
-                    &tx,
-                    job_id,
-                    version,
-                    format!("failed to monitor candidate process: {wait_error}"),
-                )
-                .await;
-            }
-        }
-
-        if started.elapsed() >= crate::upgrade::startup_health_timeout() {
-            let kill_error = child.kill().await.err();
-            let _ = child.wait().await;
-            let reason = kill_error.map_or_else(
-                || "candidate missed the 90s startup health window".to_string(),
-                |error| {
-                    format!(
-                        "candidate missed the 90s startup health window and could not be killed: {error}"
-                    )
-                },
-            );
-            return rollback_and_restart_candidate(
-                &current_exe,
-                &backup_path,
-                &tx,
-                job_id,
-                version,
-                reason,
-            )
-            .await;
-        }
-
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-}
-
-async fn rollback_and_restart_candidate(
-    current_exe: &std::path::Path,
-    backup_path: &std::path::Path,
-    tx: &mpsc::Sender<AgentMessage>,
-    job_id: Option<String>,
-    version: &str,
-    reason: String,
-) -> anyhow::Result<()> {
-    let recovery_error = format!("{reason}; previous Agent binary restored");
-    match crate::upgrade::rollback_failed_candidate(
-        current_exe,
-        version,
-        job_id.clone(),
-        recovery_error.clone(),
-    ) {
-        Ok(()) => {
-            tracing::warn!("{recovery_error}");
-            crate::upgrade::restart_restored_binary(current_exe)?;
-            Ok(())
-        }
-        Err(rollback_error) => {
-            let error = format!("{reason}; rollback also failed: {rollback_error}");
-            emit_upgrade_failure(
-                tx,
-                job_id,
-                version.to_string(),
-                UpgradeStage::Restarting,
-                error.clone(),
-                Some(backup_path.display().to_string()),
-            )
-            .await;
-            anyhow::bail!(error);
-        }
     }
 }

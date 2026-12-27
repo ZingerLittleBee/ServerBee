@@ -25,17 +25,8 @@ async fn start_test_server() -> (String, std::sync::Arc<AppState>, tempfile::Tem
     (base_url, state, tmp)
 }
 
-fn anon_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()
-        .expect("client")
-}
-
 /// Insert a `servers` row directly. We do not go through the full
 /// agent-register flow because we want full control over `ipv4`/`ipv6`/etc.
-/// for the redaction tests; this helper is reused across the public-status
-/// integration suite.
 pub(crate) async fn insert_server(
     db: &sea_orm::DatabaseConnection,
     id: &str,
@@ -92,8 +83,6 @@ pub(crate) async fn insert_server(
     model.insert(db).await.expect("insert server");
 }
 
-/// Configure the singleton status_page row. `enabled` plus all `show_*` flags
-/// default to `true` for convenience; callers override the ones they need.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn configure_status_page(
     db: &sea_orm::DatabaseConnection,
@@ -205,7 +194,10 @@ async fn public_status_endpoints_return_200_when_fully_enabled() {
         },
     );
 
-    let client = anon_client();
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .expect("client");
 
     let now = Utc::now();
     let from = (now - chrono::Duration::hours(1)).to_rfc3339();

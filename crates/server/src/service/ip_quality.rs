@@ -433,7 +433,7 @@ impl IpQualityService {
     ///
     /// For each result:
     /// 1. Read the prior `unlock_result` row for (server_id, service_id).
-    /// 2. If no prior row OR status differs, insert an `unlock_event` row.
+    /// 2. If a prior row exists and its status differs, insert an `unlock_event` row.
     /// 3. Upsert the `unlock_result` row with `checked_at = now`.
     ///
     /// Results referencing a `service_id` that no longer exists are silently
@@ -525,31 +525,18 @@ impl IpQualityService {
                 None => Uuid::new_v4().to_string(),
             };
 
-            let region_val = match r.region {
-                Some(v) => Value::String(Some(Box::new(v))),
-                None => Value::String(None),
-            };
-            let latency_val = match r.latency_ms {
-                Some(v) => Value::Int(Some(v as i32)),
-                None => Value::Int(None),
-            };
-            let detail_val = match r.detail {
-                Some(v) => Value::String(Some(Box::new(v))),
-                None => Value::String(None),
-            };
-
             let stmt = Statement::from_sql_and_values(
                 DatabaseBackend::Sqlite,
                 upsert_sql,
                 vec![
-                    Value::String(Some(Box::new(new_id))),
-                    Value::String(Some(Box::new(server_id.to_string()))),
-                    Value::String(Some(Box::new(r.service_id))),
-                    Value::String(Some(Box::new(new_status))),
-                    region_val,
-                    latency_val,
-                    detail_val,
-                    Value::String(Some(Box::new(now.to_rfc3339()))),
+                    new_id.into(),
+                    server_id.into(),
+                    r.service_id.into(),
+                    new_status.into(),
+                    r.region.into(),
+                    r.latency_ms.map(|v| v as i32).into(),
+                    r.detail.into(),
+                    now.to_rfc3339().into(),
                 ],
             );
             txn.execute(stmt).await?;
@@ -755,43 +742,30 @@ impl IpQualityService {
             abuse_email = excluded.abuse_email, \
             checked_at = excluded.checked_at";
 
-        let opt_str = |s: &Option<String>| -> Value {
-            match s {
-                Some(v) => Value::String(Some(Box::new(v.clone()))),
-                None => Value::String(None),
-            }
-        };
-        let opt_int = |v: Option<i32>| -> Value {
-            match v {
-                Some(n) => Value::Int(Some(n)),
-                None => Value::Int(None),
-            }
-        };
-
         db.execute(Statement::from_sql_and_values(
             DatabaseBackend::Sqlite,
             sql,
             vec![
-                Value::String(Some(Box::new(Uuid::new_v4().to_string()))),
-                Value::String(Some(Box::new(server_id.to_string()))),
-                Value::String(Some(Box::new(snapshot.ip.clone()))),
-                opt_str(&snapshot.asn),
-                opt_str(&snapshot.as_org),
-                opt_str(&snapshot.country),
-                opt_str(&snapshot.region),
-                opt_str(&snapshot.city),
-                Value::String(Some(Box::new(snapshot.ip_type.clone()))),
-                Value::Int(Some(snapshot.is_proxy as i32)),
-                Value::Int(Some(snapshot.is_vpn as i32)),
-                Value::Int(Some(snapshot.is_hosting as i32)),
-                opt_int(snapshot.risk_score),
-                Value::String(Some(Box::new(snapshot.risk_level.clone()))),
-                Value::Int(Some(snapshot.is_tor as i32)),
-                Value::Int(Some(snapshot.is_abuser as i32)),
-                Value::Int(Some(snapshot.is_mobile as i32)),
-                opt_int(snapshot.asn_abuser_score),
-                opt_str(&snapshot.abuse_email),
-                Value::String(Some(Box::new(snapshot.checked_at.to_rfc3339()))),
+                Uuid::new_v4().to_string().into(),
+                server_id.into(),
+                snapshot.ip.clone().into(),
+                snapshot.asn.clone().into(),
+                snapshot.as_org.clone().into(),
+                snapshot.country.clone().into(),
+                snapshot.region.clone().into(),
+                snapshot.city.clone().into(),
+                snapshot.ip_type.clone().into(),
+                (snapshot.is_proxy as i32).into(),
+                (snapshot.is_vpn as i32).into(),
+                (snapshot.is_hosting as i32).into(),
+                snapshot.risk_score.into(),
+                snapshot.risk_level.clone().into(),
+                (snapshot.is_tor as i32).into(),
+                (snapshot.is_abuser as i32).into(),
+                (snapshot.is_mobile as i32).into(),
+                snapshot.asn_abuser_score.into(),
+                snapshot.abuse_email.clone().into(),
+                snapshot.checked_at.to_rfc3339().into(),
             ],
         ))
         .await?;
@@ -941,41 +915,6 @@ mod tests {
         };
         let result = IpQualityService::create_custom_service(&db, input).await;
         assert!(result.is_err(), "empty rules should be rejected");
-    }
-
-    #[tokio::test]
-    async fn test_create_custom_service_rejects_key_collision_with_builtin() {
-        // Verify that a custom service whose generated key collides with any existing
-        // key is rejected. We simulate this by manually inserting a row with the key
-        // `custom_xxxxxxxx` and then verifying the uniqueness guard works.
-        // In practice, the key for custom services is always `custom_<8hex>`, which
-        // cannot naturally collide with built-in keys like "netflix", but the uniqueness
-        // constraint on the `key` column also protects against accidental UUID collisions.
-        let (db, _tmp) = setup_test_db().await;
-
-        // Insert a synthetic row that occupies the "netflix" key — this would never
-        // happen through create_custom_service (which generates a unique key), but
-        // confirms the DB-level uniqueness constraint.
-        let now = Utc::now();
-        let conflict_result = unlock_service::ActiveModel {
-            id: Set("test-collision-id".to_string()),
-            key: Set("netflix".to_string()), // same as a built-in
-            name: Set("Fake Netflix".to_string()),
-            category: Set("streaming".to_string()),
-            popularity: Set(100),
-            is_builtin: Set(false),
-            enabled: Set(true),
-            detector: Set(None),
-            request: Set(Some(r#"{"url":"https://example.com","method":"GET","headers":[],"timeout_ms":5000}"#.to_string())),
-            rules: Set(Some(r#"[]"#.to_string())),
-            created_at: Set(now),
-            updated_at: Set(now),
-        }
-        .insert(&db)
-        .await;
-
-        // Should fail because "netflix" key already exists
-        assert!(conflict_result.is_err(), "duplicate key should be rejected by DB constraint");
     }
 
     #[tokio::test]

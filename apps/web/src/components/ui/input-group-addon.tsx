@@ -3,7 +3,7 @@
 import type { VariantProps } from 'class-variance-authority'
 import type * as React from 'react'
 import { cn } from '@/lib/utils'
-import { inputGroupAddonVariants, isElement } from './input-group-utils'
+import { inputGroupAddonVariants } from './input-group-utils'
 
 export function InputGroupAddon({
   className,
@@ -16,7 +16,7 @@ export function InputGroupAddon({
       data-align={align}
       data-slot="input-group-addon"
       onPointerDown={(e) => {
-        if (isElement(e.target) && e.target.closest('button')) {
+        if (e.target instanceof Element && e.target.closest('button')) {
           return
         }
         e.currentTarget.parentElement?.querySelector('input')?.focus()

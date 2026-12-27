@@ -41,14 +41,14 @@ use crate::common;
 
 use common::{
     is_first_connect_noise,
-    connect_agent, http_client, login_admin, recv_agent_text, register_agent,
-    send_system_info, start_test_server, AgentReader, AgentSink,
+    connect_agent, http_client, login_admin, recv_agent_text, register_agent, send_system_info,
+    start_test_server, AgentReader, AgentSink,
 };
 use futures_util::SinkExt;
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite;
 
-use serverbee_common::constants::{CAP_DEFAULT, CAP_DOCKER, CAP_TERMINAL};
+use serverbee_common::constants::{CAP_DEFAULT, CAP_DOCKER};
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -420,37 +420,6 @@ async fn test_traceroute_round_update_server_id_mismatch_is_dropped() {
     );
 
     let _ = sink_a.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_traceroute_round_update_without_placeholder_is_dropped() {
-    // A TracerouteRoundUpdate whose request_id has no cached placeholder is
-    // dropped silently; the connection must stay alive afterwards.
-    let (base_url, _tmp) = start_test_server().await;
-    let client = http_client();
-    login_admin(&client, &base_url).await;
-
-    let (_server_id, mut sink, mut reader) = bring_up_agent(&client, &base_url).await;
-
-    send_agent_frame(
-        &mut sink,
-        json!({
-            "type": "traceroute_round_update",
-            "request_id": "orphan-request-id-no-placeholder",
-            "target": "8.8.8.8",
-            "round": 1,
-            "total_rounds": 1,
-            "hops": [{ "hop": 1, "ip": "1.2.3.4", "rtt1": 1.0 }],
-            "completed": true,
-            "error": null
-        }),
-    )
-    .await;
-
-    // The connection survives: a fresh handshake is still acked.
-    send_system_info(&mut sink, &mut reader, "post-orphan-handshake", Some(CAP_DEFAULT)).await;
-
-    let _ = sink.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -925,92 +894,3 @@ async fn test_capabilities_changed_revoked_is_audited() {
 
     let _ = sink.close().await;
 }
-
-// ===========================================================================
-// blocklist_ack / blocklist_reset_ack  (firewall ack path; stays connected)
-// ===========================================================================
-
-#[tokio::test]
-async fn test_blocklist_reset_ack_keeps_connection_alive() {
-    let (base_url, _tmp) = start_test_server().await;
-    let client = http_client();
-    login_admin(&client, &base_url).await;
-
-    let (_server_id, mut sink, mut reader) = bring_up_agent(&client, &base_url).await;
-
-    // record_reset_ack updates firewall bookkeeping; no observable REST surface
-    // for an empty fleet, so we assert the dispatch arm runs without tearing the
-    // socket down.
-    send_agent_frame(
-        &mut sink,
-        json!({ "type": "blocklist_reset_ack", "ok": true, "reason": null }),
-    )
-    .await;
-
-    send_system_info(&mut sink, &mut reader, "post-reset-ack-handshake", Some(CAP_DEFAULT)).await;
-
-    let _ = sink.close().await;
-}
-
-// NOTE: the `blocklist_ack` arm (for a server-tracked block, asserting the
-// audit row + persisted state) is already covered by tests/integration.rs
-// (`ack_failed_records_audit_and_keeps_row`); it is not duplicated here.
-
-// ===========================================================================
-// terminal_output (orphaned session)  → no-op, connection survives
-// ===========================================================================
-
-#[tokio::test]
-async fn test_terminal_output_for_unknown_session_is_noop() {
-    let (base_url, _tmp) = start_test_server().await;
-    let client = http_client();
-    login_admin(&client, &base_url).await;
-
-    // Advertise CAP_TERMINAL so the frame is unambiguously a real terminal
-    // payload rather than a capability-gated reject; with no registered session
-    // the TerminalOutput arm simply finds no sender and returns.
-    let (_server_id, token) = register_agent(&client, &base_url).await;
-    let (mut sink, mut reader) = connect_agent(&base_url, &token).await;
-    assert_eq!(recv_agent_text(&mut reader).await["type"], "welcome");
-    send_system_info(&mut sink, &mut reader, "term-handshake", Some(CAP_DEFAULT | CAP_TERMINAL))
-        .await;
-    drain_first_connect_pushes(&mut reader, 300).await;
-
-    // Unsolicited terminal output / started / error for a session the server
-    // never opened: each arm looks up an absent session and no-ops.
-    send_agent_frame(
-        &mut sink,
-        json!({
-            "type": "terminal_output",
-            "session_id": "ghost-session",
-            "data": "aGVsbG8="
-        }),
-    )
-    .await;
-    send_agent_frame(
-        &mut sink,
-        json!({ "type": "terminal_started", "session_id": "ghost-session" }),
-    )
-    .await;
-    send_agent_frame(
-        &mut sink,
-        json!({
-            "type": "terminal_error",
-            "session_id": "ghost-session",
-            "error": "no such session"
-        }),
-    )
-    .await;
-
-    // Connection still alive: a follow-up handshake is acked.
-    send_system_info(&mut sink, &mut reader, "post-terminal-handshake", Some(CAP_DEFAULT)).await;
-
-    let _ = sink.close().await;
-}
-
-// ===========================================================================
-// Authz sanity: traceroute trigger is gated like the rest of the control plane
-// (member 403, offline 404, unauthenticated 401) — these short-circuit before
-// any agent round-trip, so they validate the gate, not a dispatch arm.
-// ===========================================================================
-

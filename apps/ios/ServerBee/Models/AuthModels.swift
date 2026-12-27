@@ -42,12 +42,6 @@ struct MobileUser: Codable, Hashable, Sendable {
     let id: String
     let username: String
     let role: String
-
-    enum CodingKeys: String, CodingKey {
-        case id
-        case username
-        case role
-    }
 }
 
 /// Current HTTP authorization, independent of the cached mobile-login user.

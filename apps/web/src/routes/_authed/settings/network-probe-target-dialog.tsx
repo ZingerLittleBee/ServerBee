@@ -1,4 +1,4 @@
-import { useMemo, useReducer } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -25,10 +25,6 @@ function getInitialProbeType(target: NetworkProbeTarget | null): ProbeType {
   return 'icmp'
 }
 
-function selectedProbeTypeReducer(_current: ProbeType, next: ProbeType): ProbeType {
-  return next
-}
-
 export function NetworkProbeTargetDialog({
   createPending,
   onClose,
@@ -45,7 +41,7 @@ export function NetworkProbeTargetDialog({
   updatePending: boolean
 }) {
   const { t } = useTranslation('network')
-  const [probeType, setProbeType] = useReducer(selectedProbeTypeReducer, target, getInitialProbeType)
+  const [probeType, setProbeType] = useState<ProbeType>(() => getInitialProbeType(target))
   const probeTypes = useMemo(
     () =>
       [

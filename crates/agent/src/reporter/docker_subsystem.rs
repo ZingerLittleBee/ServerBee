@@ -52,8 +52,6 @@ pub(super) struct DockerSubsystem {
     retry_interval: tokio::time::Interval,
     pending_retry: Option<tokio::task::JoinHandle<anyhow::Result<DockerManager>>>,
     pending_stats: Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
-    #[cfg(test)]
-    mock_retry_ok: Option<bool>,
 }
 
 impl DockerSubsystem {
@@ -74,8 +72,6 @@ impl DockerSubsystem {
             retry_interval,
             pending_retry: None,
             pending_stats: None,
-            #[cfg(test)]
-            mock_retry_ok: None,
         }
     }
 
@@ -223,59 +219,6 @@ impl DockerSubsystem {
         }
     }
 
-    #[cfg(test)]
-    pub(super) async fn poll_stats(&mut self) -> Option<AgentMessage> {
-        if let Some(dm) = self.manager.as_mut()
-            && let Err(e) = dm.poll_stats().await
-        {
-            tracing::warn!("Docker stats polling failed: {e}");
-            return self.demote();
-        }
-        None
-    }
-
-    #[cfg(test)]
-    pub(super) async fn retry(&mut self) -> Option<AgentMessage> {
-        if let Some(ok) = self.mock_retry_ok {
-            if ok {
-                self.available = true;
-                self.retry_backoff_idx = 0;
-                return Some(AgentMessage::FeaturesUpdate {
-                    features: vec!["docker".to_string()],
-                });
-            }
-            self.advance_retry_backoff();
-            return None;
-        }
-
-        if !self.capabilities.has(CAP_DOCKER) {
-            return None;
-        }
-
-        tracing::debug!("Retrying Docker connection...");
-        match DockerManager::try_new(self.tx.clone(), Arc::clone(&self.capabilities)) {
-            Ok(dm) => match dm.verify_connection().await {
-                Ok(()) => {
-                    tracing::info!("Docker daemon now available");
-                    self.manager = Some(dm);
-                    self.available = true;
-                    self.retry_backoff_idx = 0;
-                    return Some(AgentMessage::FeaturesUpdate {
-                        features: vec!["docker".to_string()],
-                    });
-                }
-                Err(e) => {
-                    tracing::debug!("Docker still not available: {e}");
-                }
-            },
-            Err(e) => {
-                tracing::debug!("Docker still not available: {e}");
-            }
-        }
-        self.advance_retry_backoff();
-        None
-    }
-
     pub(super) async fn handle(&mut self, msg: ServerMessage) -> Option<AgentMessage> {
         match msg {
             ServerMessage::DockerStartStats { interval_secs } => {
@@ -352,23 +295,19 @@ impl DockerSubsystem {
     }
 
     #[cfg(test)]
-    pub(super) fn set_mock_retry_for_test(&mut self, ok: Option<bool>) {
-        self.mock_retry_ok = ok;
-    }
-
-    #[cfg(test)]
-    pub(super) fn set_available_with_unreachable_daemon_for_test(&mut self) {
+    pub(super) fn unreachable_manager_for_test(&self) -> DockerManager {
         let docker = bollard::Docker::connect_with_http(
             "http://127.0.0.1:1",
             1,
             bollard::API_DEFAULT_VERSION,
         )
         .expect("connect_with_http builds transport without I/O");
-        self.manager = Some(DockerManager::from_client_for_test(
-            docker,
-            self.tx.clone(),
-            Arc::clone(&self.capabilities),
-        ));
+        DockerManager::from_client_for_test(docker, self.tx.clone(), Arc::clone(&self.capabilities))
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_available_with_unreachable_daemon_for_test(&mut self) {
+        self.manager = Some(self.unreachable_manager_for_test());
         self.available = true;
     }
 

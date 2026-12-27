@@ -301,26 +301,6 @@ function CustomServiceDialogContent({
   const isPending = createMutation.isPending || updateMutation.isPending
   const [state, dispatch] = useReducer(customServiceFormReducer, service, customServiceFormFromService)
 
-  const updateRule = (uid: string, rule: UnlockRule) => {
-    dispatch({ type: 'updateRule', uid, rule })
-  }
-
-  const moveRule = (uid: string, direction: -1 | 1) => {
-    dispatch({ type: 'moveRule', uid, direction })
-  }
-
-  const removeRule = (uid: string) => {
-    dispatch({ type: 'removeRule', uid })
-  }
-
-  const updateHeader = (uid: string, patch: Partial<HeaderRow>) => {
-    dispatch({ type: 'updateHeader', uid, patch })
-  }
-
-  const removeHeader = (uid: string) => {
-    dispatch({ type: 'removeHeader', uid })
-  }
-
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault()
     if (state.name.trim().length === 0 || state.url.trim().length === 0) {
@@ -480,19 +460,21 @@ function CustomServiceDialogContent({
               <div className="flex items-center gap-2" data-testid="header-row" key={header.uid}>
                 <Input
                   aria-label={t('dialog_header_name_aria')}
-                  onChange={(e) => updateHeader(header.uid, { name: e.target.value })}
+                  onChange={(e) => dispatch({ type: 'updateHeader', uid: header.uid, patch: { name: e.target.value } })}
                   placeholder={t('dialog_header_name_placeholder')}
                   value={header.name}
                 />
                 <Input
                   aria-label={t('dialog_header_value_aria')}
-                  onChange={(e) => updateHeader(header.uid, { value: e.target.value })}
+                  onChange={(e) =>
+                    dispatch({ type: 'updateHeader', uid: header.uid, patch: { value: e.target.value } })
+                  }
                   placeholder={t('dialog_header_value_placeholder')}
                   value={header.value}
                 />
                 <Button
                   aria-label={t('dialog_remove_header')}
-                  onClick={() => removeHeader(header.uid)}
+                  onClick={() => dispatch({ type: 'removeHeader', uid: header.uid })}
                   size="icon-sm"
                   type="button"
                   variant="ghost"
@@ -517,9 +499,9 @@ function CustomServiceDialogContent({
                 canMoveUp={index > 0}
                 index={index}
                 key={entry.uid}
-                onChange={(r) => updateRule(entry.uid, r)}
-                onMove={(dir) => moveRule(entry.uid, dir)}
-                onRemove={() => removeRule(entry.uid)}
+                onChange={(rule) => dispatch({ type: 'updateRule', uid: entry.uid, rule })}
+                onMove={(direction) => dispatch({ type: 'moveRule', uid: entry.uid, direction })}
+                onRemove={() => dispatch({ type: 'removeRule', uid: entry.uid })}
                 rule={entry.rule}
                 t={t}
               />

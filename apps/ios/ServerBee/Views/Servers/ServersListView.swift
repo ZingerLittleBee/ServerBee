@@ -56,7 +56,7 @@ struct ServersListView: View {
             }
         }
         .sheet(isPresented: $showAddServer, onDismiss: {
-            Task { await viewModel.refresh(apiClient: apiClient) }
+            Task { await viewModel.fetchServers(apiClient: apiClient) }
         }, content: {
             AddServerSheet()
         })
@@ -99,8 +99,8 @@ private extension ServersListView {
         let client = apiClient
         let resync = resyncLive
         async let liveDone: Void = resync()
-        async let serversDone: Void = servers.refresh(apiClient: client)
-        async let alertsDone: Void = alerts.refresh(apiClient: client)
+        async let serversDone: Void = servers.fetchServers(apiClient: client)
+        async let alertsDone: Void = alerts.fetchEvents(apiClient: client)
         _ = await (liveDone, serversDone, alertsDone)
     }
 

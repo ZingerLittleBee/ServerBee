@@ -78,26 +78,4 @@ struct UpgradeJob: Decodable, Sendable, Identifiable {
         case startedAt = "started_at"
         case finishedAt = "finished_at"
     }
-
-    init(
-        serverId: String,
-        jobId: String,
-        targetVersion: String,
-        stage: UpgradeStage,
-        status: UpgradeStatus,
-        error: String?,
-        backupPath: String?,
-        startedAt: String,
-        finishedAt: String?
-    ) {
-        self.serverId = serverId
-        self.jobId = jobId
-        self.targetVersion = targetVersion
-        self.stage = stage
-        self.status = status
-        self.error = error
-        self.backupPath = backupPath
-        self.startedAt = startedAt
-        self.finishedAt = finishedAt
-    }
 }

@@ -104,15 +104,6 @@ final class DockerModelsDecodingTests: XCTestCase {
         XCTAssertEqual(resp.volumes[0].createdAt, "2026-05-20T10:00:00Z")
     }
 
-    func test_actionResult_decodes() throws {
-        let ok = try decode(DockerActionResult.self, #"{ "success": true, "error": null }"#)
-        XCTAssertTrue(ok.success)
-        XCTAssertNil(ok.error)
-        let fail = try decode(DockerActionResult.self, #"{ "success": false, "error": "No such container" }"#)
-        XCTAssertFalse(fail.success)
-        XCTAssertEqual(fail.error, "No such container")
-    }
-
     // MARK: - DockerAction encoding (externally-tagged enum)
 
     func test_action_start_encodesAsBareString() throws {

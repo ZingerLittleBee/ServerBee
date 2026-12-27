@@ -987,16 +987,6 @@ impl AlertService {
         Ok(changed)
     }
 
-    #[cfg(test)]
-    async fn check_server(
-        db: &DatabaseConnection,
-        agent_manager: &AgentManager,
-        items: &[AlertRuleItem],
-        server_id: &str,
-    ) -> bool {
-        Self::check_server_at(db, agent_manager, items, server_id, None, Utc::now()).await
-    }
-
     async fn check_server_at(
         db: &DatabaseConnection,
         agent_manager: &AgentManager,
@@ -1266,43 +1256,6 @@ fn filter_covered_servers<'a>(
     }
 }
 
-#[cfg(test)]
-async fn resolve_servers(
-    db: &DatabaseConnection,
-    cover_type: &str,
-    server_ids_json: &Option<String>,
-) -> Result<Vec<server::Model>, AppError> {
-    match cover_type {
-        "include" => {
-            let ids: Vec<String> = server_ids_json
-                .as_deref()
-                .and_then(|s| serde_json::from_str(s).ok())
-                .unwrap_or_default();
-            if ids.is_empty() {
-                return Ok(vec![]);
-            }
-            Ok(server::Entity::find()
-                .filter(server::Column::Id.is_in(ids))
-                .all(db)
-                .await?)
-        }
-        "exclude" => {
-            let ids: Vec<String> = server_ids_json
-                .as_deref()
-                .and_then(|s| serde_json::from_str(s).ok())
-                .unwrap_or_default();
-            if ids.is_empty() {
-                return Ok(server::Entity::find().all(db).await?);
-            }
-            Ok(server::Entity::find()
-                .filter(server::Column::Id.is_not_in(ids))
-                .all(db)
-                .await?)
-        }
-        _ => Ok(server::Entity::find().all(db).await?),
-    }
-}
-
 fn evaluate_threshold_records(records: &[record::Model], item: &AlertRuleItem) -> bool {
     if records.is_empty() {
         return false;
@@ -1536,29 +1489,6 @@ fn describe_rule_items(rules_json: &str) -> String {
 }
 
 #[cfg(test)]
-/// Pure helper: evaluate whether a single metric value exceeds the threshold
-/// defined by `min` and `max` bounds, using the same logic as `check_threshold`.
-/// Returns `true` when the value falls within the alerting range.
-fn evaluate_threshold(value: f64, min: Option<f64>, max: Option<f64>) -> bool {
-    match (min, max) {
-        (Some(min), Some(max)) => value >= min && value <= max,
-        (Some(min), None) => value >= min,
-        (None, Some(max)) => value >= max,
-        (None, None) => false,
-    }
-}
-
-#[cfg(test)]
-/// Pure helper: given `exceeded_count` out of `total` samples, return whether
-/// the 70 % majority threshold is met (same rule used in `check_threshold`).
-fn majority_exceeded(exceeded_count: usize, total: usize) -> bool {
-    if total == 0 {
-        return false;
-    }
-    exceeded_count as f64 / total as f64 >= 0.7
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use chrono::{TimeZone, Utc};
@@ -1583,123 +1513,6 @@ mod tests {
     fn test_describe_rule_items_invalid_json_is_empty() {
         assert_eq!(describe_rule_items("not json"), "");
     }
-
-    // ── T2-1: threshold above ──
-
-    #[test]
-    fn test_threshold_above() {
-        // min = Some(80.0), max = None  =>  triggers when value >= 80
-        assert!(
-            evaluate_threshold(90.0, Some(80.0), None),
-            "90 >= 80 should trigger"
-        );
-        assert!(
-            evaluate_threshold(80.0, Some(80.0), None),
-            "80 >= 80 should trigger (boundary)"
-        );
-        assert!(
-            !evaluate_threshold(79.9, Some(80.0), None),
-            "79.9 < 80 should NOT trigger"
-        );
-    }
-
-    // ── T2-2: threshold below ──
-
-    #[test]
-    fn test_threshold_below() {
-        // min = None, max = Some(20.0)  =>  triggers when value >= 20
-        // NOTE: in the codebase, (None, Some(max)) means value >= max,
-        // which is "above max". This test verifies that exact semantic.
-        assert!(
-            evaluate_threshold(25.0, None, Some(20.0)),
-            "25 >= 20 should trigger"
-        );
-        assert!(
-            evaluate_threshold(20.0, None, Some(20.0)),
-            "20 >= 20 should trigger (boundary)"
-        );
-        assert!(
-            !evaluate_threshold(19.0, None, Some(20.0)),
-            "19 < 20 should NOT trigger"
-        );
-    }
-
-    #[test]
-    fn test_threshold_range() {
-        // Both min and max set  =>  triggers when min <= value <= max
-        assert!(
-            evaluate_threshold(50.0, Some(40.0), Some(60.0)),
-            "50 in [40, 60] should trigger"
-        );
-        assert!(
-            evaluate_threshold(40.0, Some(40.0), Some(60.0)),
-            "40 at lower boundary should trigger"
-        );
-        assert!(
-            evaluate_threshold(60.0, Some(40.0), Some(60.0)),
-            "60 at upper boundary should trigger"
-        );
-        assert!(
-            !evaluate_threshold(39.0, Some(40.0), Some(60.0)),
-            "39 below range should NOT trigger"
-        );
-        assert!(
-            !evaluate_threshold(61.0, Some(40.0), Some(60.0)),
-            "61 above range should NOT trigger"
-        );
-    }
-
-    #[test]
-    fn test_threshold_no_bounds() {
-        // Neither min nor max  =>  never triggers
-        assert!(
-            !evaluate_threshold(50.0, None, None),
-            "no bounds should never trigger"
-        );
-    }
-
-    // ── T2-3: majority calculation ──
-
-    #[test]
-    fn test_majority_exceeded() {
-        assert!(majority_exceeded(7, 10), "7/10 = 70% should meet threshold");
-        assert!(majority_exceeded(8, 10), "8/10 = 80% should meet threshold");
-        assert!(
-            !majority_exceeded(6, 10),
-            "6/10 = 60% should NOT meet threshold"
-        );
-        assert!(!majority_exceeded(0, 10), "0/10 should NOT meet threshold");
-        assert!(
-            !majority_exceeded(0, 0),
-            "0/0 (no samples) should NOT meet threshold"
-        );
-        assert!(majority_exceeded(1, 1), "1/1 = 100% should meet threshold");
-    }
-
-    // ── T2-5: AlertRuleItem serialization round-trip ──
-
-    #[test]
-    fn test_alert_rule_item_serialization() {
-        let item = AlertRuleItem {
-            rule_type: "cpu".to_string(),
-            min: Some(80.0),
-            max: None,
-            duration: Some(300),
-            cycle_interval: None,
-            cycle_limit: None,
-            security: None,
-        };
-
-        let json = serde_json::to_string(&item).expect("serialize");
-        let parsed: AlertRuleItem = serde_json::from_str(&json).expect("deserialize");
-
-        assert_eq!(parsed.rule_type, "cpu");
-        assert_eq!(parsed.min, Some(80.0));
-        assert_eq!(parsed.max, None);
-        assert_eq!(parsed.duration, Some(300));
-    }
-
-    // ── T2-6: default helper functions ──
 
     // ── rule_covers_server ──
 
@@ -1737,16 +1550,6 @@ mod tests {
     }
 
     // ── event-driven rule type detection ──
-
-    #[test]
-    fn test_event_driven_rule_types() {
-        assert!(EVENT_DRIVEN_RULE_TYPES.contains(&"ip_changed"));
-        assert!(EVENT_DRIVEN_RULE_TYPES.contains(&"ssh_brute_force_detected"));
-        assert!(EVENT_DRIVEN_RULE_TYPES.contains(&"ssh_new_ip_login"));
-        assert!(EVENT_DRIVEN_RULE_TYPES.contains(&"port_scan_detected"));
-        assert!(!EVENT_DRIVEN_RULE_TYPES.contains(&"cpu"));
-        assert!(!EVENT_DRIVEN_RULE_TYPES.contains(&"offline"));
-    }
 
     #[test]
     fn capability_grant_detected_is_event_driven_only() {
@@ -2080,8 +1883,6 @@ mod tests {
     // ── AlertRuleAction validator ──
 
     // ── validate_cover_type ──
-
-    // ── default helpers ──
 
     // ── AlertRuleAction serde round-trip ──
 
@@ -2578,54 +2379,6 @@ mod tests {
         assert!(rule_covers_server("garbage", &None, "srv-1"));
     }
 
-    // ── resolve_servers (DB-backed) ──
-
-    #[tokio::test]
-    async fn test_resolve_servers_all() {
-        let (db, _tmp) = setup_test_db().await;
-        insert_test_server(&db, "srv-1", "A").await;
-        insert_test_server(&db, "srv-2", "B").await;
-        // "all" returns every server regardless of server_ids_json.
-        let servers = resolve_servers(&db, "all", &None).await.expect("resolve");
-        assert_eq!(servers.len(), 2);
-    }
-
-    #[tokio::test]
-    async fn test_resolve_servers_include_and_empty() {
-        let (db, _tmp) = setup_test_db().await;
-        insert_test_server(&db, "srv-1", "A").await;
-        insert_test_server(&db, "srv-2", "B").await;
-        // include with a list filters to the matching ids.
-        let servers = resolve_servers(&db, "include", &Some(r#"["srv-1"]"#.into()))
-            .await
-            .expect("resolve");
-        assert_eq!(servers.len(), 1);
-        assert_eq!(servers[0].id, "srv-1");
-        // include with an empty list resolves to no servers.
-        let none = resolve_servers(&db, "include", &Some("[]".into()))
-            .await
-            .expect("resolve");
-        assert!(none.is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_resolve_servers_exclude_and_empty() {
-        let (db, _tmp) = setup_test_db().await;
-        insert_test_server(&db, "srv-1", "A").await;
-        insert_test_server(&db, "srv-2", "B").await;
-        // exclude with a list drops the matching ids.
-        let servers = resolve_servers(&db, "exclude", &Some(r#"["srv-1"]"#.into()))
-            .await
-            .expect("resolve");
-        assert_eq!(servers.len(), 1);
-        assert_eq!(servers[0].id, "srv-2");
-        // exclude with an empty list returns everyone.
-        let all = resolve_servers(&db, "exclude", &Some("[]".into()))
-            .await
-            .expect("resolve");
-        assert_eq!(all.len(), 2);
-    }
-
     // ── latest_record_time (shared RecordService reader) ──
 
     // ── check_threshold (DB-backed) ──
@@ -2659,7 +2412,10 @@ mod tests {
                 ..Default::default()
             },
         ];
-        assert!(!AlertService::check_server(&db, &agent_manager, &items, "srv-1").await);
+        assert!(
+            !AlertService::check_server_at(&db, &agent_manager, &items, "srv-1", None, Utc::now())
+                .await
+        );
     }
 
     // ── AlertStateManager: load_from_db / transactional admission ──
