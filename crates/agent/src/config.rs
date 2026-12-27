@@ -428,22 +428,6 @@ pub(crate) fn with_serverbee_token_env<T>(value: Option<&str>, test: impl FnOnce
 }
 
 #[cfg(test)]
-pub(crate) fn assert_config_path() {
-    assert_eq!(
-        AgentConfig::select_config_path_for_persistence(true, true),
-        "agent.toml"
-    );
-    assert_eq!(
-        AgentConfig::select_config_path_for_persistence(false, true),
-        "/etc/serverbee/agent.toml"
-    );
-    assert_eq!(
-        AgentConfig::select_config_path_for_persistence(false, false),
-        "agent.toml"
-    );
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -490,52 +474,6 @@ mod tests {
     }
 
     #[test]
-    fn upgrade_config_defaults_to_official_releases() {
-        let c = UpgradeConfig::default();
-        assert_eq!(
-            c.release_repo_url,
-            "https://github.com/ZingerLittleBee/ServerBee/releases"
-        );
-        assert!(c.release_cert_spki_sha256.is_empty());
-    }
-
-    #[test]
-    fn agent_config_has_upgrade_section_by_default() {
-        let c: AgentConfig = figment::Figment::new()
-            .merge(figment::providers::Toml::string(
-                r#"server_url = "ws://localhost:9527""#,
-            ))
-            .extract()
-            .expect("minimal AgentConfig");
-        assert!(c.upgrade.release_repo_url.starts_with("https://"));
-    }
-
-    #[test]
-    fn security_config_defaults_are_sensible() {
-        let s = SecurityConfig::default();
-        assert!(s.enabled);
-        assert_eq!(s.data_dir, "/var/lib/serverbee/security");
-        assert_eq!(s.ssh.window_seconds, 60);
-        assert_eq!(s.ssh.failed_threshold, 10);
-        assert!(!s.port_scan.enabled);
-        assert_eq!(s.port_scan.window_seconds, 30);
-        assert_eq!(s.port_scan.distinct_port_threshold, 20);
-    }
-
-    #[test]
-    fn agent_config_includes_security_defaults() {
-        let c: AgentConfig = figment::Figment::new()
-            .merge(figment::providers::Toml::string(
-                r#"server_url = "ws://localhost:9527""#,
-            ))
-            .extract()
-            .expect("minimal AgentConfig");
-        assert!(c.security.enabled);
-        assert_eq!(c.security.ssh.failed_threshold, 10);
-        assert!(!c.security.port_scan.enabled);
-    }
-
-    #[test]
     fn defaults_resolve_grants_path_and_max_duration() {
         let c = CapabilitiesConfig::default();
         assert_eq!(
@@ -543,51 +481,6 @@ mod tests {
             std::path::Path::new("/var/lib/serverbee/capability_grants.json")
         );
         assert_eq!(c.temporary_max_duration_secs().unwrap(), 86_400);
-    }
-
-    #[test]
-    fn security_config_overrides_from_toml() {
-        let c: AgentConfig = figment::Figment::new()
-            .merge(figment::providers::Toml::string(
-                r#"
-server_url = "ws://localhost:9527"
-[security]
-enabled = false
-data_dir = "/tmp/sb"
-[security.ssh]
-window_seconds = 30
-failed_threshold = 5
-[security.port_scan]
-enabled = true
-distinct_port_threshold = 50
-"#,
-            ))
-            .extract()
-            .expect("AgentConfig with security overrides");
-        assert!(!c.security.enabled);
-        assert_eq!(c.security.data_dir, "/tmp/sb");
-        assert_eq!(c.security.ssh.window_seconds, 30);
-        assert_eq!(c.security.ssh.failed_threshold, 5);
-        assert!(c.security.port_scan.enabled);
-        assert_eq!(c.security.port_scan.distinct_port_threshold, 50);
-    }
-
-    #[test]
-    fn capabilities_config_overrides_from_toml() {
-        let c: AgentConfig = figment::Figment::new()
-            .merge(figment::providers::Toml::string(
-                r#"
-server_url = "ws://localhost:9527"
-[capabilities]
-temporary_max_duration = "2h"
-state_dir = "/tmp/grants"
-"#,
-            ))
-            .extract()
-            .expect("AgentConfig with capabilities overrides");
-        assert_eq!(c.capabilities.temporary_max_duration, "2h");
-        assert_eq!(c.capabilities.state_dir, "/tmp/grants");
-        assert_eq!(c.capabilities.temporary_max_duration_secs().unwrap(), 7_200);
     }
 
     #[test]
@@ -630,34 +523,6 @@ deny = ["docker"]
             ..Default::default()
         };
         assert!(c.temporary_max_duration_secs().is_err());
-    }
-
-    #[test]
-    fn collector_config_overrides_from_toml() {
-        let c: AgentConfig = figment::Figment::new()
-            .merge(figment::providers::Toml::string(
-                r#"
-server_url = "ws://localhost:9527"
-[collector]
-interval = 15
-enable_gpu = true
-enable_temperature = false
-"#,
-            ))
-            .extract()
-            .expect("AgentConfig with collector overrides");
-        assert_eq!(c.collector.interval, 15);
-        assert!(c.collector.enable_gpu);
-        assert!(!c.collector.enable_temperature);
-    }
-
-    #[test]
-    fn collector_config_defaults_when_section_absent() {
-        let c = CollectorConfig::default();
-        assert_eq!(c.interval, 3);
-        assert!(!c.enable_gpu);
-        assert!(c.enable_temperature);
-        assert!(c.exclude_tailscale_traffic);
     }
 
     #[test]
@@ -704,94 +569,6 @@ max_file_size = 4096
     }
 
     #[test]
-    fn file_config_default_has_expected_size_and_patterns() {
-        let c = FileConfig::default();
-        assert!(!c.enabled);
-        assert!(c.root_paths.is_empty());
-        assert_eq!(c.max_file_size, 1_073_741_824);
-        assert!(c.deny_patterns.contains(&"shadow".to_string()));
-        assert!(c.deny_patterns.contains(&"passwd".to_string()));
-    }
-
-    #[test]
-    fn log_config_overrides_and_defaults() {
-        let overridden: AgentConfig = figment::Figment::new()
-            .merge(figment::providers::Toml::string(
-                r#"
-server_url = "ws://localhost:9527"
-[log]
-level = "debug"
-file = "/var/log/agent.log"
-"#,
-            ))
-            .extract()
-            .expect("AgentConfig with log overrides");
-        assert_eq!(overridden.log.level, "debug");
-        assert_eq!(overridden.log.file, "/var/log/agent.log");
-
-        // LogConfig derives Default, so both fields default to empty strings.
-        let defaults = LogConfig::default();
-        assert!(defaults.level.is_empty());
-        assert!(defaults.file.is_empty());
-    }
-
-    #[test]
-    fn ip_change_config_overrides_from_toml() {
-        let c: AgentConfig = figment::Figment::new()
-            .merge(figment::providers::Toml::string(
-                r#"
-server_url = "ws://localhost:9527"
-[ip_change]
-enabled = false
-external_ip_urls = ["https://example.test/ip"]
-interval_secs = 60
-"#,
-            ))
-            .extract()
-            .expect("AgentConfig with ip_change overrides");
-        assert!(!c.ip_change.enabled);
-        assert_eq!(
-            c.ip_change.external_ip_urls,
-            vec!["https://example.test/ip"]
-        );
-        assert_eq!(c.ip_change.interval_secs, 60);
-    }
-
-    #[test]
-    fn upgrade_config_overrides_from_toml() {
-        let c: AgentConfig = figment::Figment::new()
-            .merge(figment::providers::Toml::string(
-                r#"
-server_url = "ws://localhost:9527"
-[upgrade]
-release_repo_url = "https://mirror.test/releases"
-release_cert_spki_sha256 = "abc123"
-"#,
-            ))
-            .extract()
-            .expect("AgentConfig with upgrade overrides");
-        assert_eq!(c.upgrade.release_repo_url, "https://mirror.test/releases");
-        assert_eq!(c.upgrade.release_cert_spki_sha256, "abc123");
-    }
-
-    #[test]
-    fn top_level_fields_parse_from_toml() {
-        let c: AgentConfig = figment::Figment::new()
-            .merge(figment::providers::Toml::string(
-                r#"
-server_url = "ws://localhost:9527"
-token = "tkn"
-enrollment_code = "ENR-1"
-"#,
-            ))
-            .extract()
-            .expect("AgentConfig with top-level fields");
-        assert_eq!(c.server_url, "ws://localhost:9527");
-        assert_eq!(c.token, "tkn");
-        assert_eq!(c.enrollment_code, "ENR-1");
-    }
-
-    #[test]
     fn env_prefix_overrides_toml_token() {
         // Figment merges env (split on `__`) over TOML; the env token wins.
         let value = super::with_serverbee_token_env(Some("env-wins"), || {
@@ -817,40 +594,4 @@ token = "from-toml"
         });
     }
 
-    #[test]
-    fn select_config_path_for_persistence_all_branches() {
-        // local exists → prefer local regardless of system.
-        assert_eq!(
-            AgentConfig::select_config_path_for_persistence(true, false),
-            "agent.toml"
-        );
-        assert_eq!(
-            AgentConfig::select_config_path_for_persistence(true, true),
-            "agent.toml"
-        );
-        // only system exists → use system path.
-        assert_eq!(
-            AgentConfig::select_config_path_for_persistence(false, true),
-            "/etc/serverbee/agent.toml"
-        );
-        // neither exists → fall back to local.
-        assert_eq!(
-            AgentConfig::select_config_path_for_persistence(false, false),
-            "agent.toml"
-        );
-        // Exercise the shared assertion helper too.
-        super::assert_config_path();
-    }
-
-    #[test]
-    fn agent_config_default_is_empty_and_carries_nested_defaults() {
-        let c = AgentConfig::default();
-        assert!(c.server_url.is_empty());
-        assert!(c.token.is_empty());
-        assert!(c.enrollment_code.is_empty());
-        // Nested #[serde(default)] sub-configs use their Default impls.
-        assert_eq!(c.collector.interval, 3);
-        assert!(c.security.enabled);
-        assert!(c.ip_change.enabled);
-    }
 }

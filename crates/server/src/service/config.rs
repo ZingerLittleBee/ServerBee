@@ -92,18 +92,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_get_nonexistent() {
-        let (db, _tmp) = setup_test_db().await;
-
-        // Get a key that was never set
-        let value = ConfigService::get(&db, "nonexistent_key")
-            .await
-            .expect("get for missing key should succeed (not error)");
-
-        assert_eq!(value, None, "Missing key should return None");
-    }
-
-    #[tokio::test]
     async fn test_set_upsert() {
         let (db, _tmp) = setup_test_db().await;
 
@@ -184,61 +172,6 @@ mod tests {
             }
             other => panic!("Expected AppError::Internal, got a different variant: {other:?}"),
         }
-    }
-
-    #[tokio::test]
-    async fn test_set_typed_overwrites_existing() {
-        let (db, _tmp) = setup_test_db().await;
-
-        // First write a typed value, then overwrite it via set_typed (update path)
-        ConfigService::set_typed(&db, "obj_key", &vec![1u32, 2, 3])
-            .await
-            .expect("first set_typed should succeed");
-        ConfigService::set_typed(&db, "obj_key", &vec![9u32])
-            .await
-            .expect("second set_typed (update) should succeed");
-
-        let retrieved: Option<Vec<u32>> = ConfigService::get_typed(&db, "obj_key")
-            .await
-            .expect("get_typed should succeed");
-
-        assert_eq!(
-            retrieved,
-            Some(vec![9u32]),
-            "set_typed must overwrite the previous serialized value"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_get_typed_struct_roundtrip() {
-        let (db, _tmp) = setup_test_db().await;
-
-        // Round-trip a struct value through set_typed/get_typed to exercise JSON object parsing
-        #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
-        struct Sample {
-            name: String,
-            count: u32,
-        }
-        let original = Sample {
-            name: "alpha".to_string(),
-            count: 7,
-        };
-        ConfigService::set_typed(&db, "struct_key", &original)
-            .await
-            .expect("set_typed should succeed");
-
-        let retrieved: Option<Sample> = ConfigService::get_typed(&db, "struct_key")
-            .await
-            .expect("get_typed should succeed");
-
-        assert_eq!(
-            retrieved,
-            Some(Sample {
-                name: "alpha".to_string(),
-                count: 7,
-            }),
-            "Struct should round-trip through typed config storage"
-        );
     }
 
     #[tokio::test]

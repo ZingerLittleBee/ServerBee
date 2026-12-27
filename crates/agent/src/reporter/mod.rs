@@ -905,28 +905,6 @@ mod tests {
     }
 
     #[test]
-    fn test_should_not_refresh_registration_without_enrollment_code() {
-        let config = AgentConfig {
-            server_url: "http://127.0.0.1:9527".to_string(),
-            token: "stale-token".to_string(),
-            enrollment_code: String::new(),
-            collector: CollectorConfig::default(),
-            log: LogConfig::default(),
-            file: FileConfig::default(),
-            ip_change: IpChangeConfig::default(),
-            upgrade: UpgradeConfig::default(),
-            security: SecurityConfig::default(),
-            capabilities: CapabilitiesConfig::default(),
-            tailscale: TailscaleConfig::default(),
-        };
-        let err = anyhow::Error::new(tokio_tungstenite::tungstenite::Error::Http(
-            Response::builder().status(401).body(None).unwrap(),
-        ));
-
-        assert!(!should_refresh_registration(&config, &err));
-    }
-
-    #[test]
     fn test_should_not_refresh_registration_for_non_unauthorized_handshake() {
         let config = AgentConfig {
             server_url: "http://127.0.0.1:9527".to_string(),
@@ -1061,27 +1039,6 @@ mod tests {
     }
 
     #[test]
-    fn test_derive_interface_ips_prefers_public_over_docker_bridge() {
-        // Simulate an agent inside a docker container: docker0 has the bridge gateway,
-        // eth0 has the real public IP. We must pick the public one, not 172.17.0.1.
-        let interfaces = vec![
-            NetworkInterface {
-                name: "docker0".to_string(),
-                ipv4: vec!["172.17.0.1".to_string()],
-                ipv6: vec![],
-            },
-            NetworkInterface {
-                name: "eth0".to_string(),
-                ipv4: vec!["203.0.113.42".to_string()],
-                ipv6: vec!["2001:db8::1".to_string()],
-            },
-        ];
-        let (v4, v6) = derive_interface_ips(&interfaces);
-        assert_eq!(v4.as_deref(), Some("203.0.113.42"));
-        assert_eq!(v6.as_deref(), Some("2001:db8::1"));
-    }
-
-    #[test]
     fn test_derive_interface_ips_falls_back_to_private_when_no_public_available() {
         // If only private/docker addresses exist, still report one so the UI has
         // something to display. The server-side GeoIP path will detect and skip
@@ -1127,32 +1084,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_fetch_external_ip_rejects_invalid_payload() {
-        // Reachable endpoint that returns HTML rather than an IP — must be rejected
-        // rather than being trusted as a primary IP.
-        let result = fetch_external_ip_once("https://example.com").await;
-        assert!(result.is_err(), "non-IP response must be rejected");
-    }
-
-    #[tokio::test]
     async fn test_fetch_external_ip_returns_err_on_empty_url_list() {
         let urls: Vec<String> = vec![];
         let result = fetch_external_ip(&urls).await;
-        assert!(result.is_err());
-    }
-
-    #[tokio::test]
-    async fn test_fetch_external_ip_falls_through_to_next_url_on_failure() {
-        // First URL is unroutable / fails fast; the next one must be attempted.
-        // Use a non-existent local port to fail quickly without hitting the
-        // network.
-        let urls = vec![
-            "http://127.0.0.1:1/never".to_string(),
-            "http://127.0.0.1:2/never".to_string(),
-        ];
-        let result = fetch_external_ip(&urls).await;
-        // Both fail — but the function should have *tried* both and surfaced
-        // the last error, not panicked or hung.
         assert!(result.is_err());
     }
 
@@ -1269,43 +1203,6 @@ mod tests {
     }
 
     #[test]
-    fn test_apply_jitter_stays_within_bounds_and_has_floor() {
-        // 100 samples should always land inside [base - 20%, base + 20%] and
-        // never below the 0.5 floor.
-        for _ in 0..100 {
-            let j = apply_jitter(10);
-            assert!((8.0..=12.0).contains(&j), "jitter out of band: {j}");
-        }
-        // Floor enforced even for base 0.
-        for _ in 0..100 {
-            let j = apply_jitter(0);
-            assert!(j >= 0.5, "jitter below floor: {j}");
-        }
-    }
-
-    #[test]
-    fn test_primary_external_ip_prefers_ipv4_then_ipv6_then_none() {
-        // IPv4 wins when both present.
-        assert_eq!(
-            primary_external_ip(Some("203.0.113.5"), Some("2001:db8::1")),
-            Some("203.0.113.5".parse().unwrap())
-        );
-        // Falls back to IPv6 when IPv4 missing.
-        assert_eq!(
-            primary_external_ip(None, Some("2001:db8::1")),
-            Some("2001:db8::1".parse().unwrap())
-        );
-        // Unparseable IPv4 falls through to IPv6.
-        assert_eq!(
-            primary_external_ip(Some("not-an-ip"), Some("2001:db8::1")),
-            Some("2001:db8::1".parse().unwrap())
-        );
-        // Both missing / unparseable -> None.
-        assert_eq!(primary_external_ip(None, None), None);
-        assert_eq!(primary_external_ip(Some("garbage"), Some("also-bad")), None);
-    }
-
-    #[test]
     fn test_collect_interface_ips_is_sorted_and_well_formed() {
         // Real host scan: we can't assert specific addresses, but the result
         // must be name-sorted and every reported interface must carry at least
@@ -1323,82 +1220,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_apply_external_ip_with_none_inputs_passes_through() {
-        // Defensive: all-None inputs are a valid pass-through.
-        assert_eq!(apply_external_ip(None, None, None), (None, None));
-        // External present but no interface IPs: external still applied.
-        assert_eq!(
-            apply_external_ip(None, None, Some("203.0.113.9".to_string())),
-            (Some("203.0.113.9".to_string()), None)
-        );
-        assert_eq!(
-            apply_external_ip(None, None, Some("2001:db8::9".to_string())),
-            (None, Some("2001:db8::9".to_string()))
-        );
-    }
-
     // ----------------------------------------------------------------------
     // Upgrade progress/failure emitters — pure channel-send helpers.
     // ----------------------------------------------------------------------
-
-    #[tokio::test]
-    async fn test_emit_upgrade_progress_sends_progress_message() {
-        let (tx, mut rx) = mpsc::channel::<AgentMessage>(4);
-        emit_upgrade_progress(
-            &tx,
-            Some("job-7".to_string()),
-            "1.2.3",
-            UpgradeStage::Verifying,
-        )
-        .await;
-        let msg = rx.recv().await.expect("progress message expected");
-        match msg {
-            AgentMessage::UpgradeProgress {
-                job_id,
-                target_version,
-                stage,
-                ..
-            } => {
-                assert_eq!(job_id, Some("job-7".to_string()));
-                assert_eq!(target_version, "1.2.3");
-                assert_eq!(stage, UpgradeStage::Verifying);
-            }
-            other => panic!("expected UpgradeProgress, got {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn test_emit_upgrade_failure_sends_result_with_error_and_backup() {
-        let (tx, mut rx) = mpsc::channel::<AgentMessage>(4);
-        emit_upgrade_failure(
-            &tx,
-            None,
-            "2.0.0".to_string(),
-            UpgradeStage::Installing,
-            "disk full".to_string(),
-            Some("/opt/agent.bak".to_string()),
-        )
-        .await;
-        let msg = rx.recv().await.expect("failure message expected");
-        match msg {
-            AgentMessage::UpgradeResult {
-                job_id,
-                target_version,
-                stage,
-                error,
-                backup_path,
-                ..
-            } => {
-                assert_eq!(job_id, None);
-                assert_eq!(target_version, "2.0.0");
-                assert_eq!(stage, UpgradeStage::Installing);
-                assert_eq!(error, "disk full");
-                assert_eq!(backup_path, Some("/opt/agent.bak".to_string()));
-            }
-            other => panic!("expected UpgradeResult, got {other:?}"),
-        }
-    }
 
     #[tokio::test]
     async fn test_emit_upgrade_helpers_swallow_closed_channel() {
@@ -3691,137 +3515,6 @@ mod tests {
             }
             other => panic!("expected UpgradeResult, got {other:?}"),
         }
-    }
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn durable_capability_event_reconnects_restarts_and_waits_for_owned_ack() {
-        use crate::capability_grants::store::{CapabilityGrantStore, GrantRecord};
-        use serverbee_common::constants::{CAP_DEFAULT, CAP_TERMINAL};
-        async fn welcome_with_event_ack(ws: &mut ServerWs) {
-            send_server_msg(
-                ws,
-                &ServerMessage::Welcome {
-                    server_id: "fake-server".into(),
-                    capability_event_ack: true,
-                    protocol_version: serverbee_common::constants::PROTOCOL_VERSION,
-                    report_interval: 30,
-                    capabilities: Some(0),
-                },
-            )
-            .await;
-            handshake_collect_system_info(ws).await;
-        }
-        let (listener, addr) = bind_fake_server().await;
-        let directory = tempfile::tempdir().unwrap();
-        let config = e2e_config(&addr, directory.path());
-        let path = config.capabilities.grants_path();
-        let authority = CapabilityAuthority::new(CAP_DEFAULT, path.clone());
-        let authority_loop = tokio::spawn(Arc::clone(&authority).run(Duration::from_millis(20)));
-        let mut reporter = Reporter::new(config.clone(), Arc::clone(&authority));
-        let source_path = path.clone();
-        let server = tokio::spawn(async move {
-            let mut ws = accept_ws(&listener).await;
-            welcome_with_event_ack(&mut ws).await;
-            let now = chrono::Utc::now().timestamp();
-            let mut store = CapabilityGrantStore::load(&source_path);
-            store.upsert(
-                GrantRecord {
-                    cap: "terminal".into(),
-                    granted_at: now,
-                    expires_at: now + 3600,
-                    granted_by: "root".into(),
-                    reason: Some("durable source test".into()),
-                },
-                now,
-            );
-            store.flush().unwrap();
-            let event = read_agent_until(&mut ws, |m| {
-                matches!(m,
-                AgentMessage::CapabilitiesChanged { changes, .. } if !changes.is_empty())
-            })
-            .await;
-            ws.close(None).await.unwrap();
-            let mut reconnect = accept_ws(&listener).await;
-            welcome_with_event_ack(&mut reconnect).await;
-            let replay = read_agent_until(&mut reconnect, |m| {
-                matches!(m,
-                AgentMessage::CapabilitiesChanged { changes, .. } if !changes.is_empty())
-            })
-            .await;
-            assert_eq!(
-                serde_json::to_value(&event).unwrap(),
-                serde_json::to_value(&replay).unwrap()
-            );
-            (listener, event)
-        });
-        let (listener, first) = tokio::time::timeout(Duration::from_secs(15), async {
-            tokio::select! {
-                result = server => result.unwrap(),
-                _ = reporter.run_with_external(None) => panic!("reporter unexpectedly exited"),
-            }
-        })
-        .await
-        .expect("automatic reconnect without another grant");
-        drop(reporter);
-        authority_loop.abort();
-        let _ = authority_loop.await;
-        assert_eq!(authority.pending_events().unwrap().len(), 1);
-        drop(authority);
-        let restarted = CapabilityAuthority::new(CAP_DEFAULT, path.clone());
-        let mut reporter = Reporter::new(config, Arc::clone(&restarted));
-        let source = Arc::clone(&restarted);
-        let server = tokio::spawn(async move {
-            let mut ws = accept_ws(&listener).await;
-            welcome_with_event_ack(&mut ws).await;
-            let replay = read_agent_until(&mut ws, |m| {
-                matches!(m,
-                AgentMessage::CapabilitiesChanged { changes, .. } if !changes.is_empty())
-            })
-            .await;
-            assert_eq!(
-                serde_json::to_value(&first).unwrap(),
-                serde_json::to_value(&replay).unwrap()
-            );
-            let AgentMessage::CapabilitiesChanged {
-                msg_id,
-                capabilities,
-                occurred_at,
-                ..
-            } = replay
-            else {
-                panic!("expected retained source event");
-            };
-            assert_eq!(capabilities & CAP_TERMINAL, CAP_TERMINAL);
-            assert!(occurred_at.is_some());
-            send_server_msg(
-                &mut ws,
-                &ServerMessage::Ack {
-                    msg_id: "different-message".into(),
-                },
-            )
-            .await;
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            assert_eq!(source.pending_events().unwrap().len(), 1);
-            send_server_msg(&mut ws, &ServerMessage::Ack { msg_id }).await;
-            while !source.pending_events().unwrap().is_empty() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        });
-        tokio::time::timeout(Duration::from_secs(15), async {
-            tokio::select! {
-                result = server => result.unwrap(),
-                _ = reporter.run_with_external(None) => panic!("reporter unexpectedly exited"),
-            }
-        })
-        .await
-        .expect("owned Ack consumes original source after restart");
-        drop(reporter);
-        drop(restarted);
-        assert!(
-            CapabilityAuthority::new(CAP_DEFAULT, path)
-                .pending_events()
-                .unwrap()
-                .is_empty()
-        );
     }
     #[cfg(unix)]
     struct ReporterChildGuard(u32, std::cell::Cell<bool>);

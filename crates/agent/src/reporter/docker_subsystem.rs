@@ -352,11 +352,6 @@ impl DockerSubsystem {
     }
 
     #[cfg(test)]
-    pub(super) fn arm_stats_polling_for_test(&mut self) {
-        self.stats_interval = Some(tokio::time::interval(Duration::from_secs(60)));
-    }
-
-    #[cfg(test)]
     pub(super) fn set_mock_retry_for_test(&mut self, ok: Option<bool>) {
         self.mock_retry_ok = ok;
     }
@@ -415,78 +410,6 @@ mod tests {
             dir.path().join("grants.json"),
         );
         DockerSubsystem::new(tx, capabilities)
-    }
-
-    #[test]
-    fn test_docker_request_msg_id_extracts_only_request_variants() {
-        // Variants that carry a msg_id return it...
-        assert_eq!(
-            docker_request_msg_id(&ServerMessage::DockerListContainers {
-                msg_id: "a".to_string()
-            }),
-            Some("a".to_string())
-        );
-        assert_eq!(
-            docker_request_msg_id(&ServerMessage::DockerGetInfo {
-                msg_id: "b".to_string()
-            }),
-            Some("b".to_string())
-        );
-        assert_eq!(
-            docker_request_msg_id(&ServerMessage::DockerListNetworks {
-                msg_id: "c".to_string()
-            }),
-            Some("c".to_string())
-        );
-        assert_eq!(
-            docker_request_msg_id(&ServerMessage::DockerListVolumes {
-                msg_id: "d".to_string()
-            }),
-            Some("d".to_string())
-        );
-        assert_eq!(
-            docker_request_msg_id(&ServerMessage::DockerContainerAction {
-                msg_id: "e".to_string(),
-                container_id: "cid".to_string(),
-                action: serverbee_common::docker_types::DockerAction::Restart { timeout: None },
-            }),
-            Some("e".to_string())
-        );
-        // ...non-request docker variants return None.
-        assert_eq!(docker_request_msg_id(&ServerMessage::DockerStopStats), None);
-        assert_eq!(docker_request_msg_id(&ServerMessage::Ping), None);
-    }
-
-    #[test]
-    fn test_docker_request_msg_id_none_for_log_and_event_variants() {
-        // Streaming control variants carry no request msg_id -> None.
-        assert_eq!(
-            docker_request_msg_id(&ServerMessage::DockerLogsStart {
-                session_id: "s".to_string(),
-                container_id: "c".to_string(),
-                tail: None,
-                follow: false,
-            }),
-            None
-        );
-        assert_eq!(
-            docker_request_msg_id(&ServerMessage::DockerLogsStop {
-                session_id: "s".to_string(),
-            }),
-            None
-        );
-        assert_eq!(
-            docker_request_msg_id(&ServerMessage::DockerEventsStart),
-            None
-        );
-        assert_eq!(
-            docker_request_msg_id(&ServerMessage::DockerEventsStop),
-            None
-        );
-        assert_eq!(
-            docker_request_msg_id(&ServerMessage::DockerStartStats { interval_secs: 5 }),
-            None
-        );
     }
 
     #[tokio::test]

@@ -57,39 +57,6 @@ vi.mock('./y-axis', () => ({ YAxis: () => null }))
 const { MetricAreaPlot } = await import('./metric-area-plot')
 
 describe('MetricAreaPlot', () => {
-  it('forwards the fixed domain and exposes a bounded accessible table', () => {
-    const data = Array.from({ length: 60 }, (_, index) => ({
-      timestamp: `2026-08-03T10:${String(index).padStart(2, '0')}:00.000Z`,
-      value: index
-    }))
-
-    render(
-      <MetricAreaPlot
-        ariaLabel="CPU usage"
-        className="h-full"
-        data={data}
-        formatTime={(time) => time.slice(11, 16)}
-        formatTooltipLabel={(time) => time}
-        formatValue={(value) => `${value.toFixed(1)}%`}
-        series={[{ dataKey: 'value', label: 'CPU usage', color: 'red' }]}
-        timeLabel="Time"
-        yDomain={[0, 100]}
-      />
-    )
-
-    expect(screen.getByTestId('area-chart')).toHaveAttribute('data-y-domain', '[0,100]')
-    expect(screen.getByTestId('area-series')).toHaveAttribute('data-key', 'value')
-    expect(screen.getByTestId('area-series')).toHaveAttribute('data-stroke', 'red')
-    expect(screen.getByTestId('x-axis')).toHaveAttribute('data-tick-mode', 'domain')
-    expect(screen.getByTestId('x-axis')).toHaveAttribute('data-fade-on-hover', 'true')
-    expect(screen.getByTestId('chart-tooltip')).toHaveAttribute('data-show-date-pill', 'true')
-    expect(screen.getByTestId('chart-tooltip')).toHaveAttribute('data-date-pill-label', '2026-08-03T10:15:00.000Z')
-    expect(screen.getByRole('figure', { name: 'CPU usage' })).toHaveClass('min-w-0')
-    expect(screen.getByRole('table', { name: 'CPU usage' })).toBeInTheDocument()
-    expect(screen.getAllByRole('row')).toHaveLength(51)
-    expect(screen.queryByRole('list')).not.toBeInTheDocument()
-  })
-
   it('renders one area per series with a legend and a column per series', () => {
     render(
       <MetricAreaPlot

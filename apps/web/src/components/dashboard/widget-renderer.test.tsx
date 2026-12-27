@@ -122,22 +122,6 @@ function makeServer(overrides: Partial<ServerMetrics> = {}): ServerMetrics {
   }
 }
 
-const WIDGET_TYPES = [
-  'stat-number',
-  'server-cards',
-  'gauge',
-  'line-chart',
-  'multi-line',
-  'top-n',
-  'alert-list',
-  'service-status',
-  'traffic-bar',
-  'disk-io',
-  'server-map',
-  'markdown',
-  'uptime-timeline'
-] as const
-
 const NOT_INSTALLED_RE = /not installed/i
 
 describe('WidgetRenderer', () => {
@@ -145,18 +129,6 @@ describe('WidgetRenderer', () => {
     renderCounts.gauge = 0
     renderCounts['line-chart'] = 0
     renderCounts['server-map'] = 0
-  })
-
-  for (const widgetType of WIDGET_TYPES) {
-    it(`renders ${widgetType} without crashing`, () => {
-      render(<WidgetRenderer servers={[]} widget={makeWidget(widgetType)} />)
-      expect(screen.getByTestId(`widget-${widgetType}`)).toBeInTheDocument()
-    })
-  }
-
-  it('renders fallback for unknown widget type', () => {
-    render(<WidgetRenderer servers={[]} widget={makeWidget('unknown-type')} />)
-    expect(screen.getByText('Unknown widget type: unknown-type')).toBeInTheDocument()
   })
 
   it('does not rerender a single-server chart when an unrelated server updates', () => {

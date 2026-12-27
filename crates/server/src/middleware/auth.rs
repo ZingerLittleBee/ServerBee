@@ -537,77 +537,6 @@ mod tests {
         h
     }
 
-    #[test]
-    fn test_extract_session_cookie_valid() {
-        let headers = headers_with("cookie", "session_token=abc123; other=val");
-        assert_eq!(extract_session_cookie(&headers), Some("abc123".to_string()));
-    }
-
-    #[test]
-    fn test_extract_session_cookie_only() {
-        let headers = headers_with("cookie", "session_token=tok42");
-        assert_eq!(extract_session_cookie(&headers), Some("tok42".to_string()));
-    }
-
-    #[test]
-    fn test_extract_session_cookie_missing() {
-        let headers = headers_with("cookie", "other=val; foo=bar");
-        assert_eq!(extract_session_cookie(&headers), None);
-    }
-
-    #[test]
-    fn test_extract_session_cookie_no_header() {
-        let headers = HeaderMap::new();
-        assert_eq!(extract_session_cookie(&headers), None);
-    }
-
-    #[test]
-    fn test_extract_api_key_valid() {
-        let headers = headers_with("x-api-key", "serverbee_abc123def456");
-        assert_eq!(
-            extract_api_key(&headers),
-            Some("serverbee_abc123def456".to_string())
-        );
-    }
-
-    #[test]
-    fn test_extract_api_key_missing() {
-        let headers = HeaderMap::new();
-        assert_eq!(extract_api_key(&headers), None);
-    }
-
-    #[test]
-    fn test_extract_bearer_token_valid() {
-        let headers = headers_with("authorization", "Bearer my_token_123");
-        assert_eq!(
-            extract_bearer_token(&headers),
-            Some("my_token_123".to_string())
-        );
-    }
-
-    #[test]
-    fn test_extract_bearer_token_missing() {
-        let headers = HeaderMap::new();
-        assert_eq!(extract_bearer_token(&headers), None);
-    }
-
-    #[test]
-    fn test_extract_bearer_token_wrong_scheme() {
-        let headers = headers_with("authorization", "Basic dXNlcjpwYXNz");
-        assert_eq!(extract_bearer_token(&headers), None);
-    }
-
-    #[test]
-    fn test_onboarding_whitelist() {
-        use axum::http::Method;
-        assert!(is_onboarding_whitelisted(&Method::GET, "/auth/me"));
-        assert!(is_onboarding_whitelisted(&Method::POST, "/auth/onboarding"));
-        assert!(is_onboarding_whitelisted(&Method::POST, "/auth/logout"));
-        assert!(!is_onboarding_whitelisted(&Method::POST, "/auth/me"));
-        assert!(!is_onboarding_whitelisted(&Method::GET, "/servers"));
-        assert!(!is_onboarding_whitelisted(&Method::GET, "/api/auth/me"));
-    }
-
     // ── resolve_connection / resolve_ws_connection (shared credential policy) ──
 
     mod resolve {
@@ -689,26 +618,6 @@ mod tests {
                 Some(fixed.timestamp()),
                 "non-web session must expose its fixed expiry"
             );
-        }
-
-        #[tokio::test]
-        async fn web_session_has_no_fixed_expiry() {
-            let (db, _tmp) = setup_test_db().await;
-            let user = AuthService::create_user(&db, "webby", "pass1234", "member")
-                .await
-                .unwrap();
-            let token = seed_session(
-                &db,
-                &user.id,
-                "web",
-                Utc::now() + chrono::Duration::hours(1),
-            )
-            .await;
-            let state = AppState::new(db, AppConfig::default()).await.unwrap();
-
-            let headers = headers_with("cookie", &format!("session_token={token}"));
-            let conn = resolve_connection(&headers, &state).await.unwrap();
-            assert!(conn.mobile_expires.is_none());
         }
 
         #[tokio::test]

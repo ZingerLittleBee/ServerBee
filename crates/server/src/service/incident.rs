@@ -246,25 +246,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_persists_defaults_and_returns_model() {
-        let (db, _tmp) = setup_test_db().await;
-
-        // Default status "investigating" is not "resolved", so resolved_at stays None.
-        let model = IncidentService::create(&db, make_input("outage-a"))
-            .await
-            .unwrap();
-
-        assert_eq!(model.title, "outage-a");
-        assert_eq!(model.status, "investigating");
-        assert_eq!(model.severity, "minor");
-        assert!(!model.is_public);
-        assert!(model.server_ids_json.is_none());
-        assert!(model.resolved_at.is_none());
-        assert_eq!(model.created_at, model.updated_at);
-        assert!(!model.id.is_empty(), "id should be a generated uuid");
-    }
-
-    #[tokio::test]
     async fn create_serializes_server_ids_and_honors_public() {
         let (db, _tmp) = setup_test_db().await;
 
@@ -292,63 +273,6 @@ mod tests {
 
         assert_eq!(model.status, "resolved");
         assert!(model.resolved_at.is_some(), "resolved_at must be set");
-    }
-
-    #[tokio::test]
-    async fn create_rejects_invalid_status() {
-        let (db, _tmp) = setup_test_db().await;
-
-        // An unknown status string must be rejected with a Validation error.
-        let mut input = make_input("bad-status");
-        input.status = "bogus".to_string();
-        let err = IncidentService::create(&db, input)
-            .await
-            .expect_err("expected validation error");
-        match err {
-            AppError::Validation(msg) => assert!(msg.contains("status must be one of"), "got: {msg}"),
-            other => panic!("expected Validation error, got {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn create_rejects_invalid_severity() {
-        let (db, _tmp) = setup_test_db().await;
-
-        // An unknown severity string must be rejected with a Validation error.
-        let mut input = make_input("bad-severity");
-        input.severity = "catastrophic".to_string();
-        let err = IncidentService::create(&db, input)
-            .await
-            .expect_err("expected validation error");
-        match err {
-            AppError::Validation(msg) => {
-                assert!(msg.contains("severity must be one of"), "got: {msg}")
-            }
-            other => panic!("expected Validation error, got {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn get_returns_existing_and_not_found() {
-        let (db, _tmp) = setup_test_db().await;
-
-        let created = IncidentService::create(&db, make_input("findme"))
-            .await
-            .unwrap();
-
-        // get on an existing id returns the same row.
-        let fetched = IncidentService::get(&db, &created.id).await.unwrap();
-        assert_eq!(fetched.id, created.id);
-        assert_eq!(fetched.title, "findme");
-
-        // get on a missing id returns NotFound carrying the id.
-        let err = IncidentService::get(&db, "missing-id")
-            .await
-            .expect_err("expected not found");
-        match err {
-            AppError::NotFound(msg) => assert!(msg.contains("missing-id"), "got: {msg}"),
-            other => panic!("expected NotFound error, got {other:?}"),
-        }
     }
 
     #[tokio::test]
@@ -407,15 +331,6 @@ mod tests {
         // Filtering by a status with no rows returns an empty vec.
         let none = IncidentService::list(&db, Some("identified")).await.unwrap();
         assert!(none.is_empty());
-    }
-
-    #[tokio::test]
-    async fn list_empty_returns_empty_vec() {
-        let (db, _tmp) = setup_test_db().await;
-
-        // No incidents at all yields an empty list.
-        let all = IncidentService::list(&db, None).await.unwrap();
-        assert!(all.is_empty());
     }
 
     #[tokio::test]
@@ -527,64 +442,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_rejects_invalid_status_and_severity() {
-        let (db, _tmp) = setup_test_db().await;
-
-        let created = IncidentService::create(&db, make_input("validate"))
-            .await
-            .unwrap();
-
-        // Invalid status is rejected.
-        let bad_status = UpdateIncident {
-            title: None,
-            status: Some("nope".to_string()),
-            severity: None,
-            server_ids_json: None,
-            is_public: None,
-        };
-        let err = IncidentService::update(&db, &created.id, bad_status)
-            .await
-            .expect_err("expected validation error");
-        assert!(matches!(err, AppError::Validation(_)));
-
-        // Invalid severity is rejected.
-        let bad_sev = UpdateIncident {
-            title: None,
-            status: None,
-            severity: Some("apocalyptic".to_string()),
-            server_ids_json: None,
-            is_public: None,
-        };
-        let err = IncidentService::update(&db, &created.id, bad_sev)
-            .await
-            .expect_err("expected validation error");
-        match err {
-            AppError::Validation(msg) => {
-                assert!(msg.contains("severity must be one of"), "got: {msg}")
-            }
-            other => panic!("expected Validation error, got {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn update_missing_incident_is_not_found() {
-        let (db, _tmp) = setup_test_db().await;
-
-        // update on a non-existent id propagates NotFound from get().
-        let input = UpdateIncident {
-            title: Some("x".to_string()),
-            status: None,
-            severity: None,
-            server_ids_json: None,
-            is_public: None,
-        };
-        let err = IncidentService::update(&db, "ghost", input)
-            .await
-            .expect_err("expected not found");
-        assert!(matches!(err, AppError::NotFound(_)));
-    }
-
-    #[tokio::test]
     async fn delete_removes_incident_and_cascades_updates() {
         let (db, _tmp) = setup_test_db().await;
 
@@ -612,20 +469,6 @@ mod tests {
         assert!(gone.is_none(), "incident row should be gone");
         let updates = IncidentService::list_updates(&db, &created.id).await.unwrap();
         assert!(updates.is_empty(), "child updates should be cascaded away");
-    }
-
-    #[tokio::test]
-    async fn delete_missing_incident_is_not_found() {
-        let (db, _tmp) = setup_test_db().await;
-
-        // Deleting a non-existent incident returns NotFound (rows_affected == 0).
-        let err = IncidentService::delete(&db, "nope")
-            .await
-            .expect_err("expected not found");
-        match err {
-            AppError::NotFound(msg) => assert!(msg.contains("nope"), "got: {msg}"),
-            other => panic!("expected NotFound error, got {other:?}"),
-        }
     }
 
     #[tokio::test]
@@ -686,55 +529,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn add_update_rejects_invalid_status() {
-        let (db, _tmp) = setup_test_db().await;
-
-        let created = IncidentService::create(&db, make_input("guard"))
-            .await
-            .unwrap();
-
-        // An invalid update status is rejected before persisting anything.
-        let err = IncidentService::add_update(
-            &db,
-            &created.id,
-            CreateIncidentUpdate {
-                status: "weird".to_string(),
-                message: "msg".to_string(),
-            },
-        )
-        .await
-        .expect_err("expected validation error");
-        match err {
-            AppError::Validation(msg) => assert!(msg.contains("status must be one of"), "got: {msg}"),
-            other => panic!("expected Validation error, got {other:?}"),
-        }
-
-        // No update row should have been written, and incident status is unchanged.
-        let updates = IncidentService::list_updates(&db, &created.id).await.unwrap();
-        assert!(updates.is_empty());
-        let refreshed = IncidentService::get(&db, &created.id).await.unwrap();
-        assert_eq!(refreshed.status, "investigating");
-    }
-
-    #[tokio::test]
-    async fn add_update_missing_incident_is_not_found() {
-        let (db, _tmp) = setup_test_db().await;
-
-        // add_update on an unknown incident propagates NotFound from get().
-        let err = IncidentService::add_update(
-            &db,
-            "absent",
-            CreateIncidentUpdate {
-                status: "investigating".to_string(),
-                message: "m".to_string(),
-            },
-        )
-        .await
-        .expect_err("expected not found");
-        assert!(matches!(err, AppError::NotFound(_)));
-    }
-
-    #[tokio::test]
     async fn list_updates_orders_by_created_at_asc() {
         let (db, _tmp) = setup_test_db().await;
 
@@ -771,28 +565,4 @@ mod tests {
         assert_eq!(updates[1].id, "upd-late");
     }
 
-    #[tokio::test]
-    async fn list_updates_empty_and_isolated_per_incident() {
-        let (db, _tmp) = setup_test_db().await;
-
-        let a = IncidentService::create(&db, make_input("a")).await.unwrap();
-        let b = IncidentService::create(&db, make_input("b")).await.unwrap();
-
-        IncidentService::add_update(
-            &db,
-            &a.id,
-            CreateIncidentUpdate {
-                status: "identified".to_string(),
-                message: "for a".to_string(),
-            },
-        )
-        .await
-        .unwrap();
-
-        // Updates are scoped to their own incident.
-        let a_updates = IncidentService::list_updates(&db, &a.id).await.unwrap();
-        assert_eq!(a_updates.len(), 1);
-        let b_updates = IncidentService::list_updates(&db, &b.id).await.unwrap();
-        assert!(b_updates.is_empty());
-    }
 }

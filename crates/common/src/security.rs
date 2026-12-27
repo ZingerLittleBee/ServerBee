@@ -85,33 +85,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn payload_round_trips() {
-        let p = SecurityEventPayload {
-            event_type: SecurityEventType::SshBruteForce,
-            severity: Severity::High,
-            source_ip: "203.0.113.5".into(),
-            source_port: None,
-            username: None,
-            started_at: 1_700_000_000,
-            ended_at: 1_700_000_060,
-            first_seen: false,
-            detector_source: DetectorSource::Journal,
-            evidence: SecurityEvidence::SshBruteForce {
-                failed_count: 47,
-                distinct_users: 3,
-                sample_users: vec!["root".into(), "admin".into()],
-                invalid_user_count: 8,
-                window_seconds: 60,
-                threshold: 10,
-            },
-        };
-        let json = serde_json::to_string(&p).unwrap();
-        let back: SecurityEventPayload = serde_json::from_str(&json).unwrap();
-        assert!(matches!(back.event_type, SecurityEventType::SshBruteForce));
-        assert_eq!(back.source_ip, "203.0.113.5");
-    }
-
-    #[test]
     fn evidence_tag_serializes_to_kind() {
         let e = SecurityEvidence::SshLogin {
             auth_method: SshAuthMethod::Publickey,

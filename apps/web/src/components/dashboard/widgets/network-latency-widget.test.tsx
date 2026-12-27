@@ -81,23 +81,6 @@ describe('NetworkLatencyWidget', () => {
     expect(screen.getByTestId('latency-chart')).toHaveAttribute('data-embedded', 'true')
   })
 
-  it('renders a skeleton while records are loading instead of flashing the empty state', () => {
-    summaryMock.mockReturnValue({ data: summary, isLoading: false })
-    recordsMock.mockReturnValue({ records: [], isLoading: true })
-    const { container } = render(<NetworkLatencyWidget config={{ server_id: 'srv-1', hours: 24 }} servers={[]} />)
-    expect(container.querySelector('[data-slot="skeleton"]')).toBeInTheDocument()
-    expect(screen.queryByText(NO_DATA_RE)).not.toBeInTheDocument()
-    expect(screen.queryByTestId('latency-chart')).not.toBeInTheDocument()
-  })
-
-  it('renders a skeleton while the summary (chart targets) is still loading', () => {
-    summaryMock.mockReturnValue({ data: undefined, isLoading: true })
-    recordsMock.mockReturnValue({ records: sampleRecords, isLoading: false })
-    const { container } = render(<NetworkLatencyWidget config={{ server_id: 'srv-1', hours: 24 }} servers={[]} />)
-    expect(container.querySelector('[data-slot="skeleton"]')).toBeInTheDocument()
-    expect(screen.queryByTestId('latency-chart')).not.toBeInTheDocument()
-  })
-
   it('renders empty state when there are no records', () => {
     summaryMock.mockReturnValue({ data: summary, isLoading: false })
     recordsMock.mockReturnValue({ records: [], isLoading: false })

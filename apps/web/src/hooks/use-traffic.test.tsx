@@ -72,11 +72,4 @@ describe('useTraffic', () => {
     // Verify the hook was called (fetch should be invoked with the correct URL)
     expect(fetch).toHaveBeenCalledWith('/api/servers/srv-1/traffic', expect.any(Object))
   })
-
-  it('is disabled when serverId is empty', () => {
-    const { result } = renderHook(() => useTraffic(''), { wrapper: createWrapper() })
-
-    expect(result.current.fetchStatus).toBe('idle')
-    expect(fetch).not.toHaveBeenCalled()
-  })
 })

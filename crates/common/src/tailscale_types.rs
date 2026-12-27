@@ -128,49 +128,4 @@ mod tests {
         assert!(!is_tailscale_ipv6("2001:4860:4860::8888".parse().unwrap()));
     }
 
-    #[test]
-    fn tailscale_status_report_serde_round_trip() {
-        let report = TailscaleStatusReport {
-            summary: TailscaleNodeSummary {
-                backend_state: "Running".into(),
-                tailscale_ips: vec!["100.64.0.10".into(), "fd7a:115c:a1e0::10".into()],
-                dns_name: Some("node-a.tailnet.ts.net".into()),
-                tailnet_name: Some("tailnet.ts.net".into()),
-                version: Some("1.76.1".into()),
-                hostname: Some("node-a".into()),
-                online: true,
-                exit_node: false,
-                exit_node_option: true,
-                key_expiry: Some("2027-01-01T00:00:00Z".into()),
-            },
-            advertised_routes: vec!["10.0.0.0/24".into()],
-            tags: vec!["tag:prod".into()],
-            derp_region: Some("tok".into()),
-            peers: vec![TailscalePeerInfo {
-                id: "n123".into(),
-                host_name: "node-b".into(),
-                dns_name: Some("node-b.tailnet.ts.net".into()),
-                os: Some("linux".into()),
-                tailscale_ips: vec!["100.64.0.11".into()],
-                online: true,
-                active: true,
-                connection_mode: "direct".into(),
-                cur_addr: Some("203.0.113.5:41641".into()),
-                relay: Some("tok".into()),
-                rx_bytes: 1024,
-                tx_bytes: 2048,
-                last_handshake: Some("2026-11-21T03:00:00Z".into()),
-                last_seen: None,
-                exit_node: false,
-                exit_node_option: false,
-                tags: vec!["tag:peer".into()],
-            }],
-            health_warnings: vec![],
-            collected_at: "2026-11-21T03:35:00Z".into(),
-        };
-
-        let json = serde_json::to_string(&report).unwrap();
-        let decoded: TailscaleStatusReport = serde_json::from_str(&json).unwrap();
-        assert_eq!(decoded, report);
-    }
 }

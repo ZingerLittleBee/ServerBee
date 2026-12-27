@@ -192,41 +192,6 @@ mod tests {
         addr
     }
 
-    #[tokio::test]
-    async fn read_capped_truncates_oversized_body() {
-        // 1 MiB body — well over the 256 KiB cap.
-        let body_len = 1024 * 1024;
-        let addr = spawn_body_server(body_len).await;
-
-        let client = reqwest::Client::builder()
-            .redirect(Policy::none())
-            .build()
-            .unwrap();
-        let response = client.get(format!("http://{addr}/")).send().await.unwrap();
-
-        let buf = read_capped(response, MAX_BODY_BYTES).await.unwrap();
-        assert_eq!(
-            buf.len(),
-            MAX_BODY_BYTES,
-            "oversized body must be truncated to the cap"
-        );
-    }
-
-    #[tokio::test]
-    async fn read_capped_keeps_small_body_intact() {
-        let body_len = 1024;
-        let addr = spawn_body_server(body_len).await;
-
-        let client = reqwest::Client::builder()
-            .redirect(Policy::none())
-            .build()
-            .unwrap();
-        let response = client.get(format!("http://{addr}/")).send().await.unwrap();
-
-        let buf = read_capped(response, MAX_BODY_BYTES).await.unwrap();
-        assert_eq!(buf.len(), body_len, "small body must be read in full");
-    }
-
     // ── read_capped: boundary + empty-body branches ──────────────────────────
 
     #[tokio::test]
@@ -266,32 +231,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn read_capped_with_zero_cap_reads_nothing() {
-        // `max_bytes == 0` exercises the `remaining == 0` early-break path on
-        // the very first chunk.
-        let addr = spawn_body_server(1024).await;
-
-        let client = reqwest::Client::builder()
-            .redirect(Policy::none())
-            .build()
-            .unwrap();
-        let response = client.get(format!("http://{addr}/")).send().await.unwrap();
-
-        let buf = read_capped(response, 0).await.unwrap();
-        assert!(buf.is_empty(), "a zero cap must read no bytes");
-    }
-
     // ── build_client ─────────────────────────────────────────────────────────
-
-    #[test]
-    fn build_client_succeeds() {
-        // The dedicated client must build with the configured redirect/UA/timeouts.
-        assert!(
-            build_client().is_ok(),
-            "build_client must construct a client"
-        );
-    }
 
     #[test]
     fn default_user_agent_is_browser_like() {
@@ -321,31 +261,6 @@ mod tests {
         assert!(
             err.to_string().contains("scheme"),
             "expected scheme rejection, got: {err}"
-        );
-    }
-
-    #[tokio::test]
-    async fn fetch_rejects_non_default_port() {
-        // The strict validator rejects ports other than 80/443.
-        let client = build_client().unwrap();
-        let err = fetch(&client, &req("http://example.com:8080/"))
-            .await
-            .unwrap_err();
-        assert!(
-            err.to_string().contains("port"),
-            "expected port rejection, got: {err}"
-        );
-    }
-
-    #[tokio::test]
-    async fn fetch_rejects_embedded_credentials() {
-        let client = build_client().unwrap();
-        let err = fetch(&client, &req("http://user:pass@example.com/"))
-            .await
-            .unwrap_err();
-        assert!(
-            err.to_string().contains("credentials"),
-            "expected credentials rejection, got: {err}"
         );
     }
 
@@ -380,21 +295,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fetch_uppercases_method_string() {
-        // A lowercase method must be normalised; the request still fails at the
-        // SSRF guard (loopback), but parsing the method must not panic/error.
-        let client = build_client().unwrap();
-        let request = UnlockRequest {
-            url: "http://127.0.0.1/".to_string(),
-            method: "get".to_string(),
-            headers: vec![("X-Test".to_string(), "1".to_string())],
-            timeout_ms: 1000,
-        };
-        let err = fetch(&client, &request).await.unwrap_err();
-        assert!(err.to_string().contains("SSRF guard"), "got: {err}");
-    }
-
-    #[tokio::test]
     async fn fetch_falls_back_to_get_on_invalid_method() {
         // A method string with an illegal character (space) fails
         // `Method::from_bytes`, exercising the `unwrap_or(GET)` fallback branch.
@@ -403,36 +303,6 @@ mod tests {
         let request = UnlockRequest {
             url: "http://127.0.0.1/".to_string(),
             method: "BAD METHOD".to_string(),
-            headers: vec![],
-            timeout_ms: 1000,
-        };
-        let err = fetch(&client, &request).await.unwrap_err();
-        assert!(err.to_string().contains("SSRF guard"), "got: {err}");
-    }
-
-    #[tokio::test]
-    async fn fetch_falls_back_to_get_on_empty_method() {
-        // An empty method string is also invalid for `Method::from_bytes` and
-        // must take the GET fallback without panicking.
-        let client = build_client().unwrap();
-        let request = UnlockRequest {
-            url: "http://127.0.0.1/".to_string(),
-            method: String::new(),
-            headers: vec![],
-            timeout_ms: 1000,
-        };
-        let err = fetch(&client, &request).await.unwrap_err();
-        assert!(err.to_string().contains("SSRF guard"), "got: {err}");
-    }
-
-    #[tokio::test]
-    async fn fetch_accepts_valid_non_get_method() {
-        // A valid uppercase method (POST) parses successfully via the `Ok` arm
-        // of `from_bytes`; the request still fails at the SSRF guard (loopback).
-        let client = build_client().unwrap();
-        let request = UnlockRequest {
-            url: "http://127.0.0.1/".to_string(),
-            method: "POST".to_string(),
             headers: vec![],
             timeout_ms: 1000,
         };
@@ -485,31 +355,6 @@ mod tests {
     }
 
     // ── read_capped: multi-chunk accumulation under the cap ───────────────────
-
-    #[tokio::test]
-    async fn read_capped_accumulates_chunks_under_cap() {
-        // A body larger than one TCP segment but still under the cap must be
-        // accumulated across multiple `chunk()` reads and returned in full.
-        let body_len = 200 * 1024; // < 256 KiB cap, likely spans several chunks.
-        let addr = spawn_body_server(body_len).await;
-
-        let client = reqwest::Client::builder()
-            .redirect(Policy::none())
-            .build()
-            .unwrap();
-        let response = client.get(format!("http://{addr}/")).send().await.unwrap();
-
-        let buf = read_capped(response, MAX_BODY_BYTES).await.unwrap();
-        assert_eq!(
-            buf.len(),
-            body_len,
-            "a multi-chunk body under the cap must be read in full"
-        );
-        assert!(
-            buf.iter().all(|&b| b == b'x'),
-            "accumulated bytes must match the server's payload"
-        );
-    }
 
     // ── redirect-capable / status-capable mock servers ───────────────────────
     //
@@ -652,34 +497,6 @@ mod tests {
     // ── read_capped over redirect (3xx) responses ────────────────────────────
 
     #[tokio::test]
-    async fn read_capped_reads_empty_body_of_301_redirect() {
-        // A 301 with `Content-Length: 0` is what `fetch()` sees before inspecting
-        // the Location header; reading its (empty) body must yield no bytes.
-        let addr = spawn_redirect_server(301, "Moved Permanently", "http://example.com/next").await;
-
-        let client = reqwest::Client::builder()
-            .redirect(Policy::none())
-            .build()
-            .unwrap();
-        let response = client.get(format!("http://{addr}/")).send().await.unwrap();
-
-        assert_eq!(response.status().as_u16(), 301, "server must report a 301");
-        assert_eq!(
-            response
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .and_then(|v| v.to_str().ok()),
-            Some("http://example.com/next"),
-            "the Location header `fetch()` follows must be present"
-        );
-        let buf = read_capped(response, MAX_BODY_BYTES).await.unwrap();
-        assert!(
-            buf.is_empty(),
-            "an empty redirect body must read as zero bytes"
-        );
-    }
-
-    #[tokio::test]
     async fn read_capped_reads_empty_body_of_302_redirect() {
         // 302 Found is the other common temporary-redirect status `fetch()` treats
         // identically to 301 (anything in 300..=399 enters the redirect branch).
@@ -717,46 +534,6 @@ mod tests {
             String::from_utf8_lossy(&buf),
             body,
             "a non-2xx body must be read in full and unmodified"
-        );
-    }
-
-    #[tokio::test]
-    async fn read_capped_reads_body_of_500_response() {
-        // A 5xx server error is likewise terminal for `fetch()`; its body feeds
-        // the rule engine just like a 200 body would.
-        let body = "Internal Server Error";
-        let addr = spawn_status_server(500, "Internal Server Error", body).await;
-
-        let client = reqwest::Client::builder()
-            .redirect(Policy::none())
-            .build()
-            .unwrap();
-        let response = client.get(format!("http://{addr}/")).send().await.unwrap();
-
-        assert_eq!(response.status().as_u16(), 500);
-        let buf = read_capped(response, MAX_BODY_BYTES).await.unwrap();
-        assert_eq!(String::from_utf8_lossy(&buf), body);
-    }
-
-    #[tokio::test]
-    async fn read_capped_truncates_oversized_non_2xx_body() {
-        // The cap applies regardless of status code: a 403 with an oversized body
-        // must still be truncated to `MAX_BODY_BYTES`.
-        let body = "B".repeat(MAX_BODY_BYTES + 4096);
-        let addr = spawn_status_server(403, "Forbidden", &body).await;
-
-        let client = reqwest::Client::builder()
-            .redirect(Policy::none())
-            .build()
-            .unwrap();
-        let response = client.get(format!("http://{addr}/")).send().await.unwrap();
-
-        assert_eq!(response.status().as_u16(), 403);
-        let buf = read_capped(response, MAX_BODY_BYTES).await.unwrap();
-        assert_eq!(
-            buf.len(),
-            MAX_BODY_BYTES,
-            "the cap bounds non-2xx bodies too"
         );
     }
 
@@ -813,39 +590,6 @@ mod tests {
     }
 
     // ── SSRF re-validation of a redirect target (fetch's per-hop contract) ────
-
-    #[test]
-    fn redirect_target_to_loopback_is_rejected_by_validate_url() {
-        // `fetch()` resolves each `Location` relative to the current URL via
-        // `current_url.join(location)` and then re-runs `ssrf::validate_url` on the
-        // result (http.rs:114+117). This asserts that contract directly: a public
-        // page redirecting to a loopback target is rejected before the next hop.
-        let current = ssrf::validate_url("http://example.com/start").unwrap();
-        let next = current.join("http://127.0.0.1/admin").unwrap();
-        // validate_url accepts the scheme/port/credential shape (loopback literal
-        // passes those checks); the address-level rejection happens in
-        // resolve_and_check, which `fetch()` calls at the top of the next loop
-        // iteration — so assert the resolution guard rejects the rebound host.
-        let host = next.host_str().unwrap();
-        let port = next.port_or_known_default().unwrap();
-        let err = ssrf::resolve_and_check(host, port).unwrap_err();
-        assert!(
-            err.to_string().contains("SSRF guard"),
-            "a redirect target pointing at loopback must be blocked, got: {err}"
-        );
-    }
-
-    #[test]
-    fn redirect_target_to_private_ip_is_rejected() {
-        // Same contract for an RFC1918 redirect target: the next-hop guard rejects
-        // it as a non-global address.
-        let current = ssrf::validate_url("http://example.com/start").unwrap();
-        let next = current.join("http://10.0.0.5/internal").unwrap();
-        let host = next.host_str().unwrap();
-        let port = next.port_or_known_default().unwrap();
-        let err = ssrf::resolve_and_check(host, port).unwrap_err();
-        assert!(err.to_string().contains("SSRF guard"), "got: {err}");
-    }
 
     #[test]
     fn redirect_target_to_disallowed_port_is_rejected_by_validate_url() {

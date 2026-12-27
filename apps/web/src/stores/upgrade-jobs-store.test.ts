@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { UpgradeJob } from './upgrade-jobs-store'
 import { useUpgradeJobsStore } from './upgrade-jobs-store'

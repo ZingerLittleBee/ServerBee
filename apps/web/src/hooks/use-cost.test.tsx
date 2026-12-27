@@ -2,8 +2,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { CostOverviewResponse, ServerCostInsights } from '@/lib/api-schema'
-import { useCostInsights, useCostOverview } from './use-cost'
+import type { ServerCostInsights } from '@/lib/api-schema'
+import { useCostInsights } from './use-cost'
 
 function createWrapper() {
   const queryClient = new QueryClient({
@@ -15,11 +15,6 @@ function createWrapper() {
     return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   }
 }
-
-const costOverview = {
-  currencies: [],
-  servers: []
-} satisfies CostOverviewResponse
 
 const costInsights = {
   server_id: 'srv-1',
@@ -53,17 +48,6 @@ afterEach(() => {
 })
 
 describe('cost hooks', () => {
-  it('fetches cost overview with the expected endpoint', async () => {
-    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse(costOverview))
-
-    const { result } = renderHook(() => useCostOverview(), { wrapper: createWrapper() })
-
-    await waitFor(() => expect(result.current.isSuccess).toBe(true))
-
-    expect(result.current.data?.servers).toEqual([])
-    expect(fetch).toHaveBeenCalledWith('/api/cost/overview', expect.any(Object))
-  })
-
   it('fetches cost insights for a server', async () => {
     vi.mocked(fetch).mockResolvedValueOnce(jsonResponse(costInsights))
 

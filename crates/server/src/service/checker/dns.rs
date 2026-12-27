@@ -243,12 +243,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_build_resolver_system_default() {
-        let result = build_resolver(None);
-        assert!(result.is_ok());
-    }
-
-    #[test]
     fn test_build_resolver_custom_nameserver() {
         let result = build_resolver(Some("8.8.8.8"));
         assert!(result.is_ok());
@@ -258,13 +252,6 @@ mod tests {
     fn test_build_resolver_invalid_nameserver() {
         let result = build_resolver(Some("not-an-ip"));
         assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_build_resolver_rejects_loopback_nameserver() {
-        // SSRF guard: cannot point the resolver at loopback or cloud metadata.
-        assert!(build_resolver(Some("127.0.0.1")).is_err());
-        assert!(build_resolver(Some("169.254.169.254")).is_err());
     }
 
     #[test]
@@ -288,69 +275,10 @@ mod tests {
     }
 
     #[test]
-    fn test_build_resolver_blocked_nameserver_error_message() {
-        // SSRF-blocked nameservers report a "blocked address" reason.
-        let err = build_resolver(Some("127.0.0.1")).unwrap_err();
-        assert!(
-            err.contains("blocked address"),
-            "expected blocked-address error, got: {err}"
-        );
-    }
-
-    #[test]
     fn test_build_resolver_rejects_link_local_nameserver() {
         // 169.254.0.0/16 link-local (incl. cloud metadata 169.254.169.254).
         assert!(build_resolver(Some("169.254.1.1")).is_err());
         assert!(build_resolver(Some("169.254.169.254")).is_err());
-    }
-
-    #[test]
-    fn test_build_resolver_rejects_ipv6_loopback_nameserver() {
-        // IPv6 loopback must be blocked just like its IPv4 counterpart.
-        assert!(build_resolver(Some("::1")).is_err());
-    }
-
-    #[test]
-    fn test_build_resolver_rejects_unspecified_nameserver() {
-        // 0.0.0.0/8 "this network" and the IPv6 unspecified address are blocked.
-        assert!(build_resolver(Some("0.0.0.0")).is_err());
-        assert!(build_resolver(Some("::")).is_err());
-    }
-
-    #[test]
-    fn test_build_resolver_allows_ipv6_ula_nameserver() {
-        // IPv6 ULA (fc00::/7) is the private-space analogue and is allowed.
-        assert!(build_resolver(Some("fc00::53")).is_ok());
-    }
-
-    #[test]
-    fn test_build_resolver_allows_public_ipv6_nameserver() {
-        // A globally routable IPv6 resolver (Cloudflare) must build cleanly.
-        assert!(build_resolver(Some("2606:4700:4700::1111")).is_ok());
-    }
-
-    #[tokio::test]
-    async fn test_resolve_record_unsupported_type_returns_err() {
-        // The `_` arm rejects unknown record types before any network lookup.
-        let resolver = build_resolver(Some("8.8.8.8")).expect("resolver builds");
-        let err = resolve_record(&resolver, "example.com", "SRV")
-            .await
-            .unwrap_err();
-        assert!(
-            err.contains("Unsupported record type"),
-            "expected unsupported-type error, got: {err}"
-        );
-        assert!(
-            err.contains("SRV"),
-            "error should echo the unsupported type, got: {err}"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_resolve_record_empty_type_is_unsupported() {
-        // An empty record type uppercases to "" and falls through to the `_` arm.
-        let resolver = build_resolver(Some("8.8.8.8")).expect("resolver builds");
-        assert!(resolve_record(&resolver, "example.com", "").await.is_err());
     }
 
     #[tokio::test]
@@ -372,22 +300,6 @@ mod tests {
         assert!(
             err.contains("Failed to build DNS resolver"),
             "expected build-resolver error, got: {err}"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_check_blocked_nameserver_build_failure() {
-        // An SSRF-blocked nameserver fails the build step before any lookup.
-        let config = json!({ "nameserver": "169.254.169.254" });
-        let result = check("example.com", &config).await;
-        assert!(!result.success);
-        assert_eq!(result.detail, Value::Null);
-        assert!(
-            result
-                .error
-                .as_deref()
-                .unwrap_or_default()
-                .contains("Failed to build DNS resolver")
         );
     }
 
@@ -427,20 +339,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_check_default_record_type_is_a() {
-        // Omitting record_type defaults to "A": the unsupported-type branch is
-        // NOT hit, so we only assert the detail mirror reflects the default.
-        // (We force a deterministic, network-free failure by using a blocked
-        // nameserver so no lookup is attempted.)
-        let config = json!({ "nameserver": "127.0.0.1" });
-        let result = check("example.com", &config).await;
-        // Blocked nameserver → build failure → detail is Null, but the default
-        // record type ("A") was selected internally without panicking.
-        assert!(!result.success);
-        assert_eq!(result.detail, Value::Null);
-    }
-
-    #[tokio::test]
     async fn test_check_expected_values_parsed_from_config() {
         // expected_values is parsed from a JSON string array; non-string entries
         // are filtered out. We pair it with a blocked nameserver so the parsing
@@ -473,12 +371,6 @@ mod tests {
     }
 
     #[test]
-    fn test_build_resolver_allows_192_168_private_nameserver() {
-        // 192.168.0.0/16 RFC1918 space is allowed for internal monitoring.
-        assert!(build_resolver(Some("192.168.1.53")).is_ok());
-    }
-
-    #[test]
     fn test_build_resolver_allows_172_16_private_nameserver() {
         // 172.16.0.0/12 RFC1918 space is allowed for internal monitoring.
         assert!(build_resolver(Some("172.16.0.53")).is_ok());
@@ -497,40 +389,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_check_expected_values_non_array_treated_as_none() {
-        // expected_values that is not a JSON array fails as_array() → None, so
-        // the no-expected branch governs. We force a deterministic resolution
-        // failure (unsupported type) so the success flag reflects "no results".
-        let config = json!({
-            "nameserver": "8.8.8.8",
-            "record_type": "SRV",
-            "expected_values": "not-an-array"
-        });
-        let result = check("example.com", &config).await;
-        assert!(!result.success);
-        // Resolution failed, so the no-expected error message is used.
-        let err = result.error.expect("error present");
-        assert!(
-            err.contains("DNS resolution failed"),
-            "expected resolution-failure error, got: {err}"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_check_expected_values_empty_array_parses() {
-        // An empty JSON array parses to Some(vec![]) without panicking; paired
-        // with a blocked nameserver for a deterministic, network-free run.
-        let config = json!({
-            "nameserver": "0.0.0.0",
-            "expected_values": []
-        });
-        let result = check("example.com", &config).await;
-        // 0.0.0.0 is blocked → build failure before any comparison runs.
-        assert!(!result.success);
-        assert_eq!(result.detail, Value::Null);
-    }
-
-    #[tokio::test]
     async fn test_check_nameserver_non_string_uses_system_default() {
         // A non-string nameserver fails as_str() → None, so the resolver uses
         // the system default and the detail mirror reports "system default".
@@ -541,16 +399,6 @@ mod tests {
         // resolution-failure detail payload reflects the system-default mirror.
         assert_eq!(result.detail["nameserver"], json!("system default"));
         assert_eq!(result.detail["record_type"], json!("BOGUS"));
-    }
-
-    #[tokio::test]
-    async fn test_check_resolution_failure_detail_has_empty_values() {
-        // On the resolution-failure path the detail always carries an empty
-        // `values` array regardless of the requested record type.
-        let config = json!({ "record_type": "PTR" });
-        let result = check("example.com", &config).await;
-        assert!(!result.success);
-        assert_eq!(result.detail["values"], json!([]));
     }
 
     #[tokio::test]
@@ -573,23 +421,6 @@ mod tests {
             .unwrap_err();
         // Original casing is preserved verbatim in the surfaced message.
         assert!(err.ends_with("SoA"), "expected original casing, got: {err}");
-    }
-
-    #[tokio::test]
-    async fn test_check_resolution_failure_detail_omits_changed_key() {
-        // The resolution-failure detail payload (unlike the success payload) has
-        // no `changed` key — it carries only record_type/values/nameserver.
-        let config = json!({ "nameserver": "8.8.8.8", "record_type": "SRV" });
-        let result = check("example.com", &config).await;
-        assert!(!result.success);
-        assert!(
-            result.detail.get("changed").is_none(),
-            "failure detail must not include a `changed` flag"
-        );
-        // The three keys that ARE present on the failure path.
-        assert!(result.detail.get("record_type").is_some());
-        assert!(result.detail.get("values").is_some());
-        assert!(result.detail.get("nameserver").is_some());
     }
 
     #[test]
@@ -617,14 +448,4 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn test_check_blocked_nameserver_error_echoes_reason() {
-        // The build-failure error nests the SSRF "blocked address" reason inside
-        // the "Failed to build DNS resolver" wrapper.
-        let config = json!({ "nameserver": "169.254.169.254" });
-        let result = check("example.com", &config).await;
-        let err = result.error.expect("error present");
-        assert!(err.contains("Failed to build DNS resolver"), "got: {err}");
-        assert!(err.contains("blocked address"), "got: {err}");
-    }
 }

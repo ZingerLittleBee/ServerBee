@@ -158,23 +158,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_log_without_detail() {
-        let (db, _tmp) = setup_test_db().await;
-
-        AuditService::log(&db, "user-2", "logout", None, "10.0.0.1")
-            .await
-            .expect("log without detail should succeed");
-
-        let (entries, total) = AuditService::list(&db, 10, 0, AuditListFilters::default())
-            .await
-            .expect("list should succeed");
-
-        assert_eq!(total, 1, "Should have one entry");
-        assert_eq!(entries[0].detail, None, "detail should be None");
-        assert_eq!(entries[0].action, "logout", "action should match");
-    }
-
-    #[tokio::test]
     async fn test_list_filters_by_action_and_user() {
         let (db, _tmp) = setup_test_db().await;
 

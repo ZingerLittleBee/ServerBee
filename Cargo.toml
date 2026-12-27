@@ -25,6 +25,12 @@ thiserror = "2"
 anyhow = "1"
 chrono-tz = "0.10"
 
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

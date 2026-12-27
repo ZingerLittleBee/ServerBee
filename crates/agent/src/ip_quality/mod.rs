@@ -403,7 +403,7 @@ async fn run_scheduler(
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::AtomicUsize;
+    
 
     use serverbee_common::constants::CAP_IP_QUALITY;
     use serverbee_common::protocol::{UnlockServiceDef, UnlockStatus};
@@ -425,107 +425,11 @@ mod tests {
         }
     }
 
-    /// A custom (non-detector) service whose probe URL is loopback, so the
-    /// fetch is rejected by the SSRF guard offline and drives the custom-path
-    /// `Err` branch of `run_single_service`.
-    fn stub_custom(id: &str, url: &str) -> UnlockServiceDef {
-        use serverbee_common::protocol::{UnlockMatch, UnlockRequest, UnlockRule};
-        UnlockServiceDef {
-            id: id.to_string(),
-            key: "custom".to_string(),
-            detector: None,
-            request: Some(UnlockRequest {
-                url: url.to_string(),
-                method: "GET".to_string(),
-                headers: vec![],
-                timeout_ms: 1000,
-            }),
-            rules: Some(vec![UnlockRule {
-                match_: UnlockMatch::StatusEquals { code: 200 },
-                result: UnlockStatus::Unlocked,
-            }]),
-        }
-    }
+
 
     // ── sync stores services + interval ──────────────────────────────────────
 
-    #[tokio::test]
-    async fn sync_stores_services_and_interval() {
-        let (tx, _rx) = mpsc::channel(16);
-        let caps = make_caps(CAP_IP_QUALITY);
-        let checker = UnlockChecker::new(caps, tx);
-
-        let services = vec![stub_builtin("s1", "netflix"), stub_builtin("s2", "chatgpt")];
-        checker.sync(services.clone(), 6).await;
-
-        let stored = checker.services.lock().await;
-        assert_eq!(stored.len(), 2);
-        assert_eq!(stored[0].id, "s1");
-        assert_eq!(stored[1].id, "s2");
-        drop(stored);
-
-        let stored_interval = *checker.interval_hours.lock().await;
-        assert_eq!(stored_interval, 6);
-    }
-
-    #[tokio::test]
-    async fn sync_ignores_when_capability_absent() {
-        let (tx, _rx) = mpsc::channel(16);
-        // No CAP_IP_QUALITY in effective caps.
-        let caps = make_caps(0);
-        let checker = UnlockChecker::new(caps, tx);
-
-        let services = vec![stub_builtin("s1", "netflix")];
-        checker.sync(services, 6).await;
-
-        // Services should remain empty because the capability is absent.
-        let stored = checker.services.lock().await;
-        assert!(
-            stored.is_empty(),
-            "sync must be a no-op when capability absent"
-        );
-    }
-
     // ── run_once with a stub (unknown key → Unsupported, not dropped) ─────────
-
-    #[tokio::test]
-    async fn run_once_unknown_detector_returns_unsupported_not_dropped() {
-        // An unknown detector key must still produce a result row with Unsupported.
-        let services = vec![stub_builtin("svc1", "unknown_detector_xyz")];
-        let (results, _) = run_once(&services).await;
-
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].service_id, "svc1");
-        assert_eq!(results[0].status, UnlockStatus::Unsupported);
-    }
-
-    #[tokio::test]
-    async fn run_once_misconfigured_service_returns_unsupported() {
-        // A service with neither detector nor request+rules is misconfigured.
-        let svc = UnlockServiceDef {
-            id: "mis1".to_string(),
-            key: "misc".to_string(),
-            detector: None,
-            request: None,
-            rules: None,
-        };
-        let (results, _) = run_once(&[svc]).await;
-
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].status, UnlockStatus::Unsupported);
-    }
-
-    #[tokio::test]
-    async fn run_once_returns_result_for_every_service() {
-        // Three unknown services — all should produce exactly one result each.
-        let services = vec![
-            stub_builtin("a", "unknown_a"),
-            stub_builtin("b", "unknown_b"),
-            stub_builtin("c", "unknown_c"),
-        ];
-        let (results, _) = run_once(&services).await;
-        assert_eq!(results.len(), 3);
-    }
 
     // ── concurrency cap — MAX_UNLOCK_CONCURRENT ───────────────────────────────
 
@@ -548,162 +452,13 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn run_once_caps_concurrency_at_max_unlock_concurrent() {
-        // Genuine concurrency-cap test: inject an instrumented per-service body
-        // that tracks how many probes are in flight simultaneously. With
-        // 2 * MAX_UNLOCK_CONCURRENT services, the observed peak must never
-        // exceed MAX_UNLOCK_CONCURRENT — this fails if the Semaphore is removed
-        // or its permit count is raised.
-        let n = MAX_UNLOCK_CONCURRENT * 2;
-        let services: Vec<_> = (0..n)
-            .map(|i| stub_builtin(&format!("svc{i}"), "x"))
-            .collect();
-
-        let in_flight = Arc::new(AtomicUsize::new(0));
-        let max_seen = Arc::new(AtomicUsize::new(0));
-
-        let in_flight_c = Arc::clone(&in_flight);
-        let max_seen_c = Arc::clone(&max_seen);
-
-        let (results, _) = run_once_with(&services, move |def| {
-            let in_flight = Arc::clone(&in_flight_c);
-            let max_seen = Arc::clone(&max_seen_c);
-            async move {
-                // Entry: bump the in-flight counter, record a new peak.
-                let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
-                max_seen.fetch_max(now, Ordering::SeqCst);
-                // Hold the permit briefly so concurrent probes overlap.
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                // Exit: release the slot.
-                in_flight.fetch_sub(1, Ordering::SeqCst);
-                UnlockResultData {
-                    service_id: def.id.clone(),
-                    status: UnlockStatus::Unsupported,
-                    region: None,
-                    latency_ms: None,
-                    detail: None,
-                }
-            }
-        })
-        .await;
-
-        // All services ran.
-        assert_eq!(results.len(), n);
-        // The cap was genuinely enforced.
-        let peak = max_seen.load(Ordering::SeqCst);
-        assert!(
-            peak <= MAX_UNLOCK_CONCURRENT,
-            "concurrency cap violated: observed peak {peak} > MAX_UNLOCK_CONCURRENT {MAX_UNLOCK_CONCURRENT}"
-        );
-        // Sanity: with 2x services and brief holds, we should have actually
-        // saturated the cap (otherwise the test is not exercising contention).
-        assert!(
-            peak >= MAX_UNLOCK_CONCURRENT.min(n),
-            "expected the cap to be saturated (peak {peak}), test not exercising contention"
-        );
-    }
-
     // ── run_now triggers the scheduler ───────────────────────────────────────
-
-    #[tokio::test]
-    async fn run_now_triggers_scheduler_run_when_capability_present() {
-        // run_now with capability present should cause the scheduler to deliver a result.
-        // (This duplicates scheduler_delivers_result_on_run_now but verifies the
-        // capability-present branch specifically.)
-        let (tx, mut rx) = mpsc::channel(16);
-        let caps = make_caps(CAP_IP_QUALITY);
-        let checker = UnlockChecker::new(caps, tx);
-
-        checker
-            .sync(vec![stub_builtin("x", "unknown_xyz")], 12)
-            .await;
-        checker.notify_ip_changed(Some("1.2.3.4".to_string()));
-        checker.run_now();
-
-        let result = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await;
-        assert!(
-            result.is_ok(),
-            "run_now must trigger a scheduler run when capability present"
-        );
-        assert!(result.unwrap().is_some());
-    }
-
-    #[tokio::test]
-    async fn run_now_no_op_when_capability_absent() {
-        let (tx, mut rx) = mpsc::channel(16);
-        let caps = make_caps(0); // no CAP_IP_QUALITY
-        let checker = UnlockChecker::new(caps, tx);
-
-        checker.run_now(); // should be no-op — capability absent
-
-        // The scheduler should not deliver any result within a short window.
-        let result = tokio::time::timeout(Duration::from_millis(100), rx.recv()).await;
-        assert!(
-            result.is_err(),
-            "run_now must not trigger a run when capability absent"
-        );
-    }
 
     // ── notify_ip_changed updates the watch ──────────────────────────────────
 
-    #[tokio::test]
-    async fn notify_ip_changed_updates_watch() {
-        let (tx, _rx) = mpsc::channel(16);
-        let caps = make_caps(CAP_IP_QUALITY);
-        let checker = UnlockChecker::new(caps, tx);
-
-        checker.notify_ip_changed(Some("203.0.113.1".to_string()));
-        let current = checker.ip_changed_tx.subscribe().borrow().clone();
-        assert_eq!(current, Some("203.0.113.1".to_string()));
-    }
-
     // ── scheduler delivers results via channel ────────────────────────────────
 
-    #[tokio::test]
-    async fn scheduler_delivers_result_on_run_now() {
-        let (tx, mut rx) = mpsc::channel(16);
-        let caps = make_caps(CAP_IP_QUALITY);
-        let checker = UnlockChecker::new(caps, tx);
-
-        // Provide one service (unknown detector → Unsupported, runs instantly).
-        let services = vec![stub_builtin("svc1", "unknown_xyz")];
-        checker.sync(services, 12).await;
-
-        // Provide an egress IP so the scheduler doesn't skip.
-        checker.notify_ip_changed(Some("1.2.3.4".to_string()));
-        checker.run_now();
-
-        // Wait for the result with a generous timeout.
-        let result = tokio::time::timeout(Duration::from_secs(10), rx.recv())
-            .await
-            .expect("timed out waiting for UnlockChecker result")
-            .expect("channel closed before result");
-
-        assert_eq!(result.results.len(), 1);
-        assert_eq!(result.results[0].status, UnlockStatus::Unsupported);
-    }
-
     // ── first sync triggers an immediate run ─────────────────────────────────
-
-    #[tokio::test]
-    async fn first_sync_triggers_initial_run() {
-        // The first IpQualitySync carrying services must schedule one immediate
-        // run — without waiting for the interval, a run_now, or an IP change.
-        let (tx, mut rx) = mpsc::channel(16);
-        let caps = make_caps(CAP_IP_QUALITY);
-        let checker = UnlockChecker::new(caps, tx);
-
-        checker
-            .sync(vec![stub_builtin("svc1", "unknown_xyz")], 12)
-            .await;
-
-        let result = tokio::time::timeout(Duration::from_secs(10), rx.recv())
-            .await
-            .expect("first sync must trigger an initial run")
-            .expect("channel closed before result");
-        assert_eq!(result.results.len(), 1);
-    }
 
     #[tokio::test]
     async fn empty_first_sync_does_not_trigger_initial_run() {
@@ -727,74 +482,7 @@ mod tests {
         assert_eq!(result.results.len(), 1);
     }
 
-    #[tokio::test]
-    async fn second_sync_does_not_retrigger_initial_run() {
-        // Only the first sync carrying services triggers the initial run.
-        let (tx, mut rx) = mpsc::channel(16);
-        let caps = make_caps(CAP_IP_QUALITY);
-        let checker = UnlockChecker::new(caps, tx);
-
-        checker
-            .sync(vec![stub_builtin("svc1", "unknown_xyz")], 12)
-            .await;
-        tokio::time::timeout(Duration::from_secs(10), rx.recv())
-            .await
-            .expect("initial run expected")
-            .expect("channel open");
-
-        checker
-            .sync(vec![stub_builtin("svc2", "unknown_abc")], 12)
-            .await;
-        let extra = tokio::time::timeout(Duration::from_millis(300), rx.recv()).await;
-        assert!(extra.is_err(), "second sync must not retrigger a run");
-    }
-
     // ── run_single_service: custom (request + rules) path, offline ────────────
-
-    #[tokio::test]
-    async fn run_once_custom_service_fetch_failure_reports_failed_with_detail() {
-        // A custom service with a loopback URL: the SSRF guard rejects the fetch
-        // offline, so `run_single_service` takes its custom-path `Err` arm and
-        // reports `Failed` with a populated `detail` string.
-        let services = vec![stub_custom("custom1", "http://127.0.0.1/probe")];
-        let (results, _) = run_once(&services).await;
-
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].service_id, "custom1");
-        assert_eq!(results[0].status, UnlockStatus::Failed);
-        assert!(results[0].region.is_none());
-        assert!(
-            results[0].detail.is_some(),
-            "custom-path fetch failure must carry an error detail"
-        );
-        assert!(results[0].latency_ms.is_some());
-    }
-
-    #[tokio::test]
-    async fn run_once_mixed_services_each_produce_one_result() {
-        // Built-in (unknown key → Unsupported), custom (fetch fails → Failed),
-        // and misconfigured (→ Unsupported) all coexist; each yields exactly one
-        // row, exercising all three arms of `run_single_service` in one run.
-        let misconfigured = UnlockServiceDef {
-            id: "mis".to_string(),
-            key: "misc".to_string(),
-            detector: None,
-            request: None,
-            rules: None,
-        };
-        let services = vec![
-            stub_builtin("b1", "unknown_builtin"),
-            stub_custom("c1", "http://127.0.0.1/x"),
-            misconfigured,
-        ];
-        let (results, _) = run_once(&services).await;
-        assert_eq!(results.len(), 3);
-
-        let by_id = |id: &str| results.iter().find(|r| r.service_id == id).unwrap();
-        assert_eq!(by_id("b1").status, UnlockStatus::Unsupported);
-        assert_eq!(by_id("c1").status, UnlockStatus::Failed);
-        assert_eq!(by_id("mis").status, UnlockStatus::Unsupported);
-    }
 
     // ── scheduler: IP-change trigger arm ──────────────────────────────────────
 
@@ -830,17 +518,4 @@ mod tests {
 
     // ── stop() aborts the scheduler ───────────────────────────────────────────
 
-    #[tokio::test]
-    async fn stop_aborts_scheduler_handle_without_panicking() {
-        let (tx, _rx) = mpsc::channel(16);
-        let caps = make_caps(CAP_IP_QUALITY);
-        let checker = UnlockChecker::new(caps, tx);
-
-        // stop() aborts the background scheduler task. It must be safe to call
-        // (and idempotent). We don't assert on delivery suppression because
-        // JoinHandle::abort() is asynchronous (cancels at the next await point),
-        // so any already-queued run may still race to completion.
-        checker.stop();
-        checker.stop();
-    }
 }

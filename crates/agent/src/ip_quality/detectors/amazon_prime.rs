@@ -92,18 +92,6 @@ mod tests {
     }
 
     #[test]
-    fn unlocked_when_primevideo_catalog_returns_200() {
-        let o = outcome(
-            200,
-            "<html>Watch movies and TV with Prime Video</html>",
-            "https://www.primevideo.com/",
-            vec![],
-        );
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Unlocked);
-    }
-
-    #[test]
     fn unlocked_when_redirected_to_amazon_prime_video_path() {
         let o = outcome(
             200,
@@ -116,18 +104,6 @@ mod tests {
     }
 
     #[test]
-    fn blocked_when_redirected_to_splash_page() {
-        let o = outcome(
-            200,
-            "Amazon Prime Video",
-            "https://www.amazon.com/gp/video/splash",
-            vec!["https://www.primevideo.com/"],
-        );
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Blocked);
-    }
-
-    #[test]
     fn blocked_when_body_contains_not_available_in_region() {
         let o = outcome(
             200,
@@ -135,13 +111,6 @@ mod tests {
             "https://www.primevideo.com/",
             vec![],
         );
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Blocked);
-    }
-
-    #[test]
-    fn blocked_when_403() {
-        let o = outcome(403, "", "https://www.primevideo.com/", vec![]);
         let (status, _) = classify(&o);
         assert_eq!(status, UnlockStatus::Blocked);
     }

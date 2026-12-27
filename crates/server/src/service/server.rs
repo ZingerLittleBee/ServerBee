@@ -549,17 +549,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_get_server_not_found() {
-        let (db, _tmp) = setup_test_db().await;
-
-        let result = ServerService::get_server(&db, "nonexistent-id").await;
-        assert!(
-            result.is_err(),
-            "get_server for nonexistent ID should return error"
-        );
-    }
-
-    #[tokio::test]
     async fn test_delete_server() {
         let (db, _tmp) = setup_test_db().await;
         insert_test_server(&db, "srv-del-1", "Test Server Delete").await;

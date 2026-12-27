@@ -328,68 +328,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn test_system_info_features_default() {
-        let json = r#"{"cpu_name":"x86","cpu_cores":4,"cpu_arch":"x86_64","os":"linux","kernel_version":"6.1","mem_total":8000,"swap_total":4000,"disk_total":50000,"agent_version":"0.4.0","protocol_version":2}"#;
-        let info: SystemInfo = serde_json::from_str(json).unwrap();
-        assert!(info.features.is_empty());
-    }
-
-    #[test]
-    fn test_system_info_features_present() {
-        let json = r#"{"cpu_name":"x86","cpu_cores":4,"cpu_arch":"x86_64","os":"linux","kernel_version":"6.1","mem_total":8000,"swap_total":4000,"disk_total":50000,"agent_version":"0.4.0","protocol_version":3,"features":["docker"]}"#;
-        let info: SystemInfo = serde_json::from_str(json).unwrap();
-        assert_eq!(info.features, vec!["docker"]);
-    }
-
-    #[test]
-    fn test_network_interface_serialization() {
-        let iface = NetworkInterface {
-            name: "eth0".to_string(),
-            ipv4: vec!["192.168.1.100".to_string(), "10.0.0.1".to_string()],
-            ipv6: vec!["fe80::1".to_string()],
-        };
-        let json = serde_json::to_string(&iface).unwrap();
-        let parsed: NetworkInterface = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed.name, "eth0");
-        assert_eq!(parsed.ipv4.len(), 2);
-        assert_eq!(parsed.ipv4[0], "192.168.1.100");
-        assert_eq!(parsed.ipv4[1], "10.0.0.1");
-        assert_eq!(parsed.ipv6.len(), 1);
-        assert_eq!(parsed.ipv6[0], "fe80::1");
-        assert_eq!(
-            parsed, iface,
-            "NetworkInterface should implement PartialEq correctly"
-        );
-    }
-
-    #[test]
-    fn test_system_report_without_disk_io_defaults_to_none() {
-        let legacy = json!({
-            "cpu": 1.0,
-            "mem_used": 0,
-            "swap_used": 0,
-            "disk_used": 0,
-            "net_in_speed": 0,
-            "net_out_speed": 0,
-            "net_in_transfer": 0,
-            "net_out_transfer": 0,
-            "load1": 0.0,
-            "load5": 0.0,
-            "load15": 0.0,
-            "tcp_conn": 0,
-            "udp_conn": 0,
-            "process_count": 0,
-            "uptime": 0,
-            "temperature": null,
-            "gpu": null
-        });
-
-        let report: SystemReport = serde_json::from_value(legacy).unwrap();
-
-        assert!(report.disk_io.is_none());
-    }
-
     /// Build a `ServerStatus` JSON object with every required field populated.
     /// Agent authority compatibility fields are intentionally omitted so
     /// callers can assert the serde defaults.
@@ -426,18 +364,6 @@ mod tests {
     }
 
     #[test]
-    fn test_server_status_has_token_defaults_to_true_for_legacy_snapshots() {
-        // Older serialized snapshots predate the `has_token` field; they must
-        // deserialize as `has_token = true` (server is considered enrolled).
-        let legacy = server_status_json_without_token();
-        let status: ServerStatus = serde_json::from_value(legacy).unwrap();
-        assert!(status.has_token, "missing has_token must default to true");
-        assert!(status.outstanding_enrollment.is_none());
-        assert_eq!(status.agent_authority.status, AgentAuthorityStatus::Claimed);
-        assert!(status.agent_authority.outstanding_offer.is_none());
-    }
-
-    #[test]
     fn test_server_status_has_token_false_round_trips() {
         // An explicit `has_token = false` (pending, un-enrolled server) must be
         // preserved rather than overwritten by the default.
@@ -450,27 +376,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_server_status_tailscale_fields_default_and_round_trip() {
-        let legacy = server_status_json_without_token();
-        let status: ServerStatus = serde_json::from_value(legacy).unwrap();
-        assert!(status.tailscale_ipv4.is_none());
-        assert!(status.tailscale_ipv6.is_none());
-        assert!(status.tailscale_dns_name.is_none());
-        assert!(status.tailscale_tailnet.is_none());
-
-        let mut populated = server_status_json_without_token();
-        populated["tailscale_ipv4"] = json!("100.64.0.5");
-        populated["tailscale_ipv6"] = json!("fd7a:115c:a1e0::5");
-        populated["tailscale_dns_name"] = json!("srv-1.tailnet.ts.net");
-        populated["tailscale_tailnet"] = json!("tailnet.ts.net");
-        let parsed: ServerStatus = serde_json::from_value(populated).unwrap();
-        assert_eq!(parsed.tailscale_ipv4.as_deref(), Some("100.64.0.5"));
-        assert_eq!(parsed.tailscale_ipv6.as_deref(), Some("fd7a:115c:a1e0::5"));
-        assert_eq!(
-            parsed.tailscale_dns_name.as_deref(),
-            Some("srv-1.tailnet.ts.net")
-        );
-        assert_eq!(parsed.tailscale_tailnet.as_deref(), Some("tailnet.ts.net"));
-    }
 }

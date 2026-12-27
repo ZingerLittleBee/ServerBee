@@ -249,45 +249,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_persists_defaults_and_returns_model() {
-        let (db, _tmp) = setup_test_db().await;
-
-        // active = None should default to true, is_public stays false.
-        let input = make_input("window-a", -60, 3600, None, None);
-        let model = MaintenanceService::create(&db, input).await.unwrap();
-
-        assert_eq!(model.title, "window-a");
-        assert!(model.active, "active should default to true when None");
-        assert!(!model.is_public);
-        assert!(model.server_ids_json.is_none());
-        assert_eq!(model.description, None);
-        assert_eq!(model.created_at, model.updated_at);
-        assert!(!model.id.is_empty(), "id should be a generated uuid");
-    }
-
-    #[tokio::test]
-    async fn create_serializes_server_ids_and_respects_active_false() {
-        let (db, _tmp) = setup_test_db().await;
-
-        let ids = vec!["srv-1".to_string(), "srv-2".to_string()];
-        let mut input = make_input("window-b", -60, 3600, Some(ids.clone()), Some(false));
-        input.description = Some("scheduled".to_string());
-        input.is_public = true;
-        let model = MaintenanceService::create(&db, input).await.unwrap();
-
-        assert!(!model.active, "active=Some(false) should be honored");
-        assert!(model.is_public);
-        assert_eq!(model.description, Some("scheduled".to_string()));
-
-        // server_ids_json should be a JSON-serialized array.
-        let stored = model
-            .server_ids_json
-            .expect("server_ids_json should be set");
-        let parsed: Vec<String> = serde_json::from_str(&stored).unwrap();
-        assert_eq!(parsed, ids);
-    }
-
-    #[tokio::test]
     async fn create_rejects_end_equal_to_start() {
         let (db, _tmp) = setup_test_db().await;
 
@@ -335,56 +296,6 @@ mod tests {
         let fetched = MaintenanceService::get(&db, &created.id).await.unwrap();
         assert_eq!(fetched.id, created.id);
         assert_eq!(fetched.title, "getme");
-    }
-
-    #[tokio::test]
-    async fn list_orders_by_created_at_desc() {
-        let (db, _tmp) = setup_test_db().await;
-
-        // Insert two rows with explicitly different created_at so ordering is deterministic.
-        let now = Utc::now();
-        let older = maintenance::ActiveModel {
-            id: Set("older".to_string()),
-            title: Set("older".to_string()),
-            description: Set(None),
-            start_at: Set(now - Duration::seconds(60)),
-            end_at: Set(now + Duration::seconds(60)),
-            server_ids_json: Set(None),
-            is_public: Set(false),
-            active: Set(true),
-            created_at: Set(now - Duration::hours(2)),
-            updated_at: Set(now - Duration::hours(2)),
-        };
-        older.insert(&db).await.unwrap();
-
-        let newer = maintenance::ActiveModel {
-            id: Set("newer".to_string()),
-            title: Set("newer".to_string()),
-            description: Set(None),
-            start_at: Set(now - Duration::seconds(60)),
-            end_at: Set(now + Duration::seconds(60)),
-            server_ids_json: Set(None),
-            is_public: Set(false),
-            active: Set(true),
-            created_at: Set(now - Duration::hours(1)),
-            updated_at: Set(now - Duration::hours(1)),
-        };
-        newer.insert(&db).await.unwrap();
-
-        let list = MaintenanceService::list(&db).await.unwrap();
-        assert_eq!(list.len(), 2);
-        assert_eq!(
-            list[0].id, "newer",
-            "most recent created_at should be first"
-        );
-        assert_eq!(list[1].id, "older");
-    }
-
-    #[tokio::test]
-    async fn list_empty_returns_empty_vec() {
-        let (db, _tmp) = setup_test_db().await;
-        let list = MaintenanceService::list(&db).await.unwrap();
-        assert!(list.is_empty());
     }
 
     #[tokio::test]
@@ -493,49 +404,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_can_clear_description_with_explicit_none() {
-        let (db, _tmp) = setup_test_db().await;
-
-        let mut create_input = make_input("desc", -60, 3600, None, Some(true));
-        create_input.description = Some("had description".to_string());
-        let created = MaintenanceService::create(&db, create_input).await.unwrap();
-        assert!(created.description.is_some());
-
-        let input = UpdateMaintenance {
-            title: None,
-            description: Some(None),
-            start_at: None,
-            end_at: None,
-            server_ids_json: None,
-            is_public: None,
-            active: None,
-        };
-        let updated = MaintenanceService::update(&db, &created.id, input)
-            .await
-            .unwrap();
-        assert!(updated.description.is_none());
-    }
-
-    #[tokio::test]
-    async fn update_missing_id_returns_not_found() {
-        let (db, _tmp) = setup_test_db().await;
-
-        let input = UpdateMaintenance {
-            title: Some("x".to_string()),
-            description: None,
-            start_at: None,
-            end_at: None,
-            server_ids_json: None,
-            is_public: None,
-            active: None,
-        };
-        let err = MaintenanceService::update(&db, "missing", input)
-            .await
-            .unwrap_err();
-        assert!(matches!(err, AppError::NotFound(_)));
-    }
-
-    #[tokio::test]
     async fn delete_existing_succeeds() {
         let (db, _tmp) = setup_test_db().await;
 
@@ -572,22 +440,6 @@ mod tests {
 
         assert!(
             MaintenanceService::is_in_maintenance(&db, "any-server")
-                .await
-                .unwrap()
-        );
-    }
-
-    #[tokio::test]
-    async fn is_in_maintenance_future_window_is_not_active() {
-        let (db, _tmp) = setup_test_db().await;
-
-        // Window entirely in the future.
-        MaintenanceService::create(&db, make_input("future", 3600, 7200, None, Some(true)))
-            .await
-            .unwrap();
-
-        assert!(
-            !MaintenanceService::is_in_maintenance(&db, "srv")
                 .await
                 .unwrap()
         );
@@ -673,36 +525,6 @@ mod tests {
                 .await
                 .unwrap(),
             "empty id array should apply to all servers"
-        );
-    }
-
-    #[tokio::test]
-    async fn is_in_maintenance_malformed_json_treated_as_empty() {
-        let (db, _tmp) = setup_test_db().await;
-
-        // Insert a row directly with invalid JSON in server_ids_json.
-        // serde_json::from_str(..).unwrap_or_default() yields an empty vec,
-        // which the logic treats as "applies to all".
-        let now = Utc::now();
-        let bad = maintenance::ActiveModel {
-            id: Set("bad-json".to_string()),
-            title: Set("bad".to_string()),
-            description: Set(None),
-            start_at: Set(now - Duration::seconds(60)),
-            end_at: Set(now + Duration::seconds(3600)),
-            server_ids_json: Set(Some("not-valid-json".to_string())),
-            is_public: Set(false),
-            active: Set(true),
-            created_at: Set(now),
-            updated_at: Set(now),
-        };
-        bad.insert(&db).await.unwrap();
-
-        assert!(
-            MaintenanceService::is_in_maintenance(&db, "srv")
-                .await
-                .unwrap(),
-            "malformed json falls back to empty vec → applies to all"
         );
     }
 

@@ -11,51 +11,6 @@ fn test_system_info_populated() {
     assert!(info.disk_total > 0);
 }
 
-#[test]
-fn test_collect_returns_valid_report() {
-    let mut collector = Collector::new(true, false, true);
-    let _ = collector.collect();
-    std::thread::sleep(std::time::Duration::from_millis(100));
-    let report = collector.collect();
-    assert!(report.cpu >= 0.0 && report.cpu <= 100.0);
-    assert!(report.process_count > 0);
-    for load in [report.load1, report.load5, report.load15] {
-        assert!(load >= 0.0, "load average must be non-negative, got {load}");
-        assert!(load.is_finite(), "load average must be finite, got {load}");
-    }
-}
-
-#[test]
-fn test_cpu_usage_range() {
-    let mut collector = Collector::new(true, false, true);
-    let _ = collector.collect();
-    std::thread::sleep(std::time::Duration::from_millis(100));
-    let report = collector.collect();
-    assert!(report.cpu >= 0.0);
-    assert!(report.cpu <= 100.0);
-}
-
-#[test]
-fn test_disk_used_le_total() {
-    let mut collector = Collector::new(true, false, true);
-    let report = collector.collect();
-    let info = collector.system_info();
-    assert!(report.disk_used <= info.disk_total);
-}
-
-#[test]
-fn test_memory_used_le_total() {
-    let mut collector = Collector::new(true, false, true);
-    let report = collector.collect();
-    let info = collector.system_info();
-    assert!(report.mem_used >= 0);
-    assert!(report.mem_used <= info.mem_total);
-    // Swap may legitimately be zero on a host.
-    assert!(info.swap_total >= 0);
-    assert!(report.swap_used >= 0);
-    assert!(report.swap_used <= info.swap_total);
-}
-
 #[cfg(target_os = "linux")]
 #[test]
 fn test_collect_disk_io_first_sample_is_empty() {

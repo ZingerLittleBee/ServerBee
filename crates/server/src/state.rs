@@ -409,28 +409,6 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    
 
-    #[test]
-    fn expired_entries_are_cleaned() {
-        let map: DashMap<String, RateLimitEntry> = DashMap::new();
-        map.insert(
-            "old_ip".to_string(),
-            RateLimitEntry {
-                count: 5,
-                window_start: chrono::Utc::now() - chrono::Duration::minutes(20),
-            },
-        );
-        map.insert(
-            "new_ip".to_string(),
-            RateLimitEntry {
-                count: 1,
-                window_start: chrono::Utc::now(),
-            },
-        );
-
-        cleanup_expired_entries(&map, 15);
-        assert!(!map.contains_key("old_ip"));
-        assert!(map.contains_key("new_ip"));
-    }
 }

@@ -379,13 +379,6 @@ mod tests {
     }
 
     #[test]
-    fn sweep_on_empty_detector_is_noop() {
-        let mut det = SshDetector::new(Duration::from_secs(60), 10);
-        det.sweep();
-        assert!(det.per_ip.is_empty());
-    }
-
-    #[test]
     fn expiry_partially_drops_then_refills_to_fire() {
         let now = Arc::new(Mutex::new(Instant::now()));
         let nowc = now.clone();

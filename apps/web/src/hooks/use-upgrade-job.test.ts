@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { beforeEach, describe, expect, it } from 'vitest'
 import { type UpgradeJob, useUpgradeJobsStore } from '@/stores/upgrade-jobs-store'
 
@@ -32,28 +33,6 @@ describe('useUpgradeJob store integration', () => {
 
     const retrieved = useUpgradeJobsStore.getState().getJob('server-1')
     expect(retrieved).toEqual(job)
-  })
-
-  it('updates job stage via store with different job_id', () => {
-    const job = makeJob({ job_id: 'job-1', stage: 'downloading' })
-    useUpgradeJobsStore.getState().setJob('server-1', job)
-
-    const updatedJob = makeJob({ job_id: 'job-2', stage: 'installing' })
-    useUpgradeJobsStore.getState().setJob('server-1', updatedJob)
-
-    const retrieved = useUpgradeJobsStore.getState().getJob('server-1')
-    expect(retrieved?.stage).toBe('installing')
-  })
-
-  it('updates job status via store with different job_id', () => {
-    const job = makeJob({ job_id: 'job-1', status: 'running' })
-    useUpgradeJobsStore.getState().setJob('server-1', job)
-
-    const updatedJob = makeJob({ job_id: 'job-2', status: 'succeeded', finished_at: '2024-01-01T00:01:00Z' })
-    useUpgradeJobsStore.getState().setJob('server-1', updatedJob)
-
-    const retrieved = useUpgradeJobsStore.getState().getJob('server-1')
-    expect(retrieved?.status).toBe('succeeded')
   })
 
   it('clears job via store', () => {

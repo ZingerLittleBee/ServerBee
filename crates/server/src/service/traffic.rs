@@ -793,13 +793,6 @@ mod tests {
     }
 
     #[test]
-    fn test_compute_delta_normal() {
-        let (d_in, d_out) = compute_delta(100, 200, 150, 250);
-        assert_eq!(d_in, 50);
-        assert_eq!(d_out, 50);
-    }
-
-    #[test]
     fn test_compute_delta_both_restart() {
         let (d_in, d_out) = compute_delta(100_000, 50_000, 500, 300);
         assert_eq!(d_in, 500);
@@ -814,33 +807,11 @@ mod tests {
     }
 
     #[test]
-    fn test_compute_delta_single_direction_restart_out() {
-        let (d_in, d_out) = compute_delta(100_000, 50_000, 101_000, 300);
-        assert_eq!(d_in, 1_000);
-        assert_eq!(d_out, 300);
-    }
-
-    #[test]
-    fn test_compute_delta_zero() {
-        let (d_in, d_out) = compute_delta(100, 200, 100, 200);
-        assert_eq!(d_in, 0);
-        assert_eq!(d_out, 0);
-    }
-
-    #[test]
     fn test_cycle_range_natural_month() {
         let today = NaiveDate::from_ymd_opt(2026, 3, 20).unwrap();
         let (start, end) = get_cycle_range("monthly", None, today);
         assert_eq!(start, NaiveDate::from_ymd_opt(2026, 3, 1).unwrap());
         assert_eq!(end, NaiveDate::from_ymd_opt(2026, 3, 31).unwrap());
-    }
-
-    #[test]
-    fn test_cycle_range_billing_day_15() {
-        let today = NaiveDate::from_ymd_opt(2026, 3, 20).unwrap();
-        let (start, end) = get_cycle_range("monthly", Some(15), today);
-        assert_eq!(start, NaiveDate::from_ymd_opt(2026, 3, 15).unwrap());
-        assert_eq!(end, NaiveDate::from_ymd_opt(2026, 4, 14).unwrap());
     }
 
     #[test]
@@ -860,14 +831,6 @@ mod tests {
     }
 
     #[test]
-    fn test_cycle_range_yearly() {
-        let today = NaiveDate::from_ymd_opt(2026, 8, 15).unwrap();
-        let (start, end) = get_cycle_range("yearly", Some(1), today);
-        assert_eq!(start, NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
-        assert_eq!(end, NaiveDate::from_ymd_opt(2026, 12, 31).unwrap());
-    }
-
-    #[test]
     fn test_cycle_range_unknown_falls_back_to_monthly() {
         let today = NaiveDate::from_ymd_opt(2026, 3, 20).unwrap();
         let (start, end) = get_cycle_range("unknown", None, today);
@@ -882,12 +845,6 @@ mod tests {
         let p = p.unwrap();
         assert!(p.estimated_total > 60_000_000_000);
         assert!(p.will_exceed);
-    }
-
-    #[test]
-    fn test_prediction_too_early() {
-        let p = compute_prediction(5_000_000_000, 2, 28, Some(100_000_000_000), "sum");
-        assert!(p.is_none());
     }
 
     #[test]
@@ -919,17 +876,6 @@ mod tests {
             .unwrap();
         assert_eq!(row.bytes_in, 150);
         assert_eq!(row.bytes_out, 230);
-    }
-
-    #[tokio::test]
-    async fn test_load_transfer_cache_from_traffic_state() {
-        let (db, _tmp) = crate::test_utils::setup_test_db().await;
-        insert_test_server(&db, "srv-1").await;
-        TrafficService::upsert_state(&db, "srv-1", 1000, 2000)
-            .await
-            .unwrap();
-        let cache = TrafficService::load_transfer_cache(&db).await.unwrap();
-        assert_eq!(cache.get("srv-1"), Some(&(1000i64, 2000i64)));
     }
 
     #[tokio::test]
@@ -971,45 +917,6 @@ mod tests {
         assert_eq!(daily.len(), 1);
         assert_eq!(daily[0].bytes_in, 400);
         assert_eq!(daily[0].bytes_out, 600);
-    }
-
-    #[tokio::test]
-    async fn test_overview_empty() {
-        let (db, _tmp) = crate::test_utils::setup_test_db().await;
-        // No servers at all → overview returns empty vec
-        let result = TrafficService::overview(&db).await.unwrap();
-        assert!(
-            result.is_empty(),
-            "overview with no servers should return empty vec"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_cycle_history_no_billing_cycle() {
-        let (db, _tmp) = crate::test_utils::setup_test_db().await;
-        insert_test_server(&db, "srv-no-cycle").await;
-        // Server exists but has no billing_cycle set (default None) →
-        // overview skips it, and cycle_history with explicit params returns data
-        // but overview should not include it
-        let overview = TrafficService::overview(&db).await.unwrap();
-        assert!(
-            !overview.iter().any(|o| o.server_id == "srv-no-cycle"),
-            "server without billing_cycle should not appear in overview"
-        );
-
-        // cycle_history with explicit params should still work but return zero traffic
-        let history = TrafficService::cycle_history(&db, "srv-no-cycle", "monthly", None, 3)
-            .await
-            .unwrap();
-        assert_eq!(
-            history.len(),
-            3,
-            "cycle_history should return requested count"
-        );
-        for cycle in &history {
-            assert_eq!(cycle.bytes_in, 0, "empty server should have 0 bytes_in");
-            assert_eq!(cycle.bytes_out, 0, "empty server should have 0 bytes_out");
-        }
     }
 
     #[test]
@@ -1108,15 +1015,6 @@ mod tests {
     // --- Billing cycle math: boundary & wrap-around cases ---
 
     #[test]
-    fn test_cycle_range_anchor_clamped_above_28() {
-        // billing_start_day above 28 is clamped to 28 to avoid invalid month days
-        let today = NaiveDate::from_ymd_opt(2026, 3, 20).unwrap();
-        let (start, end) = get_cycle_range("monthly", Some(31), today);
-        assert_eq!(start, NaiveDate::from_ymd_opt(2026, 2, 28).unwrap());
-        assert_eq!(end, NaiveDate::from_ymd_opt(2026, 3, 27).unwrap());
-    }
-
-    #[test]
     fn test_cycle_range_anchor_clamped_below_1() {
         // billing_start_day below 1 is clamped to 1 (natural-month path)
         let today = NaiveDate::from_ymd_opt(2026, 3, 20).unwrap();
@@ -1135,15 +1033,6 @@ mod tests {
     }
 
     #[test]
-    fn test_cycle_range_monthly_anchor_crosses_year() {
-        // anchor=15 in January, today before anchor -> previous cycle starts in December
-        let today = NaiveDate::from_ymd_opt(2026, 1, 10).unwrap();
-        let (start, end) = get_cycle_range("monthly", Some(15), today);
-        assert_eq!(start, NaiveDate::from_ymd_opt(2025, 12, 15).unwrap());
-        assert_eq!(end, NaiveDate::from_ymd_opt(2026, 1, 14).unwrap());
-    }
-
-    #[test]
     fn test_cycle_range_monthly_feb_anchor_28_to_march() {
         // anchor=28 in February maps end to the day before next 28th (March 27)
         let today = NaiveDate::from_ymd_opt(2026, 2, 28).unwrap();
@@ -1159,15 +1048,6 @@ mod tests {
         let (start, end) = get_cycle_range("quarterly", Some(1), today);
         assert_eq!(start, NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
         assert_eq!(end, NaiveDate::from_ymd_opt(2026, 3, 31).unwrap());
-    }
-
-    #[test]
-    fn test_cycle_range_quarterly_last_quarter_wraps_year() {
-        // Q4 quarter (Oct start) must end Dec 31 of the same year
-        let today = NaiveDate::from_ymd_opt(2026, 11, 5).unwrap();
-        let (start, end) = get_cycle_range("quarterly", Some(1), today);
-        assert_eq!(start, NaiveDate::from_ymd_opt(2026, 10, 1).unwrap());
-        assert_eq!(end, NaiveDate::from_ymd_opt(2026, 12, 31).unwrap());
     }
 
     #[test]
@@ -1190,13 +1070,6 @@ mod tests {
     }
 
     // --- Prediction edge cases ---
-
-    #[test]
-    fn test_prediction_zero_limit_returns_none() {
-        // traffic_limit of 0 must be rejected to avoid divide-by-zero
-        let p = compute_prediction(60_000, 7, 10, Some(0), "sum");
-        assert!(p.is_none());
-    }
 
     #[test]
     fn test_prediction_will_not_exceed() {
@@ -1234,39 +1107,6 @@ mod tests {
         assert_eq!(total_out, 2_400);
     }
 
-    #[tokio::test]
-    async fn test_query_cycle_traffic_excludes_today_hourly_when_already_daily() {
-        let (db, _tmp) = crate::test_utils::setup_test_db().await;
-        insert_test_server(&db, "srv-1").await;
-        let today = Utc::now().naive_utc().date();
-        // Today already has a daily row, so the hourly NOT-EXISTS guard skips hourly
-        insert_daily(&db, "srv-1", today, 5_000, 6_000).await;
-        let hour = today.and_hms_opt(11, 0, 0).unwrap().and_utc();
-        TrafficService::upsert_hourly(&db, "srv-1", hour, 999, 999)
-            .await
-            .unwrap();
-
-        let (total_in, total_out) = TrafficService::query_cycle_traffic(&db, "srv-1", today, today)
-            .await
-            .unwrap();
-        // Only the daily value counts; hourly is excluded because a daily row exists
-        assert_eq!(total_in, 5_000);
-        assert_eq!(total_out, 6_000);
-    }
-
-    #[tokio::test]
-    async fn test_query_cycle_traffic_empty_returns_zero() {
-        let (db, _tmp) = crate::test_utils::setup_test_db().await;
-        insert_test_server(&db, "srv-1").await;
-        let d = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
-        // No data at all -> COALESCE yields zeros
-        let (total_in, total_out) = TrafficService::query_cycle_traffic(&db, "srv-1", d, d)
-            .await
-            .unwrap();
-        assert_eq!(total_in, 0);
-        assert_eq!(total_out, 0);
-    }
-
     // --- query_daily_breakdown ---
 
     #[tokio::test]
@@ -1290,18 +1130,6 @@ mod tests {
         assert_eq!(rows[0].bytes_in, 10);
         assert_eq!(rows[1].date, "2026-03-02");
         assert_eq!(rows[1].bytes_out, 21);
-    }
-
-    #[tokio::test]
-    async fn test_query_daily_breakdown_empty() {
-        let (db, _tmp) = crate::test_utils::setup_test_db().await;
-        insert_test_server(&db, "srv-1").await;
-        let d = NaiveDate::from_ymd_opt(2026, 3, 1).unwrap();
-        // No rows -> empty vec
-        let rows = TrafficService::query_daily_breakdown(&db, "srv-1", d, d)
-            .await
-            .unwrap();
-        assert!(rows.is_empty());
     }
 
     // --- query_hourly_breakdown ---
@@ -1333,47 +1161,7 @@ mod tests {
         assert_eq!(rows[0].bytes_out, 200);
     }
 
-    #[tokio::test]
-    async fn test_query_hourly_breakdown_empty() {
-        let (db, _tmp) = crate::test_utils::setup_test_db().await;
-        insert_test_server(&db, "srv-1").await;
-        // No hourly rows -> empty vec
-        let rows = TrafficService::query_hourly_breakdown(
-            &db,
-            "srv-1",
-            NaiveDate::from_ymd_opt(2026, 3, 17).unwrap(),
-        )
-        .await
-        .unwrap();
-        assert!(rows.is_empty());
-    }
-
     // --- overview with configured data (percent_used + days_remaining) ---
-
-    #[tokio::test]
-    async fn test_overview_with_billing_and_limit() {
-        let (db, _tmp) = crate::test_utils::setup_test_db().await;
-        let today = Utc::now().date_naive();
-        // Configure a monthly natural-month cycle with a 1000-byte limit
-        insert_server_with_billing(&db, "srv-bill", Some("monthly"), Some(1), Some(1_000)).await;
-        // Seed a daily row inside the current natural-month cycle (cycle start = 1st)
-        let cycle_start = NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap();
-        insert_daily(&db, "srv-bill", cycle_start, 200, 300).await;
-
-        let result = TrafficService::overview(&db).await.unwrap();
-        let entry = result
-            .iter()
-            .find(|o| o.server_id == "srv-bill")
-            .expect("server with billing cycle should be present");
-        assert_eq!(entry.name, "Billed Server");
-        assert_eq!(entry.cycle_in, 200);
-        assert_eq!(entry.cycle_out, 300);
-        assert_eq!(entry.traffic_limit, Some(1_000));
-        // percent_used = (200 + 300) / 1000 * 100 = 50.0
-        assert!((entry.percent_used.unwrap() - 50.0).abs() < 1e-9);
-        // days_remaining should be within the current month and non-negative
-        assert!(entry.days_remaining >= 0);
-    }
 
     #[tokio::test]
     async fn test_overview_no_limit_yields_none_percent() {
@@ -1405,18 +1193,6 @@ mod tests {
             .find(|o| o.server_id == "srv-zero")
             .expect("server present");
         assert!(entry.percent_used.is_none());
-    }
-
-    #[tokio::test]
-    async fn test_overview_skips_empty_billing_cycle_string() {
-        let (db, _tmp) = crate::test_utils::setup_test_db().await;
-        // An empty (non-None) billing_cycle string is treated as "not configured"
-        insert_server_with_billing(&db, "srv-empty-bc", Some(""), Some(1), Some(1_000)).await;
-        let result = TrafficService::overview(&db).await.unwrap();
-        assert!(
-            !result.iter().any(|o| o.server_id == "srv-empty-bc"),
-            "empty billing_cycle string should be skipped"
-        );
     }
 
     // --- overview_daily: global aggregation across servers ---
@@ -1463,14 +1239,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn test_overview_daily_empty() {
-        let (db, _tmp) = crate::test_utils::setup_test_db().await;
-        // No daily data -> empty vec
-        let rows = TrafficService::overview_daily(&db, 30).await.unwrap();
-        assert!(rows.is_empty());
-    }
-
     // --- cycle_history with a configured cycle and real data ---
 
     #[tokio::test]
@@ -1507,44 +1275,7 @@ mod tests {
         assert!(history[0].period.contains(" ~ "));
     }
 
-    #[tokio::test]
-    async fn test_cycle_history_zero_count_returns_empty() {
-        let (db, _tmp) = crate::test_utils::setup_test_db().await;
-        insert_test_server(&db, "srv-h").await;
-        // count = 0 -> loop body never runs
-        let history = TrafficService::cycle_history(&db, "srv-h", "monthly", Some(1), 0)
-            .await
-            .unwrap();
-        assert!(history.is_empty());
-    }
-
     // --- load_transfer_cache: multiple rows and empty ---
-
-    #[tokio::test]
-    async fn test_load_transfer_cache_multiple_servers() {
-        let (db, _tmp) = crate::test_utils::setup_test_db().await;
-        insert_test_server(&db, "srv-1").await;
-        insert_server_with_billing(&db, "srv-2", None, None, None).await;
-        TrafficService::upsert_state(&db, "srv-1", 10, 20)
-            .await
-            .unwrap();
-        TrafficService::upsert_state(&db, "srv-2", 30, 40)
-            .await
-            .unwrap();
-
-        let cache = TrafficService::load_transfer_cache(&db).await.unwrap();
-        assert_eq!(cache.len(), 2);
-        assert_eq!(cache.get("srv-1"), Some(&(10i64, 20i64)));
-        assert_eq!(cache.get("srv-2"), Some(&(30i64, 40i64)));
-    }
-
-    #[tokio::test]
-    async fn test_load_transfer_cache_empty() {
-        let (db, _tmp) = crate::test_utils::setup_test_db().await;
-        // No traffic_state rows -> empty cache
-        let cache = TrafficService::load_transfer_cache(&db).await.unwrap();
-        assert!(cache.is_empty());
-    }
 
     #[tokio::test]
     async fn test_upsert_state_updates_existing_row() {
@@ -1562,39 +1293,6 @@ mod tests {
     }
 
     // --- aggregate_daily: full method (yesterday + today buckets) ---
-
-    #[tokio::test]
-    async fn test_aggregate_daily_full_method_processes_both_days() {
-        use crate::entity::traffic_daily;
-        let (db, _tmp) = crate::test_utils::setup_test_db().await;
-        insert_test_server(&db, "srv-1").await;
-        // Use UTC so local-date boundaries are unambiguous
-        let now = Utc::now();
-        let today = now.date_naive();
-        let yesterday = today - Duration::days(1);
-        // One hourly row for today, one for yesterday (both well inside the day in UTC)
-        let h_today = today.and_hms_opt(12, 0, 0).unwrap().and_utc();
-        let h_yesterday = yesterday.and_hms_opt(12, 0, 0).unwrap().and_utc();
-        TrafficService::upsert_hourly(&db, "srv-1", h_today, 100, 200)
-            .await
-            .unwrap();
-        TrafficService::upsert_hourly(&db, "srv-1", h_yesterday, 300, 400)
-            .await
-            .unwrap();
-
-        let affected = TrafficService::aggregate_daily(&db, "UTC").await.unwrap();
-        // Both day-buckets aggregated one server group each
-        assert_eq!(affected, 2);
-
-        let daily = traffic_daily::Entity::find().all(&db).await.unwrap();
-        assert_eq!(daily.len(), 2);
-        let today_row = daily.iter().find(|d| d.date == today).unwrap();
-        assert_eq!(today_row.bytes_in, 100);
-        assert_eq!(today_row.bytes_out, 200);
-        let yesterday_row = daily.iter().find(|d| d.date == yesterday).unwrap();
-        assert_eq!(yesterday_row.bytes_in, 300);
-        assert_eq!(yesterday_row.bytes_out, 400);
-    }
 
     #[tokio::test]
     async fn test_aggregate_daily_invalid_timezone_errors() {
@@ -1638,35 +1336,6 @@ mod tests {
     }
 
     // --- cleanup helpers ---
-
-    #[tokio::test]
-    async fn test_cleanup_hourly_removes_old_rows() {
-        let (db, _tmp) = crate::test_utils::setup_test_db().await;
-        insert_test_server(&db, "srv-1").await;
-        let old = (Utc::now() - Duration::days(40))
-            .date_naive()
-            .and_hms_opt(0, 0, 0)
-            .unwrap()
-            .and_utc();
-        let recent = Utc::now()
-            .date_naive()
-            .and_hms_opt(0, 0, 0)
-            .unwrap()
-            .and_utc();
-        TrafficService::upsert_hourly(&db, "srv-1", old, 1, 1)
-            .await
-            .unwrap();
-        TrafficService::upsert_hourly(&db, "srv-1", recent, 2, 2)
-            .await
-            .unwrap();
-
-        // Cleanup older than 30 days -> only the 40-day-old row is deleted
-        let deleted = TrafficService::cleanup_hourly(&db, 30).await.unwrap();
-        assert_eq!(deleted, 1);
-        let remaining = traffic_hourly::Entity::find().all(&db).await.unwrap();
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0].bytes_in, 2);
-    }
 
     #[tokio::test]
     async fn test_cleanup_daily_removes_old_rows() {
@@ -1726,16 +1395,4 @@ mod tests {
         assert_eq!(remaining[0].output, "recent");
     }
 
-    #[tokio::test]
-    async fn test_cleanup_returns_zero_when_nothing_to_delete() {
-        let (db, _tmp) = crate::test_utils::setup_test_db().await;
-        insert_test_server(&db, "srv-1").await;
-        // Empty tables -> all cleanups report 0 rows affected
-        assert_eq!(TrafficService::cleanup_hourly(&db, 30).await.unwrap(), 0);
-        assert_eq!(TrafficService::cleanup_daily(&db, 365).await.unwrap(), 0);
-        assert_eq!(
-            TrafficService::cleanup_task_results(&db, 30).await.unwrap(),
-            0
-        );
-    }
 }

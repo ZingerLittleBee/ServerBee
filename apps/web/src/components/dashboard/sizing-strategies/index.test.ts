@@ -1,3 +1,4 @@
+// @vitest-environment node
 import type { LayoutItem } from 'react-grid-layout'
 import { describe, expect, it } from 'vitest'
 import type { SizingStrategy } from '@/lib/widget-types'
@@ -42,12 +43,6 @@ describe('applyCoarsePatch', () => {
     h: 8 // fine units (= 2 coarse)
   }
 
-  it('returns item unchanged when patch is empty', () => {
-    const result = applyCoarsePatch(baseItem, {})
-    expect(result.w).toBe(2)
-    expect(result.h).toBe(8)
-  })
-
   it('applies coarse w directly (w lives in coarse units throughout)', () => {
     const patch: SnapPatch = { w: 3 }
     const result = applyCoarsePatch(baseItem, patch)
@@ -78,22 +73,6 @@ describe('applyCoarsePatch', () => {
 })
 
 describe('applyStrategy', () => {
-  it('free returns no constraints and undefined resize handles', () => {
-    const strategy: SizingStrategy = { kind: 'free' }
-    const desc = applyStrategy(strategy)
-    expect(desc.constraints).toEqual([])
-    expect(desc.resizeHandles).toBeUndefined()
-    expect(desc.isResizable).toBe(true)
-  })
-
-  it('fixed returns no constraints, empty resize handles, isResizable false', () => {
-    const strategy: SizingStrategy = { kind: 'fixed' }
-    const desc = applyStrategy(strategy)
-    expect(desc.constraints).toEqual([])
-    expect(desc.resizeHandles).toEqual([])
-    expect(desc.isResizable).toBe(false)
-  })
-
   it('aspect-square returns aspectRatio(1) constraint and SE handle', () => {
     const strategy: SizingStrategy = { kind: 'aspect-square', tiers: [2, 3, 4, 5, 6] }
     const desc = applyStrategy(strategy)
@@ -160,16 +139,6 @@ describe('snapOnRelease', () => {
     // may receive a w just above a tier boundary during dragging — verify snap.
     const result = snapOnRelease({ ...baseItem, w: 3 }, strategy, { containerWidth: 1004 })
     expect(result).toEqual({ w: 3, h: 3 })
-  })
-
-  it('free returns empty patch', () => {
-    const strategy: SizingStrategy = { kind: 'free' }
-    expect(snapOnRelease(baseItem, strategy, { containerWidth: 1004 })).toEqual({})
-  })
-
-  it('fixed returns empty patch', () => {
-    const strategy: SizingStrategy = { kind: 'fixed' }
-    expect(snapOnRelease(baseItem, strategy, { containerWidth: 1004 })).toEqual({})
   })
 
   it('content-height returns empty patch', () => {

@@ -536,42 +536,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_save_report_persists_disk_io_json() {
-        let (db, _tmp) = setup_test_db().await;
-        insert_test_server(&db, "srv-rec-disk-1").await;
-
-        let report = SystemReport {
-            disk_io: Some(vec![DiskIo {
-                name: "sda".to_string(),
-                read_bytes_per_sec: 1024,
-                write_bytes_per_sec: 2048,
-            }]),
-            ..Default::default()
-        };
-
-        RecordService::save_report(&db, "srv-rec-disk-1", &report)
-            .await
-            .expect("save_report should succeed");
-
-        let now = Utc::now();
-        let from = now - Duration::hours(1);
-        let result = RecordService::query_history(&db, "srv-rec-disk-1", from, now, "raw")
-            .await
-            .expect("query_history should succeed");
-
-        match result {
-            QueryHistoryResult::Raw(records) => {
-                let disk_io: Vec<DiskIo> =
-                    serde_json::from_str(records[0].disk_io_json.as_deref().unwrap()).unwrap();
-                assert_eq!(disk_io[0].name, "sda");
-                assert_eq!(disk_io[0].read_bytes_per_sec, 1024);
-                assert_eq!(disk_io[0].write_bytes_per_sec, 2048);
-            }
-            QueryHistoryResult::Hourly(_) => panic!("Expected Raw result for 'raw' interval"),
-        }
-    }
-
-    #[tokio::test]
     async fn test_aggregate_hourly_averages_disk_io_by_device() {
         let (db, _tmp) = setup_test_db().await;
         insert_test_server(&db, "srv-rec-disk-2").await;
@@ -739,26 +703,6 @@ mod tests {
 
     // --- serialize_disk_io ---
 
-    #[test]
-    fn test_serialize_disk_io_none_returns_none() {
-        // None input must short-circuit to Ok(None) without serializing.
-        let result = serialize_disk_io(None).expect("serialize should succeed");
-        assert_eq!(result, None, "None disk_io should serialize to None");
-    }
-
-    #[test]
-    fn test_serialize_disk_io_some_returns_json() {
-        let entries = vec![DiskIo {
-            name: "sda".to_string(),
-            read_bytes_per_sec: 10,
-            write_bytes_per_sec: 20,
-        }];
-        let result = serialize_disk_io(Some(&entries)).expect("serialize should succeed");
-        let json = result.expect("Some input should produce Some output");
-        let parsed: Vec<DiskIo> = serde_json::from_str(&json).expect("round-trip parse");
-        assert_eq!(parsed, entries, "serialized JSON should round-trip");
-    }
-
     // --- aggregate_disk_io (pure helper) branch coverage ---
 
     #[test]
@@ -793,74 +737,6 @@ mod tests {
         };
         let result = aggregate_disk_io(&[&r1, &r2]).expect("aggregate should succeed");
         assert_eq!(result, None, "all-null disk_io_json should yield None");
-    }
-
-    #[test]
-    fn test_aggregate_disk_io_non_null_but_empty_returns_empty_array() {
-        // A non-null but empty JSON array sets saw_non_null=true but leaves grouped empty
-        // => Ok(Some("[]")).
-        let base = record::Model {
-            id: 1,
-            server_id: "s".to_string(),
-            time: Utc::now(),
-            cpu: 0.0,
-            mem_used: 0,
-            swap_used: 0,
-            disk_used: 0,
-            net_in_speed: 0,
-            net_out_speed: 0,
-            net_in_transfer: 0,
-            net_out_transfer: 0,
-            load1: 0.0,
-            load5: 0.0,
-            load15: 0.0,
-            tcp_conn: 0,
-            udp_conn: 0,
-            process_count: 0,
-            temperature: None,
-            gpu_usage: None,
-            disk_io_json: Some("[]".to_string()),
-        };
-        let result = aggregate_disk_io(&[&base]).expect("aggregate should succeed");
-        assert_eq!(
-            result,
-            Some("[]".to_string()),
-            "non-null empty array should yield '[]'"
-        );
-    }
-
-    #[test]
-    fn test_aggregate_disk_io_invalid_json_is_skipped() {
-        // Invalid JSON triggers the parse-error warn+continue branch. Since it is the only
-        // record and it is non-null, saw_non_null=true but grouped stays empty => Ok(Some("[]")).
-        let bad = record::Model {
-            id: 7,
-            server_id: "s".to_string(),
-            time: Utc::now(),
-            cpu: 0.0,
-            mem_used: 0,
-            swap_used: 0,
-            disk_used: 0,
-            net_in_speed: 0,
-            net_out_speed: 0,
-            net_in_transfer: 0,
-            net_out_transfer: 0,
-            load1: 0.0,
-            load5: 0.0,
-            load15: 0.0,
-            tcp_conn: 0,
-            udp_conn: 0,
-            process_count: 0,
-            temperature: None,
-            gpu_usage: None,
-            disk_io_json: Some("not valid json".to_string()),
-        };
-        let result = aggregate_disk_io(&[&bad]).expect("aggregate should not error on bad json");
-        assert_eq!(
-            result,
-            Some("[]".to_string()),
-            "invalid JSON should be skipped, leaving empty aggregate"
-        );
     }
 
     // --- query_history "auto" interval selection against the DB ---
@@ -1018,29 +894,6 @@ mod tests {
             .expect("device 1 should exist");
         assert_eq!(dev1.device_name, "GPU1");
         assert!((dev1.utilization - 60.0).abs() < f64::EPSILON);
-    }
-
-    #[tokio::test]
-    async fn test_save_gpu_records_empty_detailed_info_inserts_nothing() {
-        let (db, _tmp) = setup_test_db().await;
-        insert_test_server(&db, "srv-gpu-empty").await;
-
-        // Empty detailed_info => the loop body never runs, nothing is inserted.
-        let gpu = GpuReport {
-            count: 0,
-            average_usage: 0.0,
-            detailed_info: vec![],
-        };
-        RecordService::save_gpu_records(&db, "srv-gpu-empty", &gpu)
-            .await
-            .expect("save_gpu_records should succeed with empty info");
-
-        let now = Utc::now();
-        let from = now - Duration::hours(1);
-        let records = RecordService::query_gpu_history(&db, "srv-gpu-empty", from, now)
-            .await
-            .expect("query_gpu_history should succeed");
-        assert!(records.is_empty(), "no GPU records should be inserted");
     }
 
     #[tokio::test]

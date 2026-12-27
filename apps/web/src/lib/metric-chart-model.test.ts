@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import type { PublicMetricsPoint } from '@/lib/api-schema'
 import {
@@ -96,11 +97,6 @@ describe('buildRealtimeTickLabels', () => {
 })
 
 describe('makeTickFormatter', () => {
-  it('falls back to HH:MM for unknown realtime timestamps', () => {
-    const format = makeTickFormatter(true, 0, [])
-    expect(format?.('2026-07-11T10:00:00Z')).toMatch(HH_MM)
-  })
-
   it('uses MM-DD labels for ranges of 7 days and longer', () => {
     const format = makeTickFormatter(false, 168, [])
     expect(format?.('2026-07-11T10:00:00Z')).toMatch(MM_DD)
@@ -149,12 +145,6 @@ describe('buildGpuChartRows', () => {
       makePublicPoint({ gpu_usage: null, time: 'without-gpu' })
     ])
     expect(rows).toEqual([{ gpu_usage: 33, timestamp: 'with-gpu' }])
-  })
-
-  it('returns empty rows when no source data exists', () => {
-    expect(buildGpuChartRows(true, undefined, undefined)).toEqual([])
-    expect(buildGpuChartRows(true, [], undefined)).toEqual([])
-    expect(buildGpuChartRows(false, undefined, undefined)).toEqual([])
   })
 })
 

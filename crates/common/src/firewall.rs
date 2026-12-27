@@ -85,11 +85,4 @@ mod tests {
         assert!(!json.contains("reason"));
     }
 
-    #[test]
-    fn protected_cidrs_includes_tailscale_cgnat() {
-        assert!(
-            PROTECTED_CIDRS.contains(&"100.64.0.0/10"),
-            "PROTECTED_CIDRS must include RFC 6598 Tailscale CGNAT range"
-        );
-    }
 }

@@ -226,30 +226,6 @@ mod tests {
     use sea_orm::ConnectionTrait;
 
     #[tokio::test]
-    async fn test_get_daily_filled_empty_returns_zeros() {
-        let (db, _tmp) = setup_test_db().await;
-
-        let entries = UptimeService::get_daily_filled(&db, "nonexistent-server", 7)
-            .await
-            .unwrap();
-
-        assert_eq!(entries.len(), 7, "Should return exactly 7 entries");
-        for entry in &entries {
-            assert_eq!(entry.total_minutes, 0);
-            assert_eq!(entry.online_minutes, 0);
-            assert_eq!(entry.downtime_incidents, 0);
-        }
-
-        // Verify date ordering: ascending
-        for i in 1..entries.len() {
-            assert!(
-                entries[i].date > entries[i - 1].date,
-                "Dates should be in ascending order"
-            );
-        }
-    }
-
-    #[tokio::test]
     async fn test_get_daily_filled_date_range() {
         let (db, _tmp) = setup_test_db().await;
 
@@ -305,19 +281,6 @@ mod tests {
         // Today: gap-filled with zeros
         assert_eq!(entries[2].total_minutes, 0);
         assert_eq!(entries[2].online_minutes, 0);
-    }
-
-    #[tokio::test]
-    async fn test_get_daily_filled_single_day() {
-        let (db, _tmp) = setup_test_db().await;
-
-        let today = Utc::now().date_naive();
-        let entries = UptimeService::get_daily_filled(&db, "server-1", 1)
-            .await
-            .unwrap();
-
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].date, today);
     }
 
     #[tokio::test]

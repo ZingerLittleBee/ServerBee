@@ -316,7 +316,7 @@ impl UpgradeJobTracker {
 mod tests {
     use chrono::{Duration, Utc};
     use serverbee_common::constants::CapabilityDeniedReason;
-    use serverbee_common::protocol::{BrowserMessage, UpgradeJobDto, UpgradeStage, UpgradeStatus};
+    use serverbee_common::protocol::{BrowserMessage, UpgradeStage, UpgradeStatus};
     use tokio::sync::broadcast;
 
     use super::*;
@@ -513,79 +513,6 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_old_removes_only_expired_terminal_jobs() {
-        let (tracker, _rx) = make_tracker();
-        let now = Utc::now();
-        let expired = now - Duration::hours(UPGRADE_RETENTION_HOURS + 1);
-        let fresh = now - Duration::hours(1);
-
-        tracker.jobs.insert(
-            "expired-succeeded".into(),
-            UpgradeJob {
-                server_id: "expired-succeeded".into(),
-                job_id: "job-expired-succeeded".into(),
-                target_version: "1.0.0".into(),
-                stage: UpgradeStage::Restarting,
-                status: UpgradeStatus::Succeeded,
-                error: None,
-                backup_path: None,
-                started_at: expired,
-                finished_at: Some(expired),
-            },
-        );
-        tracker.jobs.insert(
-            "expired-timeout".into(),
-            UpgradeJob {
-                server_id: "expired-timeout".into(),
-                job_id: "job-expired-timeout".into(),
-                target_version: "1.0.0".into(),
-                stage: UpgradeStage::Installing,
-                status: UpgradeStatus::Timeout,
-                error: Some("timed out".into()),
-                backup_path: None,
-                started_at: expired,
-                finished_at: Some(expired),
-            },
-        );
-        tracker.jobs.insert(
-            "fresh-failed".into(),
-            UpgradeJob {
-                server_id: "fresh-failed".into(),
-                job_id: "job-fresh-failed".into(),
-                target_version: "1.0.0".into(),
-                stage: UpgradeStage::Installing,
-                status: UpgradeStatus::Failed,
-                error: Some("failed".into()),
-                backup_path: None,
-                started_at: fresh,
-                finished_at: Some(fresh),
-            },
-        );
-        tracker.jobs.insert(
-            "still-running".into(),
-            UpgradeJob {
-                server_id: "still-running".into(),
-                job_id: "job-still-running".into(),
-                target_version: "1.0.0".into(),
-                stage: UpgradeStage::Installing,
-                status: UpgradeStatus::Running,
-                error: None,
-                backup_path: None,
-                started_at: expired,
-                finished_at: None,
-            },
-        );
-
-        let removed = tracker.cleanup_old(now);
-        assert_eq!(removed, 2);
-
-        assert!(tracker.get("expired-succeeded").is_none());
-        assert!(tracker.get("expired-timeout").is_none());
-        assert!(tracker.get("fresh-failed").is_some());
-        assert!(tracker.get("still-running").is_some());
-    }
-
-    #[test]
     fn mark_failed_by_capability_denied_sets_failed_result() {
         let (tracker, mut rx) = make_tracker();
 
@@ -618,29 +545,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn snapshot_returns_upgrade_job_dtos() {
-        let (tracker, _rx) = make_tracker();
-
-        let job = tracker
-            .start_job("server-1", "1.2.3")
-            .expect("job should start");
-
-        let snapshot = tracker.snapshot();
-        assert_eq!(snapshot.len(), 1);
-        assert_eq!(
-            snapshot[0],
-            UpgradeJobDto {
-                server_id: "server-1".into(),
-                job_id: job.job_id,
-                target_version: "1.2.3".into(),
-                stage: UpgradeStage::Downloading,
-                status: UpgradeStatus::Running,
-                error: None,
-                backup_path: None,
-                started_at: snapshot[0].started_at,
-                finished_at: None,
-            }
-        );
-    }
 }

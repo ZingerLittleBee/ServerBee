@@ -41,6 +41,10 @@ jobs:
   push-trace:
     name: Produce Rust to Relay ciphertext traces
     runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
       - name: Check official app identity and Keychain group configuration
@@ -54,7 +58,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: parallel-tests-v1
+          shared-key: parallel-tests-v2
           add-job-id-key: "false"
           cache-workspace-crates: "true"
       - name: Install locked dependencies and build embedded assets
@@ -64,8 +68,8 @@ jobs:
           SERVERBEE_PUSH_TRACE_DIR: ${{ runner.temp }}/push-traces
         run: |
           mkdir -p "$SERVERBEE_PUSH_TRACE_DIR"
-          cargo test -p serverbee-server --test mobile_push_integration encrypted_test_uses_real_relay_admission_transport_and_legacy_migration --locked -- --exact
-          cargo test -p serverbee-server --test mobile_push_integration task_outcomes::lifecycle::trace::stitched_categories_use_actual_relay_and_preserve_external_legacy_delivery --locked -- --exact
+          cargo test --workspace --test api_suite mobile_push_integration::encrypted_test_uses_real_relay_admission_transport_and_legacy_migration --locked -- --exact
+          cargo test --workspace --test api_suite mobile_push_integration::task_outcomes::lifecycle::trace::stitched_categories_use_actual_relay_and_preserve_external_legacy_delivery --locked -- --exact
           test -s "$SERVERBEE_PUSH_TRACE_DIR/trace.json"
           test -s "$SERVERBEE_PUSH_TRACE_DIR/trace-categories.json"
       - uses: actions/upload-artifact@v4

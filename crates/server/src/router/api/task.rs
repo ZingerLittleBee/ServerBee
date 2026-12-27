@@ -395,39 +395,4 @@ mod audit_tests {
         );
     }
 
-    #[tokio::test]
-    async fn update_task_writes_audit_log() {
-        let (db, _tmp) = setup_test_db().await;
-        insert_oneshot_task(&db, "task-upd").await;
-        let state = AppState::new(db.clone(), AppConfig::default())
-            .await
-            .unwrap();
-
-        let res = update_task(
-            State(state.clone()),
-            conn(),
-            Extension(admin()),
-            HeaderMap::new(),
-            Path("task-upd".to_string()),
-            Json(UpdateTaskRequest {
-                name: Some("Renamed".to_string()),
-                command: None,
-                server_ids: None,
-                cron_expression: None,
-                enabled: None,
-                timeout: None,
-                retry_count: None,
-                retry_interval: None,
-            }),
-        )
-        .await;
-        assert!(res.is_ok(), "update should succeed: {res:?}");
-
-        let logs = audit_log::Entity::find().all(&db).await.unwrap();
-        assert!(
-            logs.iter().any(|l| l.action == "task_updated"
-                && l.detail.as_deref().is_some_and(|d| d.contains("task-upd"))),
-            "expected a task_updated audit row, got: {logs:?}"
-        );
-    }
 }

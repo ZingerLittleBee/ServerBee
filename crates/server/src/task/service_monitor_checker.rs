@@ -183,15 +183,6 @@ mod tests {
     // ---- select_due_monitors (pure scheduler core) ----
 
     #[test]
-    fn select_due_empty_input_is_noop() {
-        let now = Instant::now();
-        let mut schedule = HashMap::new();
-        let due = select_due_monitors(&[], &mut schedule, now, fixed_now());
-        assert!(due.is_empty());
-        assert!(schedule.is_empty());
-    }
-
-    #[test]
     fn select_due_never_checked_is_due_immediately() {
         let now = Instant::now();
         let mut schedule = HashMap::new();

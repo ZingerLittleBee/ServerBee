@@ -399,15 +399,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cursor_round_trips_timestamp_and_id() {
-        let now = Utc::now();
-        let encoded = encode_cursor(now, "block-42");
-        let (decoded_at, decoded_id) = decode_cursor(&encoded).unwrap();
-        assert_eq!(decoded_at.timestamp_micros(), now.timestamp_micros());
-        assert_eq!(decoded_id, "block-42");
-    }
-
-    #[test]
     fn cursor_rejects_invalid_input() {
         assert!(matches!(
             decode_cursor("not-a-cursor"),

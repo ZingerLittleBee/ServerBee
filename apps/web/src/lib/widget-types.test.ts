@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import enDashboard from '@/locales/en/dashboard.json'
 import zhDashboard from '@/locales/zh/dashboard.json'

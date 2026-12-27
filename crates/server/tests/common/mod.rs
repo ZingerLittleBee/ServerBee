@@ -44,10 +44,85 @@ pub async fn start_test_server_with_login_limit(
     .await
 }
 
+static MIGRATED_TEMPLATE_DB: tokio::sync::OnceCell<Vec<u8>> = tokio::sync::OnceCell::const_new();
+static SEEDED_TEMPLATE_DB: tokio::sync::OnceCell<Vec<u8>> = tokio::sync::OnceCell::const_new();
+
+pub async fn migrated_template_bytes() -> &'static [u8] {
+    MIGRATED_TEMPLATE_DB
+        .get_or_init(|| async {
+            let tmp = tempfile::tempdir().expect("Failed to create template temp dir");
+            let db_path = tmp.path().join("template.db");
+            let db_url = format!("sqlite://{}?mode=rwc", db_path.display());
+            let mut opt = ConnectOptions::new(&db_url);
+            opt.max_connections(1);
+            opt.sqlx_logging(false);
+
+            let db = Database::connect(opt)
+                .await
+                .expect("Failed to connect to template test database");
+            db.execute_unprepared("PRAGMA synchronous = OFF")
+                .await
+                .unwrap();
+            db.execute_unprepared("PRAGMA journal_mode = DELETE")
+                .await
+                .unwrap();
+            db.execute_unprepared("PRAGMA foreign_keys = ON")
+                .await
+                .unwrap();
+
+            Migrator::up(&db, None)
+                .await
+                .expect("Failed to run template migrations");
+
+            db.close().await.expect("Failed to close template DB");
+            std::fs::read(&db_path).expect("Failed to read template DB bytes")
+        })
+        .await
+        .as_slice()
+}
+
+pub async fn seeded_template_bytes() -> &'static [u8] {
+    SEEDED_TEMPLATE_DB
+        .get_or_init(|| async {
+            let base = migrated_template_bytes().await;
+            let tmp = tempfile::tempdir().expect("Failed to create seeded template temp dir");
+            let db_path = tmp.path().join("seeded.db");
+            std::fs::write(&db_path, base).expect("Failed to write base template DB");
+            let db_url = format!("sqlite://{}?mode=rwc", db_path.display());
+            let mut opt = ConnectOptions::new(&db_url);
+            opt.max_connections(1);
+            opt.sqlx_logging(false);
+
+            let db = Database::connect(opt)
+                .await
+                .expect("Failed to connect to seeded template test database");
+            db.execute_unprepared("PRAGMA synchronous = OFF")
+                .await
+                .unwrap();
+            db.execute_unprepared("PRAGMA journal_mode = DELETE")
+                .await
+                .unwrap();
+            db.execute_unprepared("PRAGMA foreign_keys = ON")
+                .await
+                .unwrap();
+
+            // Seed a ready-to-use admin (password known, onboarding already done).
+            AuthService::create_user(&db, "admin", "testpass", "admin")
+                .await
+                .expect("Failed to seed template admin");
+
+            db.close().await.expect("Failed to close seeded template DB");
+            std::fs::read(&db_path).expect("Failed to read seeded template DB bytes")
+        })
+        .await
+        .as_slice()
+}
+
 pub async fn start_test_server_with_renewal_clock(
     login_max: u32,
     clock: std::sync::Arc<dyn serverbee_server::service::renewal_clock::RenewalClock>,
 ) -> (String, tempfile::TempDir, std::sync::Arc<AppState>) {
+    let template_bytes = seeded_template_bytes().await;
     let tmp = tempfile::tempdir().expect("Failed to create temp dir");
     let data_dir = tmp.path().to_str().unwrap().to_string();
 
@@ -74,6 +149,7 @@ pub async fn start_test_server_with_renewal_clock(
     };
 
     let db_path = format!("{}/test.db", data_dir);
+    std::fs::write(&db_path, template_bytes).expect("Failed to write test database template");
     let db_url = format!("sqlite://{}?mode=rwc", db_path);
     let mut opt = ConnectOptions::new(&db_url);
     opt.max_connections(5);
@@ -83,21 +159,15 @@ pub async fn start_test_server_with_renewal_clock(
         .await
         .expect("Failed to connect to test database");
 
-    db.execute_unprepared("PRAGMA journal_mode=WAL")
+    db.execute_unprepared("PRAGMA synchronous = OFF")
         .await
         .unwrap();
-    db.execute_unprepared("PRAGMA foreign_keys=ON")
+    db.execute_unprepared("PRAGMA journal_mode = WAL")
         .await
         .unwrap();
-
-    Migrator::up(&db, None)
+    db.execute_unprepared("PRAGMA foreign_keys = ON")
         .await
-        .expect("Failed to run migrations");
-
-    // Seed a ready-to-use admin (password known, onboarding already done).
-    AuthService::create_user(&db, "admin", "testpass", "admin")
-        .await
-        .expect("Failed to seed admin");
+        .unwrap();
 
     let state = AppState::new_with_renewal_clock(db, config, clock)
         .await
@@ -120,8 +190,6 @@ pub async fn start_test_server_with_renewal_clock(
         .unwrap();
         security_recovery.abort();
     });
-
-    tokio::time::sleep(Duration::from_millis(50)).await;
 
     (base_url, tmp, state)
 }

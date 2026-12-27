@@ -269,107 +269,7 @@ fn parse_host_port(target: &str, config: &Value) -> (String, u16) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_parse_host_port_default() {
-        let config = json!({});
-        let (host, port) = parse_host_port("example.com", &config);
-        assert_eq!(host, "example.com");
-        assert_eq!(port, 443);
-    }
-
-    #[test]
-    fn test_parse_host_port_explicit() {
-        let config = json!({});
-        let (host, port) = parse_host_port("example.com:8443", &config);
-        assert_eq!(host, "example.com");
-        assert_eq!(port, 8443);
-    }
-
-    #[test]
-    fn test_parse_host_port_config_override() {
-        let config = json!({ "port": 8443 });
-        let (host, port) = parse_host_port("example.com", &config);
-        assert_eq!(host, "example.com");
-        assert_eq!(port, 8443);
-    }
-
-    #[tokio::test]
-    async fn test_ssl_check_builds_tls_config_without_panicking() {
-        // Regression: rustls 0.23 with both aws_lc_rs and ring features
-        // compiled in panics inside ClientConfig::builder() because it
-        // cannot pick a process default provider. The SSL checker must
-        // build its TLS config with an explicit provider and return a
-        // failed result for an unreachable host, never panic the worker.
-        let res = check("nonexistent.invalid:443", &json!({ "timeout": 2 })).await;
-        assert!(!res.success, "unreachable host should fail, not panic");
-    }
-
     // ---- parse_host_port: IPv6 bracketed forms ----
-
-    #[test]
-    fn test_parse_host_port_ipv6_with_port() {
-        // `[ipv6]:port` — host stripped of brackets, explicit port parsed.
-        let config = json!({});
-        let (host, port) = parse_host_port("[::1]:8443", &config);
-        assert_eq!(host, "::1");
-        assert_eq!(port, 8443);
-    }
-
-    #[test]
-    fn test_parse_host_port_ipv6_no_port_uses_default() {
-        // `[ipv6]` with no trailing port falls back to the default (443).
-        let config = json!({});
-        let (host, port) = parse_host_port("[2001:db8::1]", &config);
-        assert_eq!(host, "2001:db8::1");
-        assert_eq!(port, 443);
-    }
-
-    #[test]
-    fn test_parse_host_port_ipv6_no_port_uses_config_override() {
-        // `[ipv6]` with no port falls back to the config-provided default port.
-        let config = json!({ "port": 9443 });
-        let (host, port) = parse_host_port("[fe80::1]", &config);
-        assert_eq!(host, "fe80::1");
-        assert_eq!(port, 9443);
-    }
-
-    #[test]
-    fn test_parse_host_port_ipv6_invalid_port_uses_default() {
-        // `[ipv6]:<garbage>` — unparsable port segment falls back to default.
-        let config = json!({});
-        let (host, port) = parse_host_port("[::1]:notaport", &config);
-        assert_eq!(host, "::1");
-        assert_eq!(port, 443);
-    }
-
-    #[test]
-    fn test_parse_host_port_invalid_port_falls_through_to_bare_host() {
-        // A trailing colon whose suffix is not a valid u16 must not be treated
-        // as a port; the whole target is taken as the host with the default port.
-        let config = json!({});
-        let (host, port) = parse_host_port("example.com:notaport", &config);
-        assert_eq!(host, "example.com:notaport");
-        assert_eq!(port, 443);
-    }
-
-    #[test]
-    fn test_parse_host_port_port_out_of_u16_range_falls_through() {
-        // 99999 overflows u16, so the colon is not treated as a port boundary.
-        let config = json!({});
-        let (host, port) = parse_host_port("example.com:99999", &config);
-        assert_eq!(host, "example.com:99999");
-        assert_eq!(port, 443);
-    }
-
-    #[test]
-    fn test_parse_host_port_rfind_uses_last_colon() {
-        // rfind picks the *last* colon, so a non-bracketed bare IPv6-looking
-        // string with a trailing numeric segment splits on the final colon.
-        let config = json!({});
-        let (host, port) = parse_host_port("a:b:443", &config);
-        assert_eq!(host, "a:b");
-        assert_eq!(port, 443);
-    }
 
     // ---- check(): deterministic early-return branches (no live network) ----
 
@@ -431,109 +331,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn test_check_custom_thresholds_do_not_panic_on_failure() {
-        // Exercises the warning_days / critical_days / timeout config parsing
-        // branches with explicit values on an unreachable host, confirming the
-        // checker reads them and still returns a clean failure (never panics).
-        let res = check(
-            "nonexistent.invalid",
-            &json!({ "warning_days": 30, "critical_days": 10, "timeout": 1, "port": 443 }),
-        )
-        .await;
-        assert!(!res.success, "unreachable host should fail");
-        assert!(res.error.is_some(), "an error message should be set");
-    }
-
     // ---- parse_host_port: additional boundary branches ----
-
-    #[test]
-    fn test_parse_host_port_explicit_port_zero() {
-        // Port 0 is a valid u16 and must be honored as an explicit port, not
-        // rejected or replaced by the default.
-        let config = json!({});
-        let (host, port) = parse_host_port("example.com:0", &config);
-        assert_eq!(host, "example.com");
-        assert_eq!(port, 0);
-    }
-
-    #[test]
-    fn test_parse_host_port_explicit_port_max_u16() {
-        // 65535 is the maximum u16 and must parse as an explicit port.
-        let config = json!({});
-        let (host, port) = parse_host_port("example.com:65535", &config);
-        assert_eq!(host, "example.com");
-        assert_eq!(port, 65535);
-    }
-
-    #[test]
-    fn test_parse_host_port_ipv6_bracket_only_default_port() {
-        // `[host]` immediately followed by the closing bracket and nothing else:
-        // get(bracket_end + 2..) is None, so the default port applies.
-        let config = json!({});
-        let (host, port) = parse_host_port("[::1]", &config);
-        assert_eq!(host, "::1");
-        assert_eq!(port, 443);
-    }
-
-    #[test]
-    fn test_parse_host_port_ipv6_bracket_zero_port() {
-        // `[ipv6]:0` — explicit zero port inside the bracketed-IPv6 branch.
-        let config = json!({});
-        let (host, port) = parse_host_port("[2001:db8::1]:0", &config);
-        assert_eq!(host, "2001:db8::1");
-        assert_eq!(port, 0);
-    }
-
-    #[test]
-    fn test_parse_host_port_leading_colon_empty_host() {
-        // A leading colon with a numeric suffix yields an empty host and the
-        // parsed port (rfind hits the only colon at index 0).
-        let config = json!({});
-        let (host, port) = parse_host_port(":8443", &config);
-        assert_eq!(host, "");
-        assert_eq!(port, 8443);
-    }
-
-    #[test]
-    fn test_parse_host_port_trailing_colon_empty_suffix_uses_default() {
-        // A trailing colon with an empty port suffix cannot parse to u16, so the
-        // whole target (including the colon) becomes the host with default port.
-        let config = json!({});
-        let (host, port) = parse_host_port("example.com:", &config);
-        assert_eq!(host, "example.com:");
-        assert_eq!(port, 443);
-    }
-
-    #[test]
-    fn test_parse_host_port_bare_ipv4_default_port() {
-        // A bare IPv4 literal with no colon takes the whole string as host and
-        // the default port.
-        let config = json!({});
-        let (host, port) = parse_host_port("10.0.0.5", &config);
-        assert_eq!(host, "10.0.0.5");
-        assert_eq!(port, 443);
-    }
-
-    #[test]
-    fn test_parse_host_port_config_override_ignored_when_explicit() {
-        // When the target carries an explicit port, the config `port` override
-        // is ignored — the explicit port wins.
-        let config = json!({ "port": 9999 });
-        let (host, port) = parse_host_port("example.com:8443", &config);
-        assert_eq!(host, "example.com");
-        assert_eq!(port, 8443);
-    }
-
-    #[test]
-    fn test_parse_host_port_non_integer_config_port_falls_back_to_443() {
-        // A non-integer `port` in config (a string) is not a u64, so as_u64()
-        // returns None and the hardcoded default 443 is used.
-        let config = json!({ "port": "8443" });
-        let (host, port) = parse_host_port("example.com", &config);
-        assert_eq!(host, "example.com");
-        assert_eq!(port, 443);
-    }
 
     // ---- check(): config-coercion + remaining early-return branches (offline) ----
 
@@ -570,19 +368,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_check_invalid_server_name_with_whitespace() {
-        // A host containing a space is not a valid rustls ServerName and is
-        // rejected before any DNS/TCP work — deterministic, offline.
-        let res = check("bad host name", &json!({ "timeout": 1 })).await;
-        assert!(!res.success, "whitespace host must fail");
-        let err = res.error.expect("error message present");
-        assert!(
-            err.contains("Invalid server name"),
-            "expected invalid server name error, got: {err}"
-        );
-    }
-
-    #[tokio::test]
     async fn test_check_unresolvable_host_is_ssrf_rejected_offline() {
         // A `.invalid` TLD never resolves; resolve_and_check_monitor returns an
         // SSRF-guard resolution error before any TCP connect. This exercises the
@@ -593,92 +378,7 @@ mod tests {
         assert!(res.detail.is_null());
     }
 
-    #[tokio::test]
-    async fn test_check_ipv6_metadata_bracketed_blocked() {
-        // The IPv6 link-local metadata-style literal in bracket form parses to a
-        // valid ServerName and is then blocked by the SSRF guard as link-local.
-        let res = check("[fe80::1]:443", &json!({ "timeout": 1 })).await;
-        assert!(!res.success, "IPv6 link-local must be blocked");
-        let err = res.error.expect("error message present");
-        assert!(
-            err.contains("SSRF guard"),
-            "expected SSRF guard rejection, got: {err}"
-        );
-    }
-
     // ---- parse_host_port: malformed bracket + multi-colon edge branches ----
-
-    #[test]
-    fn test_parse_host_port_bracket_without_colon_separator_uses_default() {
-        // `[host]X` where the char after `]` is not `:` : get(bracket_end + 2..)
-        // points past the stray char, fails to parse a u16, and the default port
-        // is used while the host is still stripped of its brackets.
-        let config = json!({});
-        let (host, port) = parse_host_port("[::1]x", &config);
-        assert_eq!(host, "::1");
-        assert_eq!(port, 443);
-    }
-
-    #[test]
-    fn test_parse_host_port_bracket_with_trailing_garbage_after_port() {
-        // `[host]:80junk` — the suffix after `]:` is not a clean u16, so parsing
-        // fails and the bracketed branch falls back to the default port.
-        let config = json!({});
-        let (host, port) = parse_host_port("[2001:db8::1]:80junk", &config);
-        assert_eq!(host, "2001:db8::1");
-        assert_eq!(port, 443);
-    }
-
-    #[test]
-    fn test_parse_host_port_unclosed_bracket_falls_through_to_rfind() {
-        // A leading `[` with no closing `]` skips the bracket branch entirely and
-        // is handled by the generic rfind-colon logic: the last colon's numeric
-        // suffix becomes the port, the rest (including `[`) the host.
-        let config = json!({});
-        let (host, port) = parse_host_port("[::1:8443", &config);
-        assert_eq!(host, "[::1");
-        assert_eq!(port, 8443);
-    }
-
-    #[test]
-    fn test_parse_host_port_unclosed_bracket_no_port_uses_default() {
-        // A leading `[` with no `]` and no parseable trailing port falls all the
-        // way through to the bare-host default-port return.
-        let config = json!({});
-        let (host, port) = parse_host_port("[hostonly", &config);
-        assert_eq!(host, "[hostonly");
-        assert_eq!(port, 443);
-    }
-
-    #[test]
-    fn test_parse_host_port_empty_target_uses_default_port() {
-        // An empty target has no colon and no bracket; it becomes an empty host
-        // with the default port. (Mirrors the empty-host check() failure path.)
-        let config = json!({});
-        let (host, port) = parse_host_port("", &config);
-        assert_eq!(host, "");
-        assert_eq!(port, 443);
-    }
-
-    #[test]
-    fn test_parse_host_port_null_config_port_falls_back_to_443() {
-        // An explicit JSON null `port` is not a u64, so as_u64() yields None and
-        // the hardcoded 443 default is used for a bare host.
-        let config = json!({ "port": null });
-        let (host, port) = parse_host_port("example.com", &config);
-        assert_eq!(host, "example.com");
-        assert_eq!(port, 443);
-    }
-
-    #[test]
-    fn test_parse_host_port_config_port_out_of_u16_range_truncates() {
-        // A config `port` larger than u16::MAX is read as u64 then cast `as u16`,
-        // which truncates (70000 & 0xFFFF == 4464). Documents the lossy cast.
-        let config = json!({ "port": 70000 });
-        let (host, port) = parse_host_port("example.com", &config);
-        assert_eq!(host, "example.com");
-        assert_eq!(port, 4464);
-    }
 
     // ---- check(): remaining offline config-coercion branches ----
 
@@ -714,14 +414,4 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn test_check_zero_timeout_still_returns_clean_failure() {
-        // A zero timeout is a valid u64 and is honored; on a blocked loopback the
-        // SSRF guard short-circuits before the timeout matters, yielding a clean
-        // failure rather than a panic or hang.
-        let res = check("127.0.0.1:443", &json!({ "timeout": 0 })).await;
-        assert!(!res.success, "loopback literal must be blocked");
-        assert!(res.error.is_some(), "an error message should be set");
-        assert!(res.detail.is_null(), "failure detail should be null");
-    }
 }

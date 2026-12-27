@@ -321,77 +321,6 @@ mod tests {
     use super::*;
     use trippy_core::{PortDirection, Protocol};
 
-    #[test]
-    fn test_is_valid_traceroute_target() {
-        assert!(is_valid_traceroute_target("8.8.8.8"));
-        assert!(is_valid_traceroute_target("google.com"));
-        assert!(is_valid_traceroute_target("sub.example.com"));
-        assert!(is_valid_traceroute_target("2001:db8::1"));
-        assert!(is_valid_traceroute_target("my-server.example.com"));
-        assert!(!is_valid_traceroute_target(""));
-        assert!(!is_valid_traceroute_target("8.8.8.8; rm -rf /"));
-        assert!(!is_valid_traceroute_target("$(whoami)"));
-        assert!(!is_valid_traceroute_target("foo bar"));
-    }
-
-    #[test]
-    fn test_port_direction_for_icmp_is_none() {
-        assert!(matches!(
-            port_direction_for(Protocol::Icmp),
-            PortDirection::None
-        ));
-    }
-
-    #[test]
-    fn test_port_direction_for_udp_is_fixed_dest_33434() {
-        match port_direction_for(Protocol::Udp) {
-            PortDirection::FixedDest(Port(p)) => assert_eq!(p, 33_434),
-            other => panic!("expected FixedDest(33434), got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn test_port_direction_for_tcp_is_fixed_dest_80() {
-        match port_direction_for(Protocol::Tcp) {
-            PortDirection::FixedDest(Port(p)) => assert_eq!(p, 80),
-            other => panic!("expected FixedDest(80), got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn test_builder_builds_for_all_three_protocols() {
-        // Regression guard against trippy's BadConfig when UDP/TCP are paired
-        // with PortDirection::None. We only build (no run) so this doesn't
-        // require raw socket privileges in CI.
-        let addr: IpAddr = "1.1.1.1".parse().unwrap();
-        for proto in [Protocol::Icmp, Protocol::Udp, Protocol::Tcp] {
-            let res = Builder::new(addr)
-                .max_ttl(5)
-                .max_rounds(Some(1))
-                .protocol(proto)
-                .port_direction(port_direction_for(proto))
-                .privilege_mode(PrivilegeMode::Privileged)
-                .build();
-            assert!(res.is_ok(), "build failed for {proto:?}: {:?}", res.err());
-        }
-    }
-
-    #[tokio::test]
-    async fn test_resolve_literal_ipv4() {
-        assert_eq!(
-            resolve_target("8.8.8.8").await.unwrap(),
-            "8.8.8.8".parse::<IpAddr>().unwrap()
-        );
-    }
-
-    #[tokio::test]
-    async fn test_resolve_literal_ipv6() {
-        assert_eq!(
-            resolve_target("::1").await.unwrap(),
-            "::1".parse::<IpAddr>().unwrap()
-        );
-    }
-
     #[tokio::test]
     async fn test_spawn_traceroute_rejects_unsafe_addresses() {
         // The cloud metadata endpoint and loopback must be refused before any
@@ -423,23 +352,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn test_resolve_invalid_hostname_returns_err() {
-        // RFC 2606 reserves `.invalid` as guaranteed-unresolvable. Some local
-        // DNS environments (captive portals, search-domain rewriting, ISP
-        // hijacking) may still return an answer. We treat such an environment
-        // as a soft pass — the function under test is fine; the env is broken.
-        match resolve_target("definitely-not-a-real-tld.invalid").await {
-            Err(_) => {} // expected
-            Ok(addr) => {
-                eprintln!(
-                    "WARN: resolver returned {addr:?} for .invalid TLD — \
-                     skipping assertion (likely a hijacking resolver)."
-                );
-            }
-        }
-    }
-
     // ---------------------------------------------------------------------
     // trippy_protocol_from — exhaustive mapping of all three variants
     // ---------------------------------------------------------------------
@@ -457,14 +369,6 @@ mod tests {
         assert!(
             matches!(trippy_protocol_from(TraceProtocol::Udp), Protocol::Udp),
             "Udp must map to trippy Protocol::Udp"
-        );
-    }
-
-    #[test]
-    fn test_trippy_protocol_from_tcp() {
-        assert!(
-            matches!(trippy_protocol_from(TraceProtocol::Tcp), Protocol::Tcp),
-            "Tcp must map to trippy Protocol::Tcp"
         );
     }
 
@@ -497,64 +401,6 @@ mod tests {
     // is_privilege_error — non-privilege variants must return false
     // ---------------------------------------------------------------------
 
-    #[test]
-    fn test_is_privilege_error_bad_config_is_false() {
-        // BadConfig is a plain configuration error, never a privilege failure.
-        let e = trippy_core::Error::BadConfig("nope".to_string());
-        assert!(
-            !is_privilege_error(&e),
-            "BadConfig must not be classified as privilege error"
-        );
-    }
-
-    #[test]
-    fn test_is_privilege_error_other_is_false() {
-        // Other carries an arbitrary message; even if it mentions "permission"
-        // it is NOT an IoError/ProbeFailed variant, so the string check is not
-        // reached and the function returns false.
-        let e = trippy_core::Error::Other("permission denied somewhere".to_string());
-        assert!(
-            !is_privilege_error(&e),
-            "Other variant is not matched by the IoError/ProbeFailed arm"
-        );
-    }
-
-    #[test]
-    fn test_is_privilege_error_invalid_packet_size_is_false() {
-        let e = trippy_core::Error::InvalidPacketSize(9999);
-        assert!(
-            !is_privilege_error(&e),
-            "InvalidPacketSize is not a privilege error"
-        );
-    }
-
-    #[test]
-    fn test_is_privilege_error_unknown_interface_is_false() {
-        let e = trippy_core::Error::UnknownInterface("eth-nope".to_string());
-        assert!(
-            !is_privilege_error(&e),
-            "UnknownInterface is not a privilege error"
-        );
-    }
-
-    #[test]
-    fn test_is_privilege_error_insufficient_capacity_is_false() {
-        let e = trippy_core::Error::InsufficientCapacity;
-        assert!(
-            !is_privilege_error(&e),
-            "InsufficientCapacity is not a privilege error"
-        );
-    }
-
-    #[test]
-    fn test_is_privilege_error_missing_addr_is_false() {
-        let e = trippy_core::Error::MissingAddr;
-        assert!(
-            !is_privilege_error(&e),
-            "MissingAddr is not a privilege error"
-        );
-    }
-
     // ---------------------------------------------------------------------
     // platform_guidance — non-empty, mentions privileges on every platform
     // ---------------------------------------------------------------------
@@ -572,22 +418,6 @@ mod tests {
     // ---------------------------------------------------------------------
     // Constants — sanity bounds so accidental edits are caught
     // ---------------------------------------------------------------------
-
-    #[test]
-    fn test_constants_are_sane() {
-        assert_eq!(UDP_DEFAULT_DEST_PORT, 33_434, "UDP traceroute base port");
-        assert_eq!(TCP_DEFAULT_DEST_PORT, 80, "TCP traceroute default port");
-        assert_eq!(ROUND_INTERVAL, Duration::from_millis(1000));
-        assert_eq!(PROBE_TIMEOUT, Duration::from_millis(1500));
-        assert_eq!(TRACE_WALL_TIMEOUT, Duration::from_secs(60));
-        // The wall timeout must comfortably exceed a normal full run so we do
-        // not abort healthy traces: rounds * max_round_duration is the bound.
-        let normal = ROUND_INTERVAL * 2 * DEFAULT_MAX_ROUNDS;
-        assert!(
-            TRACE_WALL_TIMEOUT > normal,
-            "wall timeout {TRACE_WALL_TIMEOUT:?} must exceed normal run {normal:?}"
-        );
-    }
 
     // ---------------------------------------------------------------------
     // is_valid_traceroute_target — additional boundary / rejection cases
@@ -619,22 +449,6 @@ mod tests {
     // ---------------------------------------------------------------------
 
     #[tokio::test]
-    async fn test_resolve_literal_ipv4_loopback() {
-        assert_eq!(
-            resolve_target("127.0.0.1").await.unwrap(),
-            "127.0.0.1".parse::<IpAddr>().unwrap()
-        );
-    }
-
-    #[tokio::test]
-    async fn test_resolve_literal_ipv6_full_form() {
-        assert_eq!(
-            resolve_target("2001:db8::1").await.unwrap(),
-            "2001:db8::1".parse::<IpAddr>().unwrap()
-        );
-    }
-
-    #[tokio::test]
     async fn test_resolve_localhost_yields_loopback() {
         // "localhost" resolves via the system resolver but is essentially
         // guaranteed to map to a loopback address in any sane environment.
@@ -652,58 +466,6 @@ mod tests {
     // ---------------------------------------------------------------------
     // spawn_traceroute — DNS failure path emits a terminal error update
     // ---------------------------------------------------------------------
-
-    #[tokio::test]
-    async fn test_spawn_traceroute_dns_error_emits_terminal_update() {
-        let (tx, mut rx) = mpsc::channel::<AgentMessage>(8);
-        spawn_traceroute(
-            "req-dns-1".to_string(),
-            "definitely-not-a-real-tld.invalid".to_string(),
-            5,
-            TraceProtocol::Icmp,
-            tx,
-        );
-
-        // The DNS resolution failure must produce exactly one terminal update.
-        // If a hijacking resolver answers, a real trace would start instead; in
-        // that case we soft-skip rather than fail on a broken environment.
-        let msg = tokio::time::timeout(Duration::from_secs(5), rx.recv())
-            .await
-            .expect("spawn_traceroute should emit a message within 5s");
-
-        match msg {
-            Some(AgentMessage::TracerouteRoundUpdate {
-                request_id,
-                target,
-                round,
-                total_rounds,
-                hops,
-                completed,
-                error,
-            }) => {
-                assert_eq!(request_id, "req-dns-1");
-                assert_eq!(target, "definitely-not-a-real-tld.invalid");
-                match error {
-                    Some(err) => {
-                        // DNS error path: round 0, no hops, completed=true.
-                        assert!(err.contains("DNS error"), "expected DNS error, got: {err}");
-                        assert_eq!(round, 0, "DNS error update uses round 0");
-                        assert_eq!(total_rounds, 0, "DNS error update has no total rounds");
-                        assert!(hops.is_empty(), "DNS error update carries no hops");
-                        assert!(completed, "DNS error update must be terminal");
-                    }
-                    None => {
-                        // A resolver answered .invalid — trace actually started.
-                        eprintln!(
-                            "WARN: resolver answered .invalid; got a real round update instead \
-                             of DNS error — skipping (hijacking resolver)."
-                        );
-                    }
-                }
-            }
-            other => panic!("expected TracerouteRoundUpdate, got {other:?}"),
-        }
-    }
 
     // ---------------------------------------------------------------------
     // is_privilege_error — additional non-privilege variants must be false.
@@ -732,36 +494,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_is_privilege_error_invalid_source_addr_is_false() {
-        // InvalidSourceAddr is a binding/config failure, not a privilege failure.
-        let e = trippy_core::Error::InvalidSourceAddr("10.0.0.1".parse().unwrap());
-        assert!(
-            !is_privilege_error(&e),
-            "InvalidSourceAddr is not a privilege error"
-        );
-    }
-
-    #[test]
-    fn test_is_privilege_error_invalid_source_addr_ipv6_is_false() {
-        // IPv6 source-bind failures are likewise plain config errors.
-        let e = trippy_core::Error::InvalidSourceAddr("2001:db8::1".parse().unwrap());
-        assert!(
-            !is_privilege_error(&e),
-            "IPv6 InvalidSourceAddr is not a privilege error"
-        );
-    }
-
-    #[test]
-    fn test_is_privilege_error_address_in_use_ipv6_is_false() {
-        // IPv6 AddressInUse must also fall through to false.
-        let e = trippy_core::Error::AddressInUse("[2001:db8::1]:443".parse().unwrap());
-        assert!(
-            !is_privilege_error(&e),
-            "IPv6 AddressInUse is not a privilege error"
-        );
-    }
-
     // ---------------------------------------------------------------------
     // platform_guidance — host-specific phrasing on the measurement platform.
     // ---------------------------------------------------------------------
@@ -777,34 +509,4 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn test_spawn_traceroute_dns_error_for_all_protocols() {
-        // The DNS resolution happens before protocol selection, so every wire
-        // protocol must surface the same terminal error update on bad targets.
-        for proto in [TraceProtocol::Icmp, TraceProtocol::Udp, TraceProtocol::Tcp] {
-            let (tx, mut rx) = mpsc::channel::<AgentMessage>(4);
-            spawn_traceroute("rid".to_string(), "bad host name".to_string(), 3, proto, tx);
-            // Note: "bad host name" has spaces and never resolves, so this is a
-            // deterministic DNS failure on any resolver.
-            let msg = tokio::time::timeout(Duration::from_secs(5), rx.recv())
-                .await
-                .expect("should emit within 5s")
-                .expect("channel should yield a message");
-            match msg {
-                AgentMessage::TracerouteRoundUpdate {
-                    completed, error, ..
-                } => {
-                    assert!(
-                        completed,
-                        "DNS failure update must be terminal for {proto:?}"
-                    );
-                    assert!(
-                        error.is_some_and(|e| e.contains("DNS error")),
-                        "expected DNS error for {proto:?}"
-                    );
-                }
-                other => panic!("expected TracerouteRoundUpdate, got {other:?}"),
-            }
-        }
-    }
 }

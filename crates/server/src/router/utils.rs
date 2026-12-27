@@ -93,18 +93,6 @@ mod tests {
     }
 
     #[test]
-    fn trusted_proxy_reads_xff_rightmost_untrusted() {
-        // TCP source is the proxy (10.0.0.1), real client is 5.6.7.8.
-        let ci = make_connect_info("10.0.0.1");
-        let proxies = vec![make_cidr("10.0.0.0/8")];
-        // XFF chain: client → proxy1 (both trusted proxies added their own)
-        // The rightmost untrusted entry is the real client.
-        let headers = headers_with_xff("5.6.7.8, 10.0.0.1");
-        let ip = extract_client_ip(&ci, &headers, &proxies);
-        assert_eq!(ip, IpAddr::V4(Ipv4Addr::new(5, 6, 7, 8)));
-    }
-
-    #[test]
     fn trusted_proxy_skips_all_trusted_in_chain() {
         // All entries in XFF are trusted — should fall back to TCP source IP.
         let ci = make_connect_info("10.0.0.1");

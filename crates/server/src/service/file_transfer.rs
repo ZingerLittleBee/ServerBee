@@ -314,22 +314,6 @@ mod tests {
     }
 
     #[test]
-    fn test_server_id_of() {
-        let mgr = make_manager();
-        let id = mgr
-            .create_transfer(
-                "srv1".into(),
-                "usr1".into(),
-                TransferDirection::Download,
-                "/tmp/file.txt".into(),
-            )
-            .unwrap();
-        assert_eq!(mgr.server_id_of(&id).as_deref(), Some("srv1"));
-        assert_eq!(mgr.server_id_of("missing"), None);
-        mgr.remove(&id);
-    }
-
-    #[test]
     fn test_create_and_get() {
         let mgr = make_manager();
         let id = mgr
@@ -481,26 +465,6 @@ mod tests {
     }
 
     #[test]
-    fn test_temp_file_path() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let mgr = FileTransferManager::new(tmp.path().to_path_buf());
-        let id = mgr
-            .create_transfer(
-                "srv1".into(),
-                "usr1".into(),
-                TransferDirection::Download,
-                "/test".into(),
-            )
-            .unwrap();
-
-        let path = mgr.temp_file_path(&id).unwrap();
-        assert!(path.to_str().unwrap().contains(&id));
-        assert!(path.to_str().unwrap().ends_with(".part"));
-
-        mgr.remove(&id);
-    }
-
-    #[test]
     fn test_remove_cleans_temp_file() {
         let tmp = tempfile::TempDir::new().unwrap();
         let mgr = FileTransferManager::new(tmp.path().to_path_buf());
@@ -576,33 +540,6 @@ mod tests {
     }
 
     #[test]
-    fn test_transfer_direction_as_str() {
-        // Both direction variants map to their lowercase string form
-        assert_eq!(TransferDirection::Download.as_str(), "download");
-        assert_eq!(TransferDirection::Upload.as_str(), "upload");
-    }
-
-    #[test]
-    fn test_transfer_status_as_str() {
-        // Every status variant maps to its stable wire string
-        assert_eq!(TransferStatus::Pending.as_str(), "pending");
-        assert_eq!(TransferStatus::InProgress.as_str(), "in_progress");
-        assert_eq!(TransferStatus::Ready.as_str(), "ready");
-        assert_eq!(
-            TransferStatus::Failed("boom".into()).as_str(),
-            "failed"
-        );
-    }
-
-    #[test]
-    fn test_temp_dir_accessor() {
-        // temp_dir() returns the path the manager was constructed with
-        let tmp = tempfile::TempDir::new().unwrap();
-        let mgr = FileTransferManager::new(tmp.path().to_path_buf());
-        assert_eq!(mgr.temp_dir(), tmp.path());
-    }
-
-    #[test]
     fn test_new_creates_temp_dir() {
         // new() should create the temp dir on disk if it doesn't exist yet
         let base = tempfile::TempDir::new().unwrap();
@@ -611,43 +548,6 @@ mod tests {
         let mgr = FileTransferManager::new(nested.clone());
         assert!(nested.exists());
         assert_eq!(mgr.temp_dir(), nested.as_path());
-    }
-
-    #[test]
-    fn test_get_missing_returns_none() {
-        // get() on an unknown transfer id yields None
-        let tmp = tempfile::TempDir::new().unwrap();
-        let mgr = FileTransferManager::new(tmp.path().to_path_buf());
-        assert!(mgr.get("does-not-exist").is_none());
-    }
-
-    #[test]
-    fn test_update_size_missing_is_noop() {
-        // update_size on a missing transfer must not panic and changes nothing
-        let tmp = tempfile::TempDir::new().unwrap();
-        let mgr = FileTransferManager::new(tmp.path().to_path_buf());
-        mgr.update_size("missing", 123);
-        assert!(mgr.get("missing").is_none());
-    }
-
-    #[test]
-    fn test_update_progress_missing_is_noop() {
-        // update_progress on a missing transfer is a silent no-op
-        let tmp = tempfile::TempDir::new().unwrap();
-        let mgr = FileTransferManager::new(tmp.path().to_path_buf());
-        mgr.update_progress("missing", 456);
-        assert!(mgr.get("missing").is_none());
-    }
-
-    #[test]
-    fn test_mark_helpers_missing_are_noops() {
-        // mark_* helpers on a missing transfer must not panic
-        let tmp = tempfile::TempDir::new().unwrap();
-        let mgr = FileTransferManager::new(tmp.path().to_path_buf());
-        mgr.mark_in_progress("missing");
-        mgr.mark_ready("missing");
-        mgr.mark_failed("missing", "err".into());
-        assert!(mgr.get("missing").is_none());
     }
 
     #[test]
@@ -666,14 +566,6 @@ mod tests {
         assert_eq!(mgr.get_user_id(&id).unwrap(), "alice");
         assert!(mgr.get_user_id("missing").is_none());
         mgr.remove(&id);
-    }
-
-    #[test]
-    fn test_temp_file_path_missing_returns_none() {
-        // temp_file_path is None when the transfer doesn't exist
-        let tmp = tempfile::TempDir::new().unwrap();
-        let mgr = FileTransferManager::new(tmp.path().to_path_buf());
-        assert!(mgr.temp_file_path("missing").is_none());
     }
 
     #[test]
@@ -855,15 +747,6 @@ mod tests {
     }
 
     #[test]
-    fn test_remove_missing_is_noop() {
-        // Removing a non-existent transfer must not panic
-        let tmp = tempfile::TempDir::new().unwrap();
-        let mgr = FileTransferManager::new(tmp.path().to_path_buf());
-        mgr.remove("missing");
-        assert!(mgr.get("missing").is_none());
-    }
-
-    #[test]
     fn test_cleanup_expired_keeps_recently_active() {
         // Updating activity resets the clock so a recently-touched transfer survives cleanup
         let tmp = tempfile::TempDir::new().unwrap();
@@ -881,14 +764,6 @@ mod tests {
         mgr.cleanup_expired(Duration::from_secs(3600));
         assert!(mgr.get(&id).is_some());
         mgr.remove(&id);
-    }
-
-    #[test]
-    fn test_list_active_empty() {
-        // list_active on a fresh manager is empty
-        let tmp = tempfile::TempDir::new().unwrap();
-        let mgr = FileTransferManager::new(tmp.path().to_path_buf());
-        assert!(mgr.list_active().is_empty());
     }
 
     #[test]

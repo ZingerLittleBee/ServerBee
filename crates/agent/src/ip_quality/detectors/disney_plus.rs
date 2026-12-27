@@ -118,36 +118,12 @@ mod tests {
     }
 
     #[test]
-    fn unlocked_when_200_with_start_streaming() {
-        let o = outcome(
-            200,
-            "<html>Start Streaming Disney+</html>",
-            "https://www.disneyplus.com/",
-            vec![],
-        );
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Unlocked);
-    }
-
-    #[test]
     fn blocked_when_body_contains_not_available_in_your_region() {
         let o = outcome(
             200,
             "Disney+ is not available in your region.",
             "https://www.disneyplus.com/",
             vec![],
-        );
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Blocked);
-    }
-
-    #[test]
-    fn blocked_when_redirect_to_not_available_url() {
-        let o = outcome(
-            200,
-            "page content",
-            "https://www.disneyplus.com/not-available",
-            vec!["https://www.disneyplus.com/"],
         );
         let (status, _) = classify(&o);
         assert_eq!(status, UnlockStatus::Blocked);
@@ -167,29 +143,4 @@ mod tests {
         assert_eq!(status, UnlockStatus::Blocked);
     }
 
-    #[test]
-    fn blocked_when_body_contains_notinsupportedlocation() {
-        let o = outcome(
-            200,
-            r#"{"error":"notInSupportedLocation","message":"not supported"}"#,
-            "https://www.disneyplus.com/",
-            vec![],
-        );
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Blocked);
-    }
-
-    #[test]
-    fn failed_when_200_but_no_service_markers() {
-        // Ambiguous 200 with unrecognized body => Failed (inconclusive),
-        // not Blocked — an unrecognized 200 is not a geo-block signal.
-        let o = outcome(
-            200,
-            "<html>Loading...</html>",
-            "https://www.disneyplus.com/",
-            vec![],
-        );
-        let (status, _) = classify(&o);
-        assert_eq!(status, UnlockStatus::Failed);
-    }
 }

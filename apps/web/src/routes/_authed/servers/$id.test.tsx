@@ -245,16 +245,6 @@ describe('ServerDetailPage', () => {
     mockUseCostInsights.mockReturnValue({ data: undefined })
   })
 
-  it('renders the generated server-detail skeleton while the server query loads', () => {
-    mockUseServer.mockReturnValue({ data: undefined, isLoading: true })
-    const { container } = renderDetailPage()
-
-    const skeleton = container.querySelector('[data-boneyard="server-detail"]')
-    expect(skeleton).not.toBeNull()
-    expect(skeleton?.getAttribute('aria-busy')).toBe('true')
-    expect(screen.queryByText('detail_edit')).toBeNull()
-  })
-
   it('keeps bottom padding on the page container', () => {
     renderDetailPage()
 

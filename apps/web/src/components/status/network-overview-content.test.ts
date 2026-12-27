@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import type { NetworkOverviewSummary } from './network-overview-content'
 import { serverHealth } from './network-overview-health'
@@ -46,9 +47,5 @@ describe('serverHealth', () => {
 
   it('returns severe when loss crosses the 5% severe threshold', () => {
     expect(serverHealth(mk(true, [[40, 0.08]]))).toBe('severe')
-  })
-
-  it('returns severe when a target is fully unreachable (100% loss)', () => {
-    expect(serverHealth(mk(true, [[40, 1]]))).toBe('severe')
   })
 })

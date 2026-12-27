@@ -15,7 +15,7 @@ Use the [navigation policy](../apps/web/src/lib/server-detail-nav.ts) for curren
 | Public fallback | With `show_server_detail=false` and `show_network=true`, open `/status/network/:id` | Renders the standalone redacted network summary without redirecting into a disabled server detail | Not run |
 | Public network hidden | With `show_network=false`, open `/status/network/:id` | Returns to `/status` | Not run |
 
-Automated route coverage lives in [legacy redirect tests](../apps/web/src/routes/_authed/network/$server-id.test.tsx) and [public fallback tests](../apps/web/src/routes/public-network-detail.test.tsx). Run them through the web Vitest entry point when changing route behavior.
+Automated route coverage lives in [legacy redirect tests](../apps/web/src/routes/_authed/network/$server-id.test.tsx). Run it through the web Vitest entry point when changing route behavior.
 
 ## Historical functional checklist
 

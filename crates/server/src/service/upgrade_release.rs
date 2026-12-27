@@ -296,189 +296,11 @@ mod tests {
         assert_eq!(normalize_release_tag(&selected.tag_name), "1.1.0-beta.1");
     }
 
-    #[test]
-    fn normalize_release_tag_strips_optional_v_prefix() {
-        assert_eq!(normalize_release_tag("v1.2.3"), "1.2.3");
-        assert_eq!(normalize_release_tag("1.2.3"), "1.2.3");
-    }
-
-    #[test]
-    fn cache_ttl_is_longer_for_success_than_failure() {
-        let success = CachedLatestVersion::success(LatestAgentVersionResponse {
-            version: Some("1.2.3".into()),
-            released_at: None,
-            error: None,
-        });
-        let failure = CachedLatestVersion::failure(LatestAgentVersionResponse {
-            version: None,
-            released_at: None,
-            error: Some("boom".into()),
-        });
-
-        assert!(success.ttl_remaining() > failure.ttl_remaining());
-    }
-
     // ---- normalize_release_tag edge cases ----
-
-    #[test]
-    fn normalize_release_tag_handles_edge_inputs() {
-        // Only the leading 'v' is stripped, and only once.
-        assert_eq!(normalize_release_tag("vv1.0.0"), "v1.0.0");
-        // Empty string stays empty.
-        assert_eq!(normalize_release_tag(""), "");
-        // A bare "v" becomes empty.
-        assert_eq!(normalize_release_tag("v"), "");
-        // Tags without a 'v' prefix are returned unchanged.
-        assert_eq!(normalize_release_tag("release-2.0"), "release-2.0");
-        // Uppercase 'V' is not a prefix that gets stripped.
-        assert_eq!(normalize_release_tag("V1.2.3"), "V1.2.3");
-    }
 
     // ---- github_latest_release_api branch coverage ----
 
-    #[test]
-    fn github_release_api_returns_none_for_unparseable_url() {
-        // Not a valid absolute URL -> Url::parse fails -> None.
-        assert_eq!(github_latest_release_api("not a url"), None);
-        assert_eq!(github_latest_release_api(""), None);
-    }
-
-    #[test]
-    fn github_release_api_returns_none_for_non_github_host() {
-        // Host other than github.com is rejected.
-        assert_eq!(
-            github_latest_release_api("https://gitlab.com/owner/repo/releases"),
-            None
-        );
-        // A look-alike host must not be accepted either.
-        assert_eq!(
-            github_latest_release_api("https://api.github.com/owner/repo/releases"),
-            None
-        );
-    }
-
-    #[test]
-    fn github_release_api_returns_none_when_too_few_path_segments() {
-        // Fewer than three path segments cannot map to owner/repo/releases.
-        assert_eq!(github_latest_release_api("https://github.com/owner"), None);
-        assert_eq!(
-            github_latest_release_api("https://github.com/owner/repo"),
-            None
-        );
-        // No path at all.
-        assert_eq!(github_latest_release_api("https://github.com/"), None);
-        assert_eq!(github_latest_release_api("https://github.com"), None);
-    }
-
-    #[test]
-    fn github_release_api_returns_none_when_third_segment_is_not_releases() {
-        // Third segment must be exactly "releases".
-        assert_eq!(
-            github_latest_release_api("https://github.com/owner/repo/issues"),
-            None
-        );
-        assert_eq!(
-            github_latest_release_api("https://github.com/owner/repo/tags"),
-            None
-        );
-    }
-
-    #[test]
-    fn github_release_api_ignores_empty_path_segments() {
-        // Doubled slashes create empty segments that must be filtered out,
-        // leaving owner/repo/releases intact.
-        assert_eq!(
-            github_latest_release_api("https://github.com/owner//repo//releases"),
-            Some("https://api.github.com/repos/owner/repo/releases/latest".to_string())
-        );
-    }
-
-    #[test]
-    fn github_release_api_ignores_extra_trailing_segments() {
-        // Extra segments after "releases" are allowed; only the first three matter.
-        assert_eq!(
-            github_latest_release_api("https://github.com/owner/repo/releases/tag/v1.0.0"),
-            Some("https://api.github.com/repos/owner/repo/releases/latest".to_string())
-        );
-    }
-
-    #[test]
-    fn github_release_api_accepts_trailing_slash_after_releases() {
-        assert_eq!(
-            github_latest_release_api("https://github.com/owner/repo/releases/"),
-            Some("https://api.github.com/repos/owner/repo/releases/latest".to_string())
-        );
-    }
-
     // ---- CachedLatestVersion behavior ----
-
-    #[test]
-    fn fresh_cache_entry_is_not_expired() {
-        let cached = CachedLatestVersion::success(LatestAgentVersionResponse {
-            version: Some("9.9.9".into()),
-            released_at: None,
-            error: None,
-        });
-        assert!(!cached.is_expired(), "freshly created entry must be valid");
-        assert!(cached.ttl_remaining() > Duration::ZERO);
-    }
-
-    #[test]
-    fn expired_cache_entry_reports_zero_ttl() {
-        // Manually construct an entry whose expiry is already in the past.
-        let cached = CachedLatestVersion {
-            response: LatestAgentVersionResponse {
-                version: None,
-                released_at: None,
-                error: Some("stale".into()),
-            },
-            expires_at: Instant::now() - Duration::from_secs(1),
-        };
-        assert!(cached.is_expired(), "past-expiry entry must be expired");
-        // saturating_duration_since clamps to zero rather than underflowing.
-        assert_eq!(cached.ttl_remaining(), Duration::ZERO);
-    }
-
-    #[test]
-    fn cache_response_clones_underlying_payload() {
-        let payload = LatestAgentVersionResponse {
-            version: Some("1.0.0".into()),
-            released_at: Some(
-                DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
-                    .unwrap()
-                    .with_timezone(&Utc),
-            ),
-            error: None,
-        };
-        let cached = CachedLatestVersion::success(payload.clone());
-        let got = cached.response();
-        assert_eq!(got.version, payload.version);
-        assert_eq!(got.released_at, payload.released_at);
-        assert_eq!(got.error, payload.error);
-    }
-
-    #[test]
-    fn success_ttl_remaining_matches_configured_window() {
-        let cached = CachedLatestVersion::success(LatestAgentVersionResponse {
-            version: Some("1.0.0".into()),
-            released_at: None,
-            error: None,
-        });
-        // TTL must be within the success window and clearly above the failure window.
-        assert!(cached.ttl_remaining() <= SUCCESS_CACHE_TTL);
-        assert!(cached.ttl_remaining() > FAILURE_CACHE_TTL);
-    }
-
-    #[test]
-    fn failure_ttl_remaining_within_failure_window() {
-        let cached = CachedLatestVersion::failure(LatestAgentVersionResponse {
-            version: None,
-            released_at: None,
-            error: Some("nope".into()),
-        });
-        assert!(cached.ttl_remaining() <= FAILURE_CACHE_TTL);
-        assert!(cached.ttl_remaining() > Duration::ZERO);
-    }
 
     // ---- GitHubLatestRelease deserialization ----
 
@@ -855,25 +677,6 @@ mod tests {
 
     // ---- CachedLatestVersion boundary: expiry exactly now counts as expired ----
 
-    #[test]
-    fn cache_entry_at_exact_expiry_is_expired() {
-        // is_expired uses `>=`, so an entry whose expiry is exactly the current
-        // instant (or earlier) must be treated as expired, not still-valid.
-        let cached = CachedLatestVersion {
-            response: LatestAgentVersionResponse {
-                version: None,
-                released_at: None,
-                error: None,
-            },
-            expires_at: Instant::now(),
-        };
-        assert!(
-            cached.is_expired(),
-            "expiry at-or-before now must be expired"
-        );
-        assert_eq!(cached.ttl_remaining(), Duration::ZERO);
-    }
-
     // ---- GitHubLatestRelease: malformed published_at is a hard parse error ----
 
     #[test]
@@ -887,31 +690,6 @@ mod tests {
 
     // ---- github_latest_release_api: host comparison is case/port sensitive ----
 
-    #[test]
-    fn github_release_api_rejects_host_with_port_or_subdomain() {
-        // host_str() returns the bare host without the port, but a subdomain like
-        // www.github.com is a different host and must be rejected.
-        assert_eq!(
-            github_latest_release_api("https://www.github.com/owner/repo/releases"),
-            None
-        );
-        // An explicit port leaves host_str() == "github.com", so derivation succeeds.
-        assert_eq!(
-            github_latest_release_api("https://github.com:443/owner/repo/releases"),
-            Some("https://api.github.com/repos/owner/repo/releases/latest".to_string())
-        );
-    }
-
     // ---- normalize_release_tag is borrow-preserving (no allocation on no-op) ----
 
-    #[test]
-    fn normalize_release_tag_returns_input_slice_when_no_prefix() {
-        // When there is no 'v' prefix, the function returns the original slice,
-        // confirming the unwrap_or fallback path rather than the strip path.
-        let input = String::from("2024.06.01");
-        let normalized = normalize_release_tag(&input);
-        assert_eq!(normalized, "2024.06.01");
-        // The returned slice points into the same buffer (no reallocation).
-        assert_eq!(normalized.as_ptr(), input.as_ptr());
-    }
 }

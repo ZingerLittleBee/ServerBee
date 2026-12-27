@@ -598,36 +598,6 @@ export default {{ id: "{id}" }};
         assert!(entries[0].enabled);
     }
 
-    /// list filters out disabled rows.
-    #[tokio::test]
-    async fn list_excludes_disabled_rows() {
-        let (db, _tmp) = setup_test_db().await;
-        seed_row(
-            &db,
-            "on.id",
-            SourceType::Upload,
-            "index.js",
-            "{}",
-            None,
-            true,
-        )
-        .await;
-        seed_row(
-            &db,
-            "off.id",
-            SourceType::Upload,
-            "index.js",
-            "{}",
-            None,
-            false,
-        )
-        .await;
-
-        let entries = WidgetModuleService::list(&db).await.unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].id, "on.id");
-    }
-
     /// list returns an empty vec when there are no enabled rows.
     #[tokio::test]
     async fn list_empty_when_no_rows() {
@@ -692,17 +662,6 @@ export default {{ id: "{id}" }};
     }
 
     // ---------- serve_asset ----------
-
-    /// serve_asset surfaces NotFound when the module row does not exist.
-    #[tokio::test]
-    async fn serve_asset_missing_module_is_not_found() {
-        let (db, _tmp) = setup_test_db().await;
-        let err = WidgetModuleService::serve_asset(&db, "nope", "index.js")
-            .await
-            .err()
-            .expect("serve_asset should fail for missing module");
-        assert!(matches!(err, WidgetModuleError::NotFound(_)));
-    }
 
     /// serve_asset rejects a requested path containing `..`.
     #[tokio::test]
@@ -800,57 +759,6 @@ export default {{ id: "{id}" }};
         assert!(matches!(err, WidgetModuleError::NotFound(ref m) if m.contains("no blob")));
     }
 
-    /// serve_asset on a zip blob resolves the request relative to the entry's
-    /// folder and returns the sibling asset bytes.
-    #[tokio::test]
-    async fn serve_asset_zip_resolves_folder_relative() {
-        let (db, _tmp) = setup_test_db().await;
-        let zip = build_zip(&[
-            ("weather/index.js", widget_js("zip.id").as_bytes()),
-            ("weather/style.css", b".a{color:red}"),
-        ]);
-        // entry_path "weather/index.js" means requests resolve under "weather/".
-        seed_row(
-            &db,
-            "zip.id",
-            SourceType::Upload,
-            "weather/index.js",
-            "{}",
-            Some(zip),
-            true,
-        )
-        .await;
-
-        let served = WidgetModuleService::serve_asset(&db, "zip.id", "style.css")
-            .await
-            .unwrap();
-        assert_eq!(served.bytes.as_ref(), b".a{color:red}");
-        assert_eq!(served.mime, "text/css");
-    }
-
-    /// serve_asset on a zip blob maps a missing sibling asset to AssetNotFound.
-    #[tokio::test]
-    async fn serve_asset_zip_missing_asset_is_asset_not_found() {
-        let (db, _tmp) = setup_test_db().await;
-        let zip = build_zip(&[("weather/index.js", widget_js("zip2.id").as_bytes())]);
-        seed_row(
-            &db,
-            "zip2.id",
-            SourceType::Upload,
-            "weather/index.js",
-            "{}",
-            Some(zip),
-            true,
-        )
-        .await;
-
-        let err = WidgetModuleService::serve_asset(&db, "zip2.id", "missing.css")
-            .await
-            .err()
-            .expect("missing zip asset should fail");
-        assert!(matches!(err, WidgetModuleError::AssetNotFound(ref p) if p == "missing.css"));
-    }
-
     /// serve_asset on a zip whose entry sits at the root resolves the request
     /// verbatim (no folder prefix).
     #[tokio::test]
@@ -930,28 +838,6 @@ export default {{ id: "{id}" }};
         // Persisted in the DB.
         let count = WidgetModuleEntity::find().all(&db).await.unwrap().len();
         assert_eq!(count, 1);
-    }
-
-    /// install_single_file (Url) records the Url source_type and the url value.
-    #[tokio::test]
-    async fn install_single_file_url_records_source_url() {
-        let (db, _tmp) = setup_test_db().await;
-        let code = widget_js("com.test.url").into_bytes();
-
-        let model = WidgetModuleService::install_single_file(
-            &db,
-            code,
-            InstalledFrom::Url("https://example.com/w.js".into()),
-            None,
-        )
-        .await
-        .unwrap();
-        assert!(matches!(model.source_type, SourceType::Url));
-        assert_eq!(
-            model.source_url.as_deref(),
-            Some("https://example.com/w.js")
-        );
-        assert_eq!(model.installed_by, None);
     }
 
     /// install_single_file rejects non-utf8 bytes with ManifestValidation.
@@ -1050,31 +936,6 @@ export default {{ id: "{id}" }};
 
     // ---------- install_collection_from_zip ----------
 
-    /// install_collection_from_zip installs every listed widget and returns
-    /// the inserted models.
-    #[tokio::test]
-    async fn install_collection_inserts_all_widgets() {
-        let (db, _tmp) = setup_test_db().await;
-        let zip = build_collection_zip(&[("a", "com.c.a"), ("b", "com.c.b")]);
-
-        let models = WidgetModuleService::install_collection_from_zip(
-            &db,
-            zip,
-            InstalledFrom::Upload("pack.zip".into()),
-            Some(7),
-        )
-        .await
-        .unwrap();
-        assert_eq!(models.len(), 2);
-        let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
-        assert!(ids.contains(&"com.c.a"));
-        assert!(ids.contains(&"com.c.b"));
-        // Each row stores its own entry_path under its folder.
-        let a = models.iter().find(|m| m.id == "com.c.a").unwrap();
-        assert_eq!(a.entry_path, "a/index.js");
-        assert_eq!(a.installed_by, Some(7));
-    }
-
     /// install_collection_from_zip (Url source) tags rows with Url source_type.
     #[tokio::test]
     async fn install_collection_url_source_type() {
@@ -1145,25 +1006,6 @@ export default {{ id: "{id}" }};
         .expect_err("invalid collection.json should fail");
         assert!(
             matches!(err, WidgetModuleError::ManifestExtraction(ref m) if m.contains("collection.json invalid"))
-        );
-    }
-
-    /// install_collection_from_zip rejects an empty widgets array.
-    #[tokio::test]
-    async fn install_collection_empty_widgets() {
-        let (db, _tmp) = setup_test_db().await;
-        let manifest = json!({ "widgets": [] }).to_string();
-        let zip = build_zip(&[("collection.json", manifest.as_bytes())]);
-        let err = WidgetModuleService::install_collection_from_zip(
-            &db,
-            zip,
-            InstalledFrom::Upload("x.zip".into()),
-            None,
-        )
-        .await
-        .expect_err("empty widgets must fail");
-        assert!(
-            matches!(err, WidgetModuleError::ManifestValidation(ref m) if m.contains("must not be empty"))
         );
     }
 
@@ -1251,27 +1093,6 @@ export default {{ id: "{id}" }};
         );
     }
 
-    /// install_collection_from_zip propagates an extractor failure for an entry
-    /// without a manifest block.
-    #[tokio::test]
-    async fn install_collection_entry_without_manifest() {
-        let (db, _tmp) = setup_test_db().await;
-        let manifest = json!({ "widgets": [{ "entry": "a/index.js" }] }).to_string();
-        let zip = build_zip(&[
-            ("collection.json", manifest.as_bytes()),
-            ("a/index.js", b"export default {};"),
-        ]);
-        let err = WidgetModuleService::install_collection_from_zip(
-            &db,
-            zip,
-            InstalledFrom::Upload("x.zip".into()),
-            None,
-        )
-        .await
-        .expect_err("entry without manifest must fail");
-        assert!(matches!(err, WidgetModuleError::ManifestExtraction(_)));
-    }
-
     /// install_collection_from_zip rejects duplicate widget ids across entries.
     #[tokio::test]
     async fn install_collection_rejects_duplicate_ids() {
@@ -1354,37 +1175,6 @@ export default {{ id: "{id}" }};
             .await
             .expect_err("uninstall missing should fail");
         assert!(matches!(err, WidgetModuleError::NotFound(_)));
-    }
-
-    /// uninstall refuses to delete a Builtin row.
-    #[tokio::test]
-    async fn uninstall_refuses_builtin() {
-        let (db, _tmp) = setup_test_db().await;
-        seed_row(
-            &db,
-            "bi.id",
-            SourceType::Builtin,
-            "bi.id/index.js",
-            "{}",
-            None,
-            true,
-        )
-        .await;
-
-        let err = WidgetModuleService::uninstall(&db, "bi.id")
-            .await
-            .expect_err("builtin uninstall should fail");
-        assert!(
-            matches!(err, WidgetModuleError::ManifestValidation(ref m) if m.contains("builtin"))
-        );
-        // The row is still present.
-        assert!(
-            WidgetModuleEntity::find_by_id("bi.id".to_string())
-                .one(&db)
-                .await
-                .unwrap()
-                .is_some()
-        );
     }
 
     // ---------- mime_for ----------

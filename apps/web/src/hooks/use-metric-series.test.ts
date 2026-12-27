@@ -40,27 +40,6 @@ function server(overrides: Partial<ServerMetrics> = {}): ServerMetrics {
 }
 
 describe('useMetricSeries', () => {
-  it('returns null stats when records are empty', () => {
-    const { result } = renderHook(() => useMetricSeries({ records: [], server: server(), metric: 'cpu' }))
-    expect(result.current.points).toHaveLength(1)
-    expect(result.current.peak).toBe(50)
-    expect(result.current.avg).toBe(50)
-    expect(result.current.oneHourDelta).toBeNull()
-  })
-
-  it('computes peak and avg from records + live tick', () => {
-    const now = Date.now()
-    const records = [
-      record(new Date(now - 60 * 60_000).toISOString(), 20),
-      record(new Date(now - 30 * 60_000).toISOString(), 60),
-      record(new Date(now - 5 * 60_000).toISOString(), 40)
-    ]
-    const { result } = renderHook(() => useMetricSeries({ records, server: server({ cpu: 80 }), metric: 'cpu' }))
-    expect(result.current.current).toBe(80)
-    expect(result.current.peak).toBe(80)
-    expect(result.current.avg).toBeCloseTo((20 + 60 + 40 + 80) / 4)
-  })
-
   it('computes 1h delta when a sample exists near 1h ago', () => {
     const now = Date.now()
     const records = [

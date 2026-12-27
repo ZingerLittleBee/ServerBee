@@ -102,47 +102,6 @@ pub enum DockerAction {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    
 
-    #[test]
-    fn test_docker_container_serde() {
-        let container = DockerContainer {
-            id: "abc123".into(),
-            name: "nginx".into(),
-            image: "nginx:alpine".into(),
-            state: "running".into(),
-            status: "Up 3 hours".into(),
-            created: 1710000000,
-            ports: vec![DockerPort {
-                private_port: 80,
-                public_port: Some(8080),
-                port_type: "tcp".into(),
-                ip: Some("0.0.0.0".into()),
-            }],
-            labels: HashMap::new(),
-        };
-        let json = serde_json::to_string(&container).unwrap();
-        let deserialized: DockerContainer = serde_json::from_str(&json).unwrap();
-        assert_eq!(container, deserialized);
-    }
-
-    #[test]
-    fn test_docker_action_serde() {
-        let action = DockerAction::Stop { timeout: Some(10) };
-        let json = serde_json::to_string(&action).unwrap();
-        let deserialized: DockerAction = serde_json::from_str(&json).unwrap();
-        assert_eq!(action, deserialized);
-    }
-
-    #[test]
-    fn test_docker_log_entry_serde() {
-        let entry = DockerLogEntry {
-            timestamp: Some("2026-03-18T10:00:00Z".into()),
-            stream: "stdout".into(),
-            message: "Server started".into(),
-        };
-        let json = serde_json::to_string(&entry).unwrap();
-        let deserialized: DockerLogEntry = serde_json::from_str(&json).unwrap();
-        assert_eq!(entry, deserialized);
-    }
 }

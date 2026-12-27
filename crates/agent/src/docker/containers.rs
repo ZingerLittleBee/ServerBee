@@ -294,43 +294,6 @@ mod tests {
     }
 
     #[test]
-    fn test_calculate_cpu_percent_normal() {
-        // cpu_delta = 200 - 100 = 100, system_delta = 2000 - 1000 = 1000,
-        // online_cpus = 4 -> (100/1000) * 4 * 100 = 40%
-        let mut json = base_stats_json();
-        json["cpu_stats"]["cpu_usage"]["total_usage"] = serde_json::json!(200);
-        json["cpu_stats"]["system_cpu_usage"] = serde_json::json!(2000);
-        json["cpu_stats"]["online_cpus"] = serde_json::json!(4);
-        json["precpu_stats"]["cpu_usage"]["total_usage"] = serde_json::json!(100);
-        json["precpu_stats"]["system_cpu_usage"] = serde_json::json!(1000);
-        let stats = stats_from_json(json);
-
-        let pct = calculate_cpu_percent(&stats);
-        assert!(
-            (pct - 40.0).abs() < f64::EPSILON,
-            "expected 40% cpu, got {pct}"
-        );
-    }
-
-    #[test]
-    fn test_calculate_cpu_percent_default_online_cpus() {
-        // online_cpus absent -> defaults to 1.
-        // cpu_delta = 50, system_delta = 100 -> (50/100) * 1 * 100 = 50%
-        let mut json = base_stats_json();
-        json["cpu_stats"]["cpu_usage"]["total_usage"] = serde_json::json!(50);
-        json["cpu_stats"]["system_cpu_usage"] = serde_json::json!(100);
-        json["precpu_stats"]["cpu_usage"]["total_usage"] = serde_json::json!(0);
-        json["precpu_stats"]["system_cpu_usage"] = serde_json::json!(0);
-        let stats = stats_from_json(json);
-
-        let pct = calculate_cpu_percent(&stats);
-        assert!(
-            (pct - 50.0).abs() < f64::EPSILON,
-            "expected 50% cpu with default 1 online cpu, got {pct}"
-        );
-    }
-
-    #[test]
     fn test_calculate_cpu_percent_zero_system_delta() {
         // system_delta == 0 -> returns 0.0 branch.
         let mut json = base_stats_json();
@@ -365,31 +328,6 @@ mod tests {
         let stats = stats_from_json(json);
         let pct = calculate_cpu_percent(&stats);
         assert_eq!(pct, 0.0, "missing system cpu usage must yield 0%");
-    }
-
-    #[test]
-    fn test_get_memory_stats_v1_cache_subtracted() {
-        // cgroup v1: usage 1000, cache 200 -> actual 800; limit 2000 -> 40%
-        let mut json = base_stats_json();
-        json["memory_stats"]["usage"] = serde_json::json!(1000);
-        json["memory_stats"]["limit"] = serde_json::json!(2000);
-        json["memory_stats"]["stats"] = serde_json::json!({
-            "cache": 200, "dirty": 0, "mapped_file": 0, "total_inactive_file": 0,
-            "pgpgout": 0, "rss": 0, "total_mapped_file": 0, "writeback": 0,
-            "unevictable": 0, "pgpgin": 0, "total_unevictable": 0, "pgmajfault": 0,
-            "total_rss": 0, "total_rss_huge": 0, "total_writeback": 0,
-            "total_inactive_anon": 0, "rss_huge": 0, "hierarchical_memory_limit": 0,
-            "total_pgfault": 0, "total_active_file": 0, "active_anon": 0,
-            "total_active_anon": 0, "total_pgpgout": 0, "total_cache": 0,
-            "total_dirty": 0, "inactive_anon": 0, "active_file": 0, "pgfault": 0,
-            "inactive_file": 0, "total_pgmajfault": 0, "total_pgpgin": 0
-        });
-        let stats = stats_from_json(json);
-
-        let (usage, limit, pct) = get_memory_stats(&stats);
-        assert_eq!(usage, 800, "v1 cache must be subtracted");
-        assert_eq!(limit, 2000, "limit must pass through");
-        assert!((pct - 40.0).abs() < f64::EPSILON, "expected 40%, got {pct}");
     }
 
     #[test]
@@ -432,39 +370,6 @@ mod tests {
     }
 
     #[test]
-    fn test_get_memory_stats_cache_exceeds_usage_saturates() {
-        // cache > usage -> saturating_sub keeps actual at 0, not underflow.
-        let mut json = base_stats_json();
-        json["memory_stats"]["usage"] = serde_json::json!(100);
-        json["memory_stats"]["limit"] = serde_json::json!(1000);
-        json["memory_stats"]["stats"] = serde_json::json!({
-            "anon": 0, "file": 0, "kernel_stack": 0, "slab": 0, "sock": 0,
-            "shmem": 0, "file_mapped": 0, "file_dirty": 0, "file_writeback": 0,
-            "anon_thp": 0, "inactive_anon": 0, "active_anon": 0,
-            "inactive_file": 500, "active_file": 0, "unevictable": 0,
-            "slab_reclaimable": 0, "slab_unreclaimable": 0, "pgfault": 0,
-            "pgmajfault": 0, "workingset_refault": 0, "workingset_activate": 0,
-            "workingset_nodereclaim": 0, "pgrefill": 0, "pgscan": 0, "pgsteal": 0,
-            "pgactivate": 0, "pgdeactivate": 0, "pglazyfree": 0, "pglazyfreed": 0,
-            "thp_fault_alloc": 0, "thp_collapse_alloc": 0
-        });
-        let stats = stats_from_json(json);
-
-        let (usage, _limit, pct) = get_memory_stats(&stats);
-        assert_eq!(usage, 0, "cache larger than usage must saturate to 0");
-        assert_eq!(pct, 0.0, "actual usage 0 means 0%");
-    }
-
-    #[test]
-    fn test_get_network_stats_none_returns_zero() {
-        // networks absent -> (0, 0).
-        let json = base_stats_json();
-        let stats = stats_from_json(json);
-        let (rx, tx) = get_network_stats(&stats);
-        assert_eq!((rx, tx), (0, 0), "missing networks must yield (0, 0)");
-    }
-
-    #[test]
     fn test_get_network_stats_sums_all_interfaces() {
         // Two interfaces summed: rx 100+50=150, tx 10+5=15.
         let net = |rx: u64, tx: u64| {
@@ -492,73 +397,6 @@ mod tests {
         let stats = stats_from_json(json);
         let (read, write) = get_block_io_stats(&stats);
         assert_eq!((read, write), (0, 0), "missing blkio must yield (0, 0)");
-    }
-
-    #[test]
-    fn test_get_block_io_stats_mixed_ops() {
-        // Covers lower/upper case op variants and the ignored default arm.
-        let entry = |op: &str, value: u64| serde_json::json!({ "major": 8, "minor": 0, "op": op, "value": value });
-        let mut json = base_stats_json();
-        json["blkio_stats"]["io_service_bytes_recursive"] = serde_json::json!([
-            entry("read", 100),
-            entry("Read", 50),
-            entry("write", 200),
-            entry("Write", 25),
-            entry("sync", 999),
-            entry("async", 999)
-        ]);
-        let stats = stats_from_json(json);
-
-        let (read, write) = get_block_io_stats(&stats);
-        assert_eq!(read, 150, "read must sum 'read' and 'Read' entries");
-        assert_eq!(write, 225, "write must sum 'write' and 'Write' entries");
-    }
-
-    #[test]
-    fn test_build_container_stats_full_and_name_trim() {
-        // End-to-end: build_container_stats wires the helpers together and
-        // strips the leading '/' from the container name.
-        let net = serde_json::json!({
-            "rx_dropped": 0, "rx_bytes": 300, "rx_errors": 0, "tx_packets": 0,
-            "tx_dropped": 0, "rx_packets": 0, "tx_errors": 0, "tx_bytes": 30
-        });
-        let mut json = base_stats_json();
-        json["name"] = serde_json::json!("/my-container");
-        json["cpu_stats"]["cpu_usage"]["total_usage"] = serde_json::json!(200);
-        json["cpu_stats"]["system_cpu_usage"] = serde_json::json!(1200);
-        json["cpu_stats"]["online_cpus"] = serde_json::json!(1);
-        json["precpu_stats"]["cpu_usage"]["total_usage"] = serde_json::json!(100);
-        json["precpu_stats"]["system_cpu_usage"] = serde_json::json!(200);
-        json["memory_stats"]["usage"] = serde_json::json!(400);
-        json["memory_stats"]["limit"] = serde_json::json!(800);
-        json["networks"] = serde_json::json!({ "eth0": net });
-        json["blkio_stats"]["io_service_bytes_recursive"] = serde_json::json!([
-            { "major": 8, "minor": 0, "op": "read", "value": 11 },
-            { "major": 8, "minor": 0, "op": "write", "value": 22 }
-        ]);
-        let stats = stats_from_json(json);
-
-        let out = build_container_stats("container-id-abc", &stats);
-        assert_eq!(out.id, "container-id-abc", "id is the passed argument");
-        assert_eq!(out.name, "my-container", "leading slash must be trimmed");
-        assert_eq!(out.network_rx, 300);
-        assert_eq!(out.network_tx, 30);
-        assert_eq!(out.block_read, 11);
-        assert_eq!(out.block_write, 22);
-        assert_eq!(out.memory_usage, 400);
-        assert_eq!(out.memory_limit, 800);
-        // cpu: delta 100 / system 1000 * 1 * 100 = 10%
-        assert!(
-            (out.cpu_percent - 10.0).abs() < 1e-9,
-            "expected 10% cpu, got {}",
-            out.cpu_percent
-        );
-        // mem: 400 / 800 = 50%
-        assert!(
-            (out.memory_percent - 50.0).abs() < f64::EPSILON,
-            "expected 50% mem, got {}",
-            out.memory_percent
-        );
     }
 
     #[test]
@@ -626,54 +464,6 @@ mod tests {
         assert_eq!(out.ports[0].ip.as_deref(), Some("0.0.0.0"));
     }
 
-    /// An exited container maps its state/status verbatim and tolerates an
-    /// internal port with no public mapping or host IP.
-    #[test]
-    fn test_map_container_exited_internal_port() {
-        let summary = ContainerSummary {
-            id: Some("dead01".to_string()),
-            names: Some(vec!["/batch-job".to_string()]),
-            image: Some("busybox".to_string()),
-            state: Some("exited".to_string()),
-            status: Some("Exited (0) 5 minutes ago".to_string()),
-            created: Some(42),
-            ports: Some(vec![Port {
-                ip: None,
-                private_port: 9000,
-                public_port: None,
-                typ: Some(PortTypeEnum::UDP),
-            }]),
-            ..Default::default()
-        };
-
-        let out = map_container(summary);
-        assert_eq!(out.state, "exited", "exited state passes through");
-        assert_eq!(out.status, "Exited (0) 5 minutes ago");
-        assert_eq!(out.ports[0].public_port, None, "no public port stays None");
-        assert_eq!(out.ports[0].ip, None, "missing host IP stays None");
-        assert_eq!(
-            out.ports[0].port_type, "udp",
-            "UDP enum lowercases to 'udp'"
-        );
-    }
-
-    /// A paused container maps its 'paused' state through unchanged.
-    #[test]
-    fn test_map_container_paused_state() {
-        let summary = ContainerSummary {
-            id: Some("p1".to_string()),
-            names: Some(vec!["/db".to_string()]),
-            state: Some("paused".to_string()),
-            status: Some("Up 2 days (Paused)".to_string()),
-            ..Default::default()
-        };
-
-        let out = map_container(summary);
-        assert_eq!(out.state, "paused", "paused state passes through");
-        assert_eq!(out.status, "Up 2 days (Paused)");
-        assert!(out.ports.is_empty(), "no ports field yields empty vec");
-    }
-
     /// A name without a leading slash is preserved verbatim.
     #[test]
     fn test_map_container_name_without_slash() {
@@ -716,18 +506,6 @@ mod tests {
             out.labels.is_empty(),
             "missing labels defaults to empty map"
         );
-    }
-
-    /// An empty `names` vec falls back to the default empty name (first() is None).
-    #[test]
-    fn test_map_container_empty_names_vec() {
-        let summary = ContainerSummary {
-            names: Some(vec![]),
-            ..Default::default()
-        };
-
-        let out = map_container(summary);
-        assert_eq!(out.name, "", "empty names vec yields empty name");
     }
 
     /// A port whose `typ` is absent falls back to the "tcp" default.

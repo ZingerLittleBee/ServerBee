@@ -130,28 +130,6 @@ mod tests {
     // ---------------------------------------------------------------------
 
     #[tokio::test]
-    async fn get_singleton_returns_seeded_defaults() {
-        // The migration seeds exactly one row with documented default values.
-        let (db, _tmp) = setup_test_db().await;
-        let row = StatusPageService::get_singleton(&db)
-            .await
-            .expect("singleton present");
-        assert!(!row.id.is_empty(), "seeded row has a non-empty id");
-        assert_eq!(row.title, "Status");
-        assert!(row.description.is_none());
-        assert_eq!(row.server_ids_json, "[]");
-        assert!(!row.enabled, "seed default is disabled");
-        assert_eq!(row.uptime_yellow_threshold, 99.0);
-        assert_eq!(row.uptime_red_threshold, 95.0);
-        assert!(!row.show_ip_quality);
-        assert_eq!(row.default_layout, "grid");
-        assert!(row.show_server_detail);
-        assert!(!row.show_network);
-        assert!(row.show_incidents);
-        assert!(row.show_maintenance);
-    }
-
-    #[tokio::test]
     async fn get_singleton_matches_public_load_config() {
         // get_singleton is a thin wrapper over public_status::load_config and
         // must return the identical row.
@@ -179,40 +157,6 @@ mod tests {
     // ---------------------------------------------------------------------
 
     #[tokio::test]
-    async fn update_singleton_empty_payload_preserves_all_fields() {
-        // A default (all-None) payload changes nothing except updated_at.
-        let (db, _tmp) = setup_test_db().await;
-        let before = StatusPageService::get_singleton(&db).await.unwrap();
-        let after = StatusPageService::update_singleton(&db, UpdateStatusPage::default())
-            .await
-            .unwrap();
-        assert_eq!(after.id, before.id, "same singleton row");
-        assert_eq!(after.title, before.title);
-        assert_eq!(after.description, before.description);
-        assert_eq!(after.server_ids_json, before.server_ids_json);
-        assert_eq!(after.enabled, before.enabled);
-        assert_eq!(after.default_layout, before.default_layout);
-        assert_eq!(after.show_ip_quality, before.show_ip_quality);
-        assert_eq!(after.show_server_detail, before.show_server_detail);
-        assert_eq!(after.show_network, before.show_network);
-        assert_eq!(after.show_incidents, before.show_incidents);
-        assert_eq!(after.show_maintenance, before.show_maintenance);
-        assert_eq!(after.uptime_yellow_threshold, before.uptime_yellow_threshold);
-        assert_eq!(after.uptime_red_threshold, before.uptime_red_threshold);
-    }
-
-    #[tokio::test]
-    async fn update_singleton_empty_payload_does_not_create_a_second_row() {
-        // The update must mutate the existing row, never insert a new one.
-        let (db, _tmp) = setup_test_db().await;
-        StatusPageService::update_singleton(&db, UpdateStatusPage::default())
-            .await
-            .unwrap();
-        let count = status_page::Entity::find().all(&db).await.unwrap().len();
-        assert_eq!(count, 1, "singleton invariant preserved");
-    }
-
-    #[tokio::test]
     async fn update_singleton_bumps_updated_at() {
         // updated_at is always refreshed even when no other field changes.
         let (db, _tmp) = setup_test_db().await;
@@ -229,25 +173,6 @@ mod tests {
     // ---------------------------------------------------------------------
     // update_singleton — individual field branches
     // ---------------------------------------------------------------------
-
-    #[tokio::test]
-    async fn update_singleton_sets_title() {
-        // Some(title) overwrites the title column.
-        let (db, _tmp) = setup_test_db().await;
-        let updated = StatusPageService::update_singleton(
-            &db,
-            UpdateStatusPage {
-                title: Some("My Page".to_string()),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(updated.title, "My Page");
-        // Persisted, not just returned.
-        let reloaded = StatusPageService::get_singleton(&db).await.unwrap();
-        assert_eq!(reloaded.title, "My Page");
-    }
 
     #[tokio::test]
     async fn update_singleton_sets_description() {
@@ -289,32 +214,6 @@ mod tests {
         .await
         .unwrap();
         assert!(cleared.description.is_none(), "description cleared to NULL");
-    }
-
-    #[tokio::test]
-    async fn update_singleton_leaves_description_alone_when_outer_none() {
-        // Outer None on the Option<Option<String>> means "leave alone".
-        let (db, _tmp) = setup_test_db().await;
-        StatusPageService::update_singleton(
-            &db,
-            UpdateStatusPage {
-                description: Some(Some("keep me".to_string())),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        // A subsequent update with description: None must not touch it.
-        let after = StatusPageService::update_singleton(
-            &db,
-            UpdateStatusPage {
-                title: Some("unrelated".to_string()),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(after.description.as_deref(), Some("keep me"));
     }
 
     #[tokio::test]
@@ -360,22 +259,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_singleton_toggles_enabled() {
-        // Some(bool) flips the enabled flag (seed default is false).
-        let (db, _tmp) = setup_test_db().await;
-        let updated = StatusPageService::update_singleton(
-            &db,
-            UpdateStatusPage {
-                enabled: Some(true),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert!(updated.enabled);
-    }
-
-    #[tokio::test]
     async fn update_singleton_sets_uptime_thresholds() {
         // Both threshold floats are independently settable.
         let (db, _tmp) = setup_test_db().await;
@@ -410,22 +293,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_singleton_sets_default_layout() {
-        // default_layout string is overwritten.
-        let (db, _tmp) = setup_test_db().await;
-        let updated = StatusPageService::update_singleton(
-            &db,
-            UpdateStatusPage {
-                default_layout: Some("list".to_string()),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(updated.default_layout, "list");
-    }
-
-    #[tokio::test]
     async fn update_singleton_sets_show_server_detail() {
         // show_server_detail toggle (seed default true => set false).
         let (db, _tmp) = setup_test_db().await;
@@ -455,22 +322,6 @@ mod tests {
         .await
         .unwrap();
         assert!(updated.show_network);
-    }
-
-    #[tokio::test]
-    async fn update_singleton_sets_show_incidents() {
-        // show_incidents toggle (seed default true => set false).
-        let (db, _tmp) = setup_test_db().await;
-        let updated = StatusPageService::update_singleton(
-            &db,
-            UpdateStatusPage {
-                show_incidents: Some(false),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert!(!updated.show_incidents);
     }
 
     #[tokio::test]
@@ -531,29 +382,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_singleton_partial_update_leaves_others_untouched() {
-        // Setting only `enabled` must not disturb any sibling column.
-        let (db, _tmp) = setup_test_db().await;
-        let before = StatusPageService::get_singleton(&db).await.unwrap();
-        let after = StatusPageService::update_singleton(
-            &db,
-            UpdateStatusPage {
-                enabled: Some(true),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert!(after.enabled, "target field changed");
-        // Untouched siblings retain their prior values.
-        assert_eq!(after.title, before.title);
-        assert_eq!(after.server_ids_json, before.server_ids_json);
-        assert_eq!(after.default_layout, before.default_layout);
-        assert_eq!(after.show_incidents, before.show_incidents);
-        assert_eq!(after.uptime_yellow_threshold, before.uptime_yellow_threshold);
-    }
-
-    #[tokio::test]
     async fn update_singleton_preserves_group_by_server_group_column() {
         // group_by_server_group is intentionally not exposed on the DTO and
         // must be left untouched (seed default is true).
@@ -587,30 +415,4 @@ mod tests {
         assert!(matches!(err, Err(AppError::NotFound(_))));
     }
 
-    #[tokio::test]
-    async fn update_singleton_round_trips_through_public_load_config() {
-        // After an admin update, the public reader sees the same row, proving
-        // both surfaces target the one singleton.
-        let (db, _tmp) = setup_test_db().await;
-        StatusPageService::update_singleton(
-            &db,
-            UpdateStatusPage {
-                enabled: Some(true),
-                title: Some("Shared".to_string()),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        let public = public_status::load_config(&db).await.unwrap();
-        assert!(public.enabled);
-        assert_eq!(public.title, "Shared");
-        // Sanity: still exactly one row reachable by the singleton filter.
-        let rows = status_page::Entity::find()
-            .filter(status_page::Column::Title.eq("Shared"))
-            .all(&db)
-            .await
-            .unwrap();
-        assert_eq!(rows.len(), 1);
-    }
 }

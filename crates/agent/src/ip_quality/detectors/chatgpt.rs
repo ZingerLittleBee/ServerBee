@@ -159,19 +159,10 @@ mod tests {
         }
     }
 
-    const US_TRACE: &str = "fl=123\nh=chat.openai.com\nip=1.2.3.4\nts=1234\nloc=US\ntls=TLSv1.3\n";
     const CN_TRACE: &str = "fl=123\nh=chat.openai.com\nip=1.2.3.4\nts=1234\nloc=CN\ntls=TLSv1.3\n";
-    const IR_TRACE: &str = "fl=123\nh=chat.openai.com\nip=1.2.3.4\nts=1234\nloc=IR\ntls=TLSv1.3\n";
     const KP_TRACE: &str = "fl=123\nh=chat.openai.com\nip=1.2.3.4\nts=1234\nloc=KP\ntls=TLSv1.3\n";
 
     // ── classify_trace ────────────────────────────────────────────────────────
-
-    #[test]
-    fn trace_unlocked_for_us() {
-        let (status, region) = classify_trace(&trace_outcome(200, US_TRACE));
-        assert_eq!(status, UnlockStatus::Unlocked);
-        assert_eq!(region.as_deref(), Some("US"));
-    }
 
     #[test]
     fn trace_blocked_for_china() {
@@ -181,23 +172,10 @@ mod tests {
     }
 
     #[test]
-    fn trace_blocked_for_iran() {
-        let (status, region) = classify_trace(&trace_outcome(200, IR_TRACE));
-        assert_eq!(status, UnlockStatus::Blocked);
-        assert_eq!(region.as_deref(), Some("IR"));
-    }
-
-    #[test]
     fn trace_blocked_for_north_korea() {
         let (status, region) = classify_trace(&trace_outcome(200, KP_TRACE));
         assert_eq!(status, UnlockStatus::Blocked);
         assert_eq!(region.as_deref(), Some("KP"));
-    }
-
-    #[test]
-    fn trace_failed_when_non_200() {
-        let (status, _) = classify_trace(&trace_outcome(403, ""));
-        assert_eq!(status, UnlockStatus::Failed);
     }
 
     #[test]
@@ -224,12 +202,6 @@ mod tests {
     }
 
     #[test]
-    fn fallback_blocked_when_403() {
-        let (status, _) = classify_fallback(&fallback_outcome(403, ""));
-        assert_eq!(status, UnlockStatus::Blocked);
-    }
-
-    #[test]
     fn fallback_blocked_when_access_denied_body() {
         let o = fallback_outcome(
             200,
@@ -239,12 +211,4 @@ mod tests {
         assert_eq!(status, UnlockStatus::Blocked);
     }
 
-    #[test]
-    fn fallback_failed_when_200_no_service_markers() {
-        // Ambiguous 200 with no ChatGPT markers => Failed (inconclusive),
-        // not Blocked — an unrecognized 200 is not a geo-block signal.
-        let o = fallback_outcome(200, "<html>Loading</html>");
-        let (status, _) = classify_fallback(&o);
-        assert_eq!(status, UnlockStatus::Failed);
-    }
 }

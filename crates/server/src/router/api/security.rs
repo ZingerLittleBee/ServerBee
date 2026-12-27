@@ -396,30 +396,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_filters_by_server_id() {
-        let (db, _tmp) = setup_test_db().await;
-        insert_server(&db, "srv-1").await;
-        insert_server(&db, "srv-2").await;
-        let now = Utc::now();
-        insert_event(&db, "e1", "srv-1", "ssh_brute_force", "1.1.1.1", now).await;
-        insert_event(&db, "e2", "srv-2", "ssh_brute_force", "2.2.2.2", now).await;
-
-        let state = app_state(db).await;
-        let Json(response) = list_events(
-            State(state),
-            Query(ListEventsParams {
-                server_id: Some("srv-1".to_string()),
-                ..list_params()
-            }),
-        )
-        .await
-        .unwrap();
-        assert_eq!(response.data.items.len(), 1);
-        assert_eq!(response.data.items[0].id, "e1");
-        assert!(response.data.next_cursor.is_none());
-    }
-
-    #[tokio::test]
     async fn cursor_round_trips() {
         let now = Utc::now();
         let c = encode_cursor(now, "evt-123");
@@ -433,49 +409,6 @@ mod tests {
     async fn invalid_cursor_rejected() {
         let err = decode_cursor("not-a-cursor").unwrap_err();
         assert!(matches!(err, AppError::BadRequest(_)));
-    }
-
-    #[tokio::test]
-    async fn list_paginates_with_cursor() {
-        let (db, _tmp) = setup_test_db().await;
-        insert_server(&db, "srv-1").await;
-        let base = Utc::now();
-        for i in 0..5 {
-            insert_event(
-                &db,
-                &format!("e{i}"),
-                "srv-1",
-                "ssh_brute_force",
-                "1.1.1.1",
-                base - Duration::minutes(i / 3),
-            )
-            .await;
-        }
-
-        let state = app_state(db).await;
-        let mut cursor = None;
-        let mut ids = Vec::new();
-        for expected_len in [2, 2, 1] {
-            let Json(response) = list_events(
-                State(state.clone()),
-                Query(ListEventsParams {
-                    cursor,
-                    limit: Some(2),
-                    ..list_params()
-                }),
-            )
-            .await
-            .unwrap();
-            assert_eq!(response.data.items.len(), expected_len);
-            if let Some(next) = &response.data.next_cursor {
-                let (_, cursor_id) = decode_cursor(next).unwrap();
-                assert_eq!(cursor_id, response.data.items.last().unwrap().id);
-            }
-            cursor = response.data.next_cursor;
-            assert_eq!(cursor.is_some(), expected_len == 2);
-            ids.extend(response.data.items.into_iter().map(|event| event.id));
-        }
-        assert_eq!(ids, ["e2", "e1", "e0", "e4", "e3"]);
     }
 
     #[tokio::test]

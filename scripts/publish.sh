@@ -153,6 +153,13 @@ VERSION="$VERSION" bun -e '
     await Bun.write(path, `${JSON.stringify(manifest, null, 2)}\n`);
 '
 
+VERSION="$VERSION" bun -e '
+    const path = "apps/web/openapi.json";
+    const spec = await Bun.file(path).json();
+    spec.info.version = process.env.VERSION;
+    await Bun.write(path, `${JSON.stringify(spec, null, 2)}\n`);
+'
+
 VERSION="$VERSION" perl -0pi -e '
     my $version = $ENV{VERSION};
     s/^INSTALLER_VERSION="[^"]+"$/INSTALLER_VERSION="$version"/m
@@ -166,6 +173,8 @@ bun install
     || die "Cargo.toml version update failed"
 [[ "$(bun -e "console.log(require('./apps/web/package.json').version)")" == "$VERSION" ]] \
     || die "web version update failed"
+[[ "$(bun -e "console.log(require('./apps/web/openapi.json').info.version)")" == "$VERSION" ]] \
+    || die "openapi.json version update failed"
 [[ "$(awk -F '"' '/^INSTALLER_VERSION="/ { print $2; exit }' deploy/install.sh)" == "$VERSION" ]] \
     || die "deploy/install.sh version update failed"
 for package in serverbee-common serverbee-agent serverbee-server; do
@@ -179,7 +188,7 @@ grep -A3 '"apps/web":' bun.lock | grep -Fq "\"version\": \"${VERSION}\"" \
     || die "bun.lock web version update failed"
 git diff --check
 
-git add CHANGELOG.md Cargo.toml Cargo.lock apps/web/package.json bun.lock deploy/install.sh
+git add CHANGELOG.md Cargo.toml Cargo.lock apps/web/package.json apps/web/openapi.json bun.lock deploy/install.sh
 git commit -m "chore: release ${TAG}"
 
 if [[ -n "$PREPARE_ONLY" ]]; then

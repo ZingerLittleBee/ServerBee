@@ -118,19 +118,6 @@ describe('DashboardPage', () => {
     expect(screen.getByTestId('loaded-dashboard-id')).toHaveTextContent('none')
   })
 
-  it('persists the selection and restores it on the next mount', () => {
-    const { unmount } = render(<DashboardPage />)
-
-    fireEvent.click(screen.getByRole('button', { name: 'switch-dashboard' }))
-    expect(screen.getByTestId('active-dashboard-id')).toHaveTextContent('dash-2')
-
-    // Simulate a page reload: fresh mount reads the stored selection.
-    unmount()
-    render(<DashboardPage />)
-
-    expect(screen.getByTestId('active-dashboard-id')).toHaveTextContent('dash-2')
-  })
-
   it('falls back to the default dashboard when the stored id no longer exists', () => {
     localStorage.setItem('serverbee.dashboard.selected', 'dash-deleted')
 

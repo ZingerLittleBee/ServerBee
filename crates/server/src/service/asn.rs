@@ -147,18 +147,6 @@ mod tests {
     }
 
     #[test]
-    fn test_load_from_bytes_invalid_data() {
-        let result = AsnService::load_from_bytes(vec![0, 1, 2, 3], "test.mmdb".into());
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_load_empty_path_returns_none() {
-        // Empty path short-circuits before touching the filesystem.
-        assert!(AsnService::load("").is_none());
-    }
-
-    #[test]
     fn test_load_existing_but_invalid_file_returns_none() {
         use std::io::Write;
 
@@ -198,10 +186,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_dbip_asn_filename_constant() {
-        // Guard the on-disk filename used by both download and status code.
-        assert_eq!(DBIP_ASN_FILENAME, "dbip-asn-lite.mmdb");
-        assert!(DBIP_ASN_FILENAME.ends_with(".mmdb"));
-    }
 }

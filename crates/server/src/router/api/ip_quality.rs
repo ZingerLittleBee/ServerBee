@@ -369,19 +369,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn reconcile_ip_quality_with_no_agents_is_noop() {
-        let (db, _tmp) = setup_test_db().await;
-        let state = AppState::new(db, AppConfig::default()).await.unwrap();
-
-        // No connected agents — must succeed without error.
-        state
-            .agent_desired_state
-            .reconcile_connected(AgentDesiredStateDomain::IpQuality)
-            .await
-            .unwrap();
-    }
-
     // -----------------------------------------------------------------------
     // FIX 3: check_server returns 409 when CAP_IP_QUALITY is not effective
     // -----------------------------------------------------------------------

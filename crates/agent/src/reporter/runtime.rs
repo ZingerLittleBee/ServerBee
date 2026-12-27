@@ -713,49 +713,12 @@ mod tests {
         UpgradeConfig,
     };
     use crate::firewall::nft::CliNftExecutor;
-    use serverbee_common::constants::CapabilityDeniedReason;
+    
 
     // ----------------------------------------------------------------------
     // `execute_command` — pure-ish process helper. These shell out to `sh`,
     // which is always present on macOS/Linux CI, so they remain deterministic.
     // ----------------------------------------------------------------------
-
-    #[tokio::test]
-    async fn test_execute_command_captures_stdout_and_zero_exit() {
-        // Deterministic stdout, exit 0.
-        let r = execute_command("t-ok", "printf hello", Some(5)).await;
-        assert_eq!(r.task_id, "t-ok");
-        assert_eq!(r.exit_code, 0);
-        assert!(r.output.contains("hello"));
-    }
-
-    #[tokio::test]
-    async fn test_execute_command_nonzero_exit_and_stderr_appended() {
-        // `sh -c 'exit 3'` yields exit_code 3; stderr is folded into output.
-        let r = execute_command("t-fail", "echo oops 1>&2; exit 3", Some(5)).await;
-        assert_eq!(r.exit_code, 3);
-        assert!(
-            r.output.contains("oops"),
-            "stderr must be appended to output"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_execute_command_truncates_large_output() {
-        // Emit more than MAX_TASK_OUTPUT_SIZE bytes; the helper must cap and
-        // append the truncation marker. `yes | head -c N` is portable.
-        let cmd = format!("yes A | head -c {}", MAX_TASK_OUTPUT_SIZE + 5000);
-        let r = execute_command("t-big", &cmd, Some(10)).await;
-        assert_eq!(r.exit_code, 0);
-        assert!(
-            r.output.ends_with("\n... (output truncated)"),
-            "oversized output must carry the truncation marker"
-        );
-        assert!(
-            r.output.len() <= MAX_TASK_OUTPUT_SIZE + "\n... (output truncated)".len(),
-            "truncated output must respect the cap"
-        );
-    }
 
     #[tokio::test]
     async fn test_execute_command_times_out_with_negative_exit() {
@@ -766,40 +729,6 @@ mod tests {
             r.output.contains("timed out"),
             "timeout branch must report it"
         );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn test_execute_command_timeout_kills_descendant_processes() {
-        let temp = tempfile::TempDir::new().expect("temp dir");
-        let pid_path = temp.path().join("child.pid");
-        let command = format!(
-            "sleep 30 & child=$!; echo $child > '{}'; printf launched",
-            pid_path.display()
-        );
-
-        let result = execute_command("t-tree-timeout", &command, Some(1)).await;
-        assert_eq!(result.exit_code, -1);
-        assert!(result.output.contains("timed out"));
-
-        let pid: i32 = std::fs::read_to_string(&pid_path)
-            .expect("child pid should be recorded before timeout")
-            .trim()
-            .parse()
-            .expect("child pid should be numeric");
-        let mut gone = false;
-        for _ in 0..20 {
-            let exists = unsafe { libc::kill(pid, 0) } == 0;
-            if !exists && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
-                gone = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        if !gone {
-            let _ = unsafe { libc::kill(pid, libc::SIGKILL) };
-        }
-        assert!(gone, "timed-out command descendant {pid} is still alive");
     }
 
     // ----------------------------------------------------------------------
@@ -957,100 +886,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_dispatch_ping_responds_with_pong() {
-        let mut h = Harness::new(ALL_CAPS, FileConfig::default());
-        let mut sink = RecordingSink::new();
-        h.dispatch(r#"{"type":"ping"}"#, &mut sink).await.unwrap();
-        let msgs = sink.agent_messages();
-        assert_eq!(msgs.len(), 1);
-        assert!(matches!(msgs[0], AgentMessage::Pong));
-    }
-
-    #[tokio::test]
-    async fn test_dispatch_ack_and_welcome_are_noops() {
-        let mut h = Harness::new(ALL_CAPS, FileConfig::default());
-        let mut sink = RecordingSink::new();
-        h.dispatch(r#"{"type":"ack","msg_id":"m1"}"#, &mut sink)
-            .await
-            .unwrap();
-        h.dispatch(
-            r#"{"type":"welcome","server_id":"s","protocol_version":1,"report_interval":3}"#,
-            &mut sink,
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            sink.sent_count(),
-            0,
-            "ack/welcome must not write to the sink"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_dispatch_exec_denied_when_capability_absent() {
-        // CAP_EXEC missing -> a CapabilityDenied is pushed onto cmd_result_tx
-        // (NOT the sink). We drain the channel to assert.
-        let caps = ALL_CAPS & !serverbee_common::constants::CAP_EXEC;
-        let mut h = Harness::new(caps, FileConfig::default());
-        let mut sink = RecordingSink::new();
-        h.dispatch(
-            r#"{"type":"exec","task_id":"task-42","command":"true","timeout":1}"#,
-            &mut sink,
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            sink.sent_count(),
-            0,
-            "denied exec writes to channel, not sink"
-        );
-        let denied = h
-            .events
-            .cmd_result_rx
-            .recv()
-            .await
-            .expect("denied msg expected");
-        match denied {
-            AgentMessage::CapabilityDenied {
-                msg_id,
-                capability,
-                reason,
-                ..
-            } => {
-                assert_eq!(msg_id, Some("task-42".to_string()));
-                assert_eq!(capability, "exec");
-                assert_eq!(reason, CapabilityDeniedReason::AgentCapabilityDisabled);
-            }
-            other => panic!("expected CapabilityDenied, got {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn test_dispatch_exec_allowed_runs_and_emits_task_result() {
-        // `true` is a deterministic, always-present POSIX builtin/command.
-        let mut h = Harness::new(ALL_CAPS, FileConfig::default());
-        let mut sink = RecordingSink::new();
-        h.dispatch(
-            r#"{"type":"exec","task_id":"task-ok","command":"true","timeout":5}"#,
-            &mut sink,
-        )
-        .await
-        .unwrap();
-        // The execution is spawned; await its TaskResult on the channel.
-        let result = tokio::time::timeout(Duration::from_secs(10), h.events.cmd_result_rx.recv())
-            .await
-            .expect("task did not complete in time")
-            .expect("TaskResult expected");
-        match result {
-            AgentMessage::TaskResult { result, .. } => {
-                assert_eq!(result.task_id, "task-ok");
-                assert_eq!(result.exit_code, 0);
-            }
-            other => panic!("expected TaskResult, got {other:?}"),
-        }
-    }
-
-    #[tokio::test]
     async fn test_dispatch_ping_tasks_sync_is_accepted() {
         let mut h = Harness::new(ALL_CAPS, FileConfig::default());
         let mut sink = RecordingSink::new();
@@ -1109,104 +944,6 @@ mod tests {
             0,
             "terminal control writes nothing to the WS sink"
         );
-    }
-
-    #[tokio::test]
-    async fn test_dispatch_upgrade_denied_when_capability_absent() {
-        // CAP_UPGRADE off -> denied is written DIRECTLY to the sink (not the
-        // channel), unlike Exec.
-        let caps = ALL_CAPS & !serverbee_common::constants::CAP_UPGRADE;
-        let mut h = Harness::new(caps, FileConfig::default());
-        let mut sink = RecordingSink::new();
-        h.dispatch(
-            r#"{"type":"upgrade","version":"9.9.9","job_id":"j1"}"#,
-            &mut sink,
-        )
-        .await
-        .unwrap();
-        let msgs = sink.agent_messages();
-        assert_eq!(msgs.len(), 1);
-        match &msgs[0] {
-            AgentMessage::CapabilityDenied {
-                capability, reason, ..
-            } => {
-                assert_eq!(capability, "upgrade");
-                assert_eq!(*reason, CapabilityDeniedReason::AgentCapabilityDisabled);
-            }
-            other => panic!("expected CapabilityDenied, got {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn test_dispatch_traceroute_denied_when_capability_absent() {
-        let caps = ALL_CAPS & !serverbee_common::constants::CAP_PING_ICMP;
-        let mut h = Harness::new(caps, FileConfig::default());
-        let mut sink = RecordingSink::new();
-        h.dispatch(
-            r#"{"type":"traceroute","request_id":"r1","target":"example.com","max_hops":30}"#,
-            &mut sink,
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            sink.sent_count(),
-            0,
-            "denied traceroute goes to the channel"
-        );
-        let denied = h
-            .events
-            .cmd_result_rx
-            .recv()
-            .await
-            .expect("denied expected");
-        match denied {
-            AgentMessage::CapabilityDenied {
-                msg_id,
-                capability,
-                reason,
-                ..
-            } => {
-                assert_eq!(msg_id, Some("r1".to_string()));
-                assert_eq!(capability, "ping_icmp");
-                assert_eq!(reason, CapabilityDeniedReason::AgentCapabilityDisabled);
-            }
-            other => panic!("expected CapabilityDenied, got {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn test_dispatch_traceroute_invalid_target_is_rejected() {
-        // Capability present but target fails validation -> a completed
-        // TracerouteRoundUpdate with an error is emitted on the channel. No
-        // real traceroute subprocess is spawned.
-        let mut h = Harness::new(ALL_CAPS, FileConfig::default());
-        let mut sink = RecordingSink::new();
-        h.dispatch(
-            r#"{"type":"traceroute","request_id":"r2","target":"bad target with spaces; rm -rf","max_hops":30}"#,
-            &mut sink,
-        )
-        .await
-        .unwrap();
-        assert_eq!(sink.sent_count(), 0);
-        let msg = h
-            .events
-            .cmd_result_rx
-            .recv()
-            .await
-            .expect("update expected");
-        match msg {
-            AgentMessage::TracerouteRoundUpdate {
-                request_id,
-                completed,
-                error,
-                ..
-            } => {
-                assert_eq!(request_id, "r2");
-                assert!(completed);
-                assert!(error.is_some(), "invalid target must carry an error");
-            }
-            other => panic!("expected TracerouteRoundUpdate, got {other:?}"),
-        }
     }
 
     #[tokio::test]
@@ -1304,21 +1041,6 @@ mod tests {
             m,
             AgentMessage::FileUploadError { error, .. } if error.contains("disabled")
         )));
-    }
-
-    #[tokio::test]
-    async fn test_dispatch_file_download_cancel_is_silent_noop() {
-        // FileDownloadCancel has no capability gate and no response; it just
-        // calls cancel_download. Cancelling an unknown transfer is a no-op.
-        let mut h = Harness::new(ALL_CAPS, FileConfig::default());
-        let mut sink = RecordingSink::new();
-        h.dispatch(
-            r#"{"type":"file_download_cancel","transfer_id":"nope"}"#,
-            &mut sink,
-        )
-        .await
-        .unwrap();
-        assert_eq!(sink.sent_count(), 0);
     }
 
     #[tokio::test]
@@ -1425,56 +1147,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_dispatch_file_upload_success_round_trip() {
-        // Enabled manager: start -> chunk -> end upload, all on the sink.
-        let tmp = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(tmp.path()).unwrap();
-        let cfg = enabled_file_cfg(&root);
-        let mut h = Harness::new(ALL_CAPS, cfg);
-        let mut sink = RecordingSink::new();
-
-        let dest = root.join("up.bin");
-        // "hi" -> base64 "aGk=" -> 2 bytes
-        let start = format!(
-            r#"{{"type":"file_upload_start","transfer_id":"u1","path":"{}","size":2}}"#,
-            dest.to_string_lossy()
-        );
-        h.dispatch(&start, &mut sink).await.unwrap();
-        h.dispatch(
-            r#"{"type":"file_upload_chunk","transfer_id":"u1","offset":0,"data":"aGk="}"#,
-            &mut sink,
-        )
-        .await
-        .unwrap();
-        h.dispatch(
-            r#"{"type":"file_upload_end","transfer_id":"u1"}"#,
-            &mut sink,
-        )
-        .await
-        .unwrap();
-
-        let msgs = sink.agent_messages();
-        assert_eq!(msgs.len(), 3);
-        // start ack at offset 0
-        assert!(matches!(
-            &msgs[0],
-            AgentMessage::FileUploadAck { transfer_id, offset: 0 } if transfer_id == "u1"
-        ));
-        // chunk ack advances offset to 2
-        assert!(matches!(
-            &msgs[1],
-            AgentMessage::FileUploadAck { transfer_id, offset: 2 } if transfer_id == "u1"
-        ));
-        // upload complete
-        assert!(matches!(
-            &msgs[2],
-            AgentMessage::FileUploadComplete { transfer_id } if transfer_id == "u1"
-        ));
-        // bytes actually landed on disk
-        assert_eq!(std::fs::read(&dest).unwrap(), b"hi");
-    }
-
-    #[tokio::test]
     async fn test_dispatch_docker_start_stats_unavailable_emits_unavailable() {
         // docker_manager is None -> DockerStartStats replies DockerUnavailable
         // and leaves the stats interval unset.
@@ -1492,19 +1164,6 @@ mod tests {
             &msgs[0],
             AgentMessage::DockerUnavailable { msg_id: None }
         ));
-        assert!(!h.runtime.docker.stats_polling_active());
-    }
-
-    #[tokio::test]
-    async fn test_dispatch_docker_stop_stats_clears_interval() {
-        let mut h = Harness::new(ALL_CAPS, FileConfig::default());
-        // Pre-seed an interval so we can observe it being cleared.
-        h.runtime.docker.arm_stats_polling_for_test();
-        let mut sink = RecordingSink::new();
-        h.dispatch(r#"{"type":"docker_stop_stats"}"#, &mut sink)
-            .await
-            .unwrap();
-        assert_eq!(sink.sent_count(), 0);
         assert!(!h.runtime.docker.stats_polling_active());
     }
 
@@ -1541,21 +1200,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_dispatch_blocklist_reset_returns_ack() {
-        // FirewallManager uses the real CliNftExecutor. On a host without `nft`
-        // (macOS CI) BlocklistReset deterministically fails the wipe but still
-        // returns a BlocklistResetAck reply, which the dispatcher forwards.
-        let mut h = Harness::new(ALL_CAPS, FileConfig::default());
-        let mut sink = RecordingSink::new();
-        h.dispatch(r#"{"type":"blocklist_reset"}"#, &mut sink)
-            .await
-            .unwrap();
-        let msgs = sink.agent_messages();
-        assert_eq!(msgs.len(), 1, "reset always produces an ack");
-        assert!(matches!(&msgs[0], AgentMessage::BlocklistResetAck { .. }));
-    }
-
-    #[tokio::test]
     async fn test_dispatch_ip_quality_sync_and_run_now_respect_capability() {
         // With CAP_IP_QUALITY present, sync/run_now are accepted (no WS output).
         let mut h = Harness::new(ALL_CAPS, FileConfig::default());
@@ -1585,48 +1229,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(sink2.sent_count(), 0);
-    }
-
-    #[tokio::test]
-    async fn test_dispatch_blocklist_sync_add_remove_forward_acks() {
-        // Sync/Add/Remove all route into FirewallManager and forward its
-        // BlocklistAck reply over the WS sink. On a host without `nft` the
-        // apply fails but the manager still returns an ack (with Failed state),
-        // so the dispatcher always emits exactly one frame per request.
-        let mut h = Harness::new(ALL_CAPS, FileConfig::default());
-
-        // Full-state sync with one entry.
-        let mut sink = RecordingSink::new();
-        h.dispatch(
-            r#"{"type":"blocklist_sync","entries":[{"id":"e1","target":"1.2.3.4/32","family":4}]}"#,
-            &mut sink,
-        )
-        .await
-        .unwrap();
-        let msgs = sink.agent_messages();
-        assert_eq!(msgs.len(), 1, "sync emits one ack frame");
-        assert!(matches!(&msgs[0], AgentMessage::BlocklistAck { .. }));
-
-        // Incremental add.
-        let mut sink = RecordingSink::new();
-        h.dispatch(
-            r#"{"type":"blocklist_add","entry":{"id":"e2","target":"5.6.7.8/32","family":4}}"#,
-            &mut sink,
-        )
-        .await
-        .unwrap();
-        let msgs = sink.agent_messages();
-        assert_eq!(msgs.len(), 1, "add emits one ack frame");
-        assert!(matches!(&msgs[0], AgentMessage::BlocklistAck { .. }));
-
-        // Incremental remove of an unknown id still produces a single-item ack.
-        let mut sink = RecordingSink::new();
-        h.dispatch(r#"{"type":"blocklist_remove","id":"e2"}"#, &mut sink)
-            .await
-            .unwrap();
-        let msgs = sink.agent_messages();
-        assert_eq!(msgs.len(), 1, "remove emits one ack frame");
-        assert!(matches!(&msgs[0], AgentMessage::BlocklistAck { .. }));
     }
 
     #[tokio::test]

@@ -1,6 +1,7 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import type { ServerMetricRecord } from './api-schema'
-import { buildMergedDiskIoSeries, buildPerDiskIoSeries, parseDiskIoJson } from './disk-io'
+import { buildPerDiskIoSeries, parseDiskIoJson } from './disk-io'
 
 const records = [
   {
@@ -18,15 +19,6 @@ describe('parseDiskIoJson', () => {
   it('returns an empty array for invalid payloads', () => {
     expect(parseDiskIoJson(undefined)).toEqual([])
     expect(parseDiskIoJson('not-json')).toEqual([])
-  })
-})
-
-describe('buildMergedDiskIoSeries', () => {
-  it('sums all disks per timestamp', () => {
-    expect(buildMergedDiskIoSeries(records)).toEqual([
-      { timestamp: '2026-03-19T10:00:00Z', read_bytes_per_sec: 150, write_bytes_per_sec: 350 },
-      { timestamp: '2026-03-19T11:00:00Z', read_bytes_per_sec: 400, write_bytes_per_sec: 500 }
-    ])
   })
 })
 

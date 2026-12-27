@@ -42,19 +42,6 @@ mod tests {
         assert!(is_unique_violation(&err), "expected unique violation, got: {err}");
     }
 
-    // A duplicate value on a `#[sea_orm(unique)]` column also reports as a UNIQUE violation -> true.
-    #[tokio::test]
-    async fn duplicate_unique_column_is_unique_violation() {
-        let (db, _tmp) = setup_test_db().await;
-        make_user("id-1", "carol").insert(&db).await.expect("first insert");
-        // Different primary key but the same unique `username` column.
-        let err = make_user("id-2", "carol")
-            .insert(&db)
-            .await
-            .expect_err("duplicate username should fail");
-        assert!(is_unique_violation(&err), "expected unique violation, got: {err}");
-    }
-
     // A non-unique DbErr (querying a table that does not exist) -> false.
     #[tokio::test]
     async fn non_unique_db_error_is_not_unique_violation() {

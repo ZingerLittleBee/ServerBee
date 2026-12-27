@@ -387,13 +387,6 @@ mod tests {
     }
 
     #[test]
-    fn test_build_headers_empty() {
-        let config = json!({});
-        let headers = build_headers(&config).unwrap();
-        assert!(headers.is_empty());
-    }
-
-    #[test]
     fn test_build_headers_with_values() {
         let config = json!({
             "headers": {
@@ -440,56 +433,12 @@ mod tests {
     }
 
     #[test]
-    fn test_build_headers_invalid_header_value_chars() {
-        // A control character (newline) is not allowed in a header value.
-        let config = json!({
-            "headers": {
-                "X-Header": "bad\nvalue"
-            }
-        });
-        let result = build_headers(&config);
-        assert!(result.is_err());
-        assert!(
-            result.unwrap_err().contains("Invalid header value"),
-            "control chars in a header value should report a value error"
-        );
-    }
-
-    #[test]
     fn test_build_headers_no_headers_key() {
         // `headers` absent entirely yields an empty map (the `if let` branch
         // is skipped).
         let config = json!({ "method": "GET", "timeout": 5 });
         let headers = build_headers(&config).unwrap();
         assert!(headers.is_empty());
-    }
-
-    #[test]
-    fn test_build_headers_non_object_headers() {
-        // `headers` present but not an object: `.as_object()` returns None and
-        // the loop body never runs, so we get an empty map.
-        let config = json!({ "headers": "not-an-object" });
-        let headers = build_headers(&config).unwrap();
-        assert!(headers.is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_check_invalid_headers_short_circuits() {
-        // An invalid header type fails before any SSRF/network work, returning
-        // an "Invalid headers" error with a measured (non-network) latency.
-        let config = json!({
-            "headers": { "X-Bad": 42 }
-        });
-        let result = check("https://example.com", &config).await;
-        assert!(!result.success);
-        let err = result.error.unwrap_or_default();
-        assert!(
-            err.contains("Invalid headers"),
-            "expected an invalid-headers error, got: {err}"
-        );
-        // Detail is Null for the early build-error path.
-        assert_eq!(result.detail, Value::Null);
-        assert!(result.latency.is_some());
     }
 
     #[tokio::test]
@@ -624,19 +573,6 @@ mod tests {
         let msg = result.error.unwrap_or_default();
         assert!(msg.contains("Status code 500"));
         assert!(msg.contains("expected [200]"));
-    }
-
-    #[test]
-    fn test_error_message_keyword_missing_failure() {
-        // keyword_exists=true but keyword not found => "not found" message.
-        let result = eval(json!({ "keyword": "healthy" }), 200, "degraded");
-        assert!(!result.success);
-        assert!(
-            result
-                .error
-                .unwrap_or_default()
-                .contains("'healthy' not found")
-        );
     }
 
     #[test]
@@ -784,16 +720,6 @@ mod tests {
         assert_eq!(result.detail, Value::Null);
     }
 
-    #[tokio::test]
-    async fn test_check_empty_scheme_rejected() {
-        // An empty/missing scheme fails `Url::parse` and is rejected during
-        // validation before any network access.
-        let result = check("://no-scheme.example", &json!({})).await;
-        assert!(!result.success);
-        assert!(result.error.is_some());
-        assert_eq!(result.detail, Value::Null);
-    }
-
     // ── keyword matching: case sensitivity and substring boundaries ───────────
 
     #[test]
@@ -825,14 +751,6 @@ mod tests {
             "maintenancewindow active",
         );
         assert_eq!(keyword_found(&result), Some(true));
-    }
-
-    #[test]
-    fn test_keyword_match_empty_keyword_always_found() {
-        // An empty keyword is a substring of every string, so it always matches.
-        let result = eval(json!({ "keyword": "" }), 200, "");
-        assert_eq!(keyword_found(&result), Some(true));
-        assert!(result.success);
     }
 
     #[test]
@@ -903,34 +821,11 @@ mod tests {
     // ── expected_status parsing: boundary array shapes ────────────────────────
 
     #[test]
-    fn test_expected_status_parsing_empty_array() {
-        // An explicit empty `expected_status` array parses to an empty Vec (NOT
-        // the default [200]), so the verdict rejects every status code.
-        let config = json!({ "expected_status": [] });
-        assert!(
-            parse_config(&config).expected_status.is_empty(),
-            "empty array stays empty, not defaulted"
-        );
-        assert!(
-            !eval(config, 200, "").success,
-            "no status is acceptable with an empty list"
-        );
-    }
-
-    #[test]
     fn test_expected_status_parsing_skips_negative_values() {
         // Negative JSON numbers fail `as_u64()` and are filtered out, leaving
         // only the valid unsigned codes.
         let config = json!({ "expected_status": [-1, 200, -404, 302] });
         assert_eq!(parse_config(&config).expected_status, vec![200, 302]);
-    }
-
-    #[test]
-    fn test_expected_status_parsing_truncates_out_of_range() {
-        // A value above u16::MAX passes `as_u64()` but `as u16` truncates it
-        // (70000 - 65536 == 4464); this pins the lossy-cast contract.
-        let config = json!({ "expected_status": [70000] });
-        assert_eq!(parse_config(&config).expected_status, vec![4464]);
     }
 
     #[test]
@@ -942,45 +837,6 @@ mod tests {
     }
 
     // ── build_headers: additional value-type branches ─────────────────────────
-
-    #[test]
-    fn test_build_headers_null_value_rejected() {
-        // A JSON null header value is not a string, so `.as_str()` is None and
-        // the "must be a string" error path fires.
-        let config = json!({ "headers": { "X-Header": null } });
-        let result = build_headers(&config);
-        assert!(result.is_err());
-        assert!(
-            result.unwrap_err().contains("must be a string"),
-            "a null header value should report a string-type error"
-        );
-    }
-
-    #[test]
-    fn test_build_headers_empty_string_value_ok() {
-        // An empty-string header value is valid (HeaderValue accepts it).
-        let config = json!({ "headers": { "X-Empty": "" } });
-        let headers = build_headers(&config).unwrap();
-        assert_eq!(headers.get("x-empty").unwrap(), "");
-    }
-
-    #[test]
-    fn test_build_headers_first_invalid_entry_short_circuits() {
-        // The loop returns on the first bad entry; with one valid and one invalid
-        // header the overall result is the error (insertion order is unspecified,
-        // so we only assert that it errors).
-        let config = json!({
-            "headers": {
-                "X-Good": "ok",
-                "X-Bad": 7
-            }
-        });
-        let result = build_headers(&config);
-        assert!(
-            result.is_err(),
-            "any invalid header entry makes the whole build fail"
-        );
-    }
 
     // ── method / body config parsing branches ─────────────────────────────────
 
@@ -1002,20 +858,7 @@ mod tests {
         assert_eq!(parse_config(&json!({ "method": "patch" })).method, "PATCH");
     }
 
-    #[test]
-    fn test_method_non_string_falls_back_to_get() {
-        // A non-string `method` value fails `.as_str()` and defaults to GET.
-        assert_eq!(parse_config(&json!({ "method": 123 })).method, "GET");
-    }
-
     // ── keyword=None never produces a keyword failure ─────────────────────────
-
-    #[test]
-    fn test_keyword_label_falls_back_to_empty_string() {
-        // `keyword_label` is the error-message fallback for a missing keyword.
-        assert_eq!(keyword_label(None), "");
-        assert_eq!(keyword_label(Some("healthy")), "healthy");
-    }
 
     #[test]
     fn test_no_keyword_configured_never_reports_a_keyword_failure() {

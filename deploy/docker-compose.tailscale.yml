@@ -59,7 +59,7 @@ services:
       - NET_RAW
 
   serverbee-server:
-    image: ghcr.io/zingerlittlebee/serverbee-server:${SERVERBEE_IMAGE_TAG:-1.0.0-beta.8}
+    image: ghcr.io/zingerlittlebee/serverbee-server:${SERVERBEE_IMAGE_TAG:-1.0.0-beta.10}
     container_name: serverbee-server
     restart: unless-stopped
     network_mode: service:tailscale

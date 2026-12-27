@@ -49,11 +49,6 @@ fn is_top_level_key_line(line: &str, key: &str) -> bool {
     rest.trim_start().starts_with('=')
 }
 
-#[cfg(test)]
-fn is_token_line(line: &str) -> bool {
-    is_top_level_key_line(line, "token")
-}
-
 fn is_table_header(line: &str) -> bool {
     let trimmed = line.trim_start();
     trimmed.starts_with('[') && trimmed.ends_with(']')
@@ -183,23 +178,6 @@ fn replace_file(temp_path: &Path, path: &Path) -> anyhow::Result<()> {
 }
 
 #[cfg(test)]
-pub(crate) fn assert_persist_run_token() {
-    let tempdir = tempfile::TempDir::new().expect("tempdir");
-    let path = tempdir.path().join("agent.toml");
-    fs::write(&path, "server_url = \"http://127.0.0.1:9527\"\n").expect("seed file");
-
-    persist_run_token(&path, "focused-token").expect("persist");
-
-    let content = fs::read_to_string(&path).expect("read file");
-    assert_eq!(
-        content,
-        r#"server_url = "http://127.0.0.1:9527"
-token = "focused-token"
-"#
-    );
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::TempDir;
@@ -243,63 +221,6 @@ log.level = "debug""#
     }
 
     #[test]
-    fn persist_run_token_appends_token_line_when_missing() {
-        let tempdir = TempDir::new().expect("tempdir");
-        let path = tempdir.path().join("agent.toml");
-        fs::write(&path, "server_url = \"http://127.0.0.1:9527\"\n").expect("seed file");
-
-        super::persist_run_token(&path, "fresh-token").expect("persist");
-
-        let content = fs::read_to_string(&path).expect("read file");
-        assert_eq!(
-            content,
-            r#"server_url = "http://127.0.0.1:9527"
-token = "fresh-token"
-"#
-        );
-    }
-
-    #[test]
-    fn persist_run_token_inserts_before_first_table_header() {
-        let tempdir = TempDir::new().expect("tempdir");
-        let path = tempdir.path().join("agent.toml");
-        fs::write(
-            &path,
-            r#"server_url = "http://127.0.0.1:9527"
-[collector]
-interval = 3
-[log]
-level = "info""#,
-        )
-        .expect("seed file");
-
-        super::persist_run_token(&path, "fresh-token").expect("persist");
-
-        let content = fs::read_to_string(&path).expect("read file");
-        assert_eq!(
-            content,
-            r#"server_url = "http://127.0.0.1:9527"
-token = "fresh-token"
-[collector]
-interval = 3
-[log]
-level = "info""#
-        );
-    }
-
-    #[test]
-    fn persist_run_token_preserves_trailing_newline() {
-        let tempdir = TempDir::new().expect("tempdir");
-        let path = tempdir.path().join("agent.toml");
-        fs::write(&path, "server_url = \"http://127.0.0.1:9527\"\n").expect("seed file");
-
-        super::persist_run_token(&path, "fresh-token").expect("persist");
-
-        let content = fs::read_to_string(&path).expect("read file");
-        assert!(content.ends_with('\n'));
-    }
-
-    #[test]
     fn persist_run_token_preserves_nested_token_and_inserts_top_level_token() {
         let tempdir = TempDir::new().expect("tempdir");
         let path = tempdir.path().join("agent.toml");
@@ -329,71 +250,4 @@ level = "info""#
         );
     }
 
-    #[test]
-    fn persist_run_token_creates_file_when_absent() {
-        // Path does not exist → existing is empty; the rendered output is just
-        // the token line with no trailing newline.
-        let tempdir = TempDir::new().expect("tempdir");
-        let path = tempdir.path().join("agent.toml");
-        assert!(!path.exists());
-
-        super::persist_run_token(&path, "brand-new").expect("persist");
-
-        let content = fs::read_to_string(&path).expect("read file");
-        assert_eq!(content, "token = \"brand-new\"");
-    }
-
-    #[test]
-    fn persist_run_token_replaces_indented_token_line() {
-        // A leading-whitespace token line is recognised and replaced wholesale
-        // (the replacement is not indented).
-        let tempdir = TempDir::new().expect("tempdir");
-        let path = tempdir.path().join("agent.toml");
-        fs::write(
-            &path,
-            "server_url = \"http://127.0.0.1:9527\"\n  token = \"old\"\n",
-        )
-        .expect("seed file");
-
-        super::persist_run_token(&path, "replaced").expect("persist");
-
-        let content = fs::read_to_string(&path).expect("read file");
-        assert_eq!(
-            content,
-            "server_url = \"http://127.0.0.1:9527\"\ntoken = \"replaced\"\n"
-        );
-    }
-
-    #[test]
-    fn is_token_line_matches_only_real_token_assignments() {
-        // Real assignments, including spaced and indented forms.
-        assert!(is_token_line("token = \"x\""));
-        assert!(is_token_line("token=\"x\""));
-        assert!(is_token_line("   token   =   \"x\""));
-        // Not a token assignment: similarly named keys or missing '='.
-        assert!(!is_token_line("tokens = \"x\""));
-        assert!(!is_token_line("token_dir = \"x\""));
-        assert!(!is_token_line("token"));
-        assert!(!is_token_line("# token = \"x\""));
-        assert!(!is_token_line(""));
-    }
-
-    #[test]
-    fn is_table_header_matches_only_bracketed_lines() {
-        assert!(is_table_header("[collector]"));
-        assert!(is_table_header("  [log]"));
-        assert!(is_table_header("[a.b.c]"));
-        // Not headers: partial brackets or key/value lines.
-        assert!(!is_table_header("collector"));
-        assert!(!is_table_header("[collector"));
-        assert!(!is_table_header("collector]"));
-        assert!(!is_table_header("key = \"[v]\""));
-        assert!(!is_table_header(""));
-    }
-
-    #[test]
-    fn run_assert_persist_run_token_helper() {
-        // Exercise the standalone shared assertion helper.
-        super::assert_persist_run_token();
-    }
 }

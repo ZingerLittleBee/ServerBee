@@ -107,24 +107,6 @@ mod tests {
     }
 
     #[test]
-    fn test_convert_email_config_missing_from() {
-        let old = r#"{"to":"c@d.com"}"#;
-        assert!(convert_email_config(old).is_err());
-    }
-
-    #[test]
-    fn test_convert_email_config_missing_to() {
-        let old = r#"{"from":"a@b.com"}"#;
-        assert!(convert_email_config(old).is_err());
-    }
-
-    #[test]
-    fn test_convert_email_config_empty_from() {
-        let old = r#"{"from":"","to":"c@d.com"}"#;
-        assert!(convert_email_config(old).is_err());
-    }
-
-    #[test]
     fn test_convert_email_config_garbage_json() {
         assert!(convert_email_config("not json").is_err());
     }

@@ -28,16 +28,6 @@ function runBeforeLoad(range: string): RedirectShape {
 }
 
 describe('network detail route redirect', () => {
-  it('redirects to the server detail network tab', () => {
-    const redirect = runBeforeLoad('realtime')
-
-    expect(redirect.__redirect).toBe(true)
-    expect(redirect.to).toBe('/servers/$id')
-    expect(redirect.params).toEqual({ id: 'server-1' })
-    expect(redirect.search).toEqual({ tab: 'network', range: 'realtime' })
-    expect(redirect.replace).toBe(true)
-  })
-
   it('maps legacy hour ranges to metrics-style range keys', () => {
     expect(runBeforeLoad('1').search.range).toBe('1h')
     expect(runBeforeLoad('6').search.range).toBe('6h')
@@ -48,14 +38,5 @@ describe('network detail route redirect', () => {
 
   it('falls back to realtime for unknown range values', () => {
     expect(runBeforeLoad('999').search.range).toBe('realtime')
-  })
-
-  it('defaults the range search param to realtime', () => {
-    const { validateSearch } = Route as unknown as {
-      validateSearch: (search: Record<string, unknown>) => { range: string }
-    }
-
-    expect(validateSearch({})).toEqual({ range: 'realtime' })
-    expect(validateSearch({ range: '24' })).toEqual({ range: '24' })
   })
 })

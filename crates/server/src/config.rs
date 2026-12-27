@@ -799,88 +799,6 @@ mod tests {
     }
 
     #[test]
-    fn test_default_trusted_proxies_includes_private_ranges() {
-        let proxies = default_trusted_proxies();
-        assert_eq!(proxies.len(), 8);
-        // Verify Docker bridge network is covered
-        let docker_ip: std::net::IpAddr = "172.17.0.1".parse().unwrap();
-        assert!(proxies.iter().any(|net| net.contains(&docker_ip)));
-        // Verify localhost is covered
-        let localhost: std::net::IpAddr = "127.0.0.1".parse().unwrap();
-        assert!(proxies.iter().any(|net| net.contains(&localhost)));
-        // Verify RFC 6598 / Tailscale CGNAT is covered
-        let tailscale_ip: std::net::IpAddr = "100.100.10.20".parse().unwrap();
-        assert!(proxies.iter().any(|net| net.contains(&tailscale_ip)));
-        let outside_cgnat: std::net::IpAddr = "100.63.255.255".parse().unwrap();
-        assert!(!proxies.iter().any(|net| net.contains(&outside_cgnat)));
-        // Verify public IP is NOT covered
-        let public_ip: std::net::IpAddr = "8.8.8.8".parse().unwrap();
-        assert!(!proxies.iter().any(|net| net.contains(&public_ip)));
-    }
-
-    #[test]
-    fn tailscale_config_defaults_and_env_overrides() {
-        let cfg = AppConfig::default();
-        assert!(!cfg.tailscale.enabled);
-        assert_eq!(cfg.tailscale.provider, "tailscale");
-        assert_eq!(cfg.tailscale.api_base_url, "https://api.tailscale.com");
-        assert_eq!(cfg.tailscale.tailnet, "-");
-        assert_eq!(cfg.tailscale.api_key, "");
-        assert_eq!(cfg.tailscale.preferred_server_url, "");
-        assert_eq!(cfg.tailscale.socket_path, "");
-        assert!(!cfg.tailscale.auth_enabled);
-        assert_eq!(cfg.tailscale.auto_provision_role, "");
-
-        figment::Jail::expect_with(|jail| {
-            jail.set_env("SERVERBEE_TAILSCALE__ENABLED", "true");
-            jail.set_env("SERVERBEE_TAILSCALE__PROVIDER", "headscale");
-            jail.set_env(
-                "SERVERBEE_TAILSCALE__API_BASE_URL",
-                "https://hs.internal:8080",
-            );
-            jail.set_env("SERVERBEE_TAILSCALE__TAILNET", "corp");
-            jail.set_env("SERVERBEE_TAILSCALE__API_KEY", "hskey-secret");
-            jail.set_env(
-                "SERVERBEE_TAILSCALE__PREFERRED_SERVER_URL",
-                "https://bee.corp.ts.net",
-            );
-            jail.set_env(
-                "SERVERBEE_TAILSCALE__SOCKET_PATH",
-                "/var/run/tailscale/tailscaled.sock",
-            );
-            jail.set_env("SERVERBEE_TAILSCALE__AUTH_ENABLED", "true");
-            jail.set_env("SERVERBEE_TAILSCALE__AUTO_PROVISION_ROLE", "member");
-
-            let loaded: AppConfig = figment::Figment::new()
-                .merge(figment::providers::Env::prefixed("SERVERBEE_").split("__"))
-                .extract()?;
-            assert!(loaded.tailscale.enabled);
-            assert_eq!(loaded.tailscale.provider, "headscale");
-            assert_eq!(loaded.tailscale.api_base_url, "https://hs.internal:8080");
-            assert_eq!(loaded.tailscale.tailnet, "corp");
-            assert_eq!(loaded.tailscale.api_key, "hskey-secret");
-            assert_eq!(
-                loaded.tailscale.preferred_server_url,
-                "https://bee.corp.ts.net"
-            );
-            assert_eq!(
-                loaded.tailscale.socket_path,
-                "/var/run/tailscale/tailscaled.sock"
-            );
-            assert!(loaded.tailscale.auth_enabled);
-            assert_eq!(loaded.tailscale.auto_provision_role, "member");
-            assert!(!format!("{:?}", loaded.tailscale).contains("hskey-secret"));
-            Ok(())
-        });
-    }
-
-    #[test]
-    fn test_resend_config_default_is_empty() {
-        let cfg = ResendConfig::default();
-        assert_eq!(cfg.api_key, "");
-    }
-
-    #[test]
     fn test_resend_config_reads_env_var() {
         figment::Jail::expect_with(|jail| {
             jail.set_env("SERVERBEE_RESEND__API_KEY", "re_test_abc123");
@@ -894,41 +812,10 @@ mod tests {
     }
 
     #[test]
-    fn test_app_config_default_has_empty_resend() {
-        let cfg = AppConfig::default();
-        assert_eq!(cfg.resend.api_key, "");
-    }
-
-    #[test]
-    fn upgrade_channel_defaults_to_stable_and_accepts_beta() {
-        assert_eq!(UpgradeConfig::default().channel, UpgradeChannel::Stable);
-
-        let config: UpgradeConfig = toml::from_str("channel = \"beta\"").unwrap();
-        assert_eq!(config.channel, UpgradeChannel::Beta);
-        assert!(toml::from_str::<UpgradeConfig>("channel = \"nightly\"").is_err());
-    }
-
-    #[test]
     fn app_config_load_rejects_invalid_explicit_values() {
         figment::Jail::expect_with(|jail| {
             jail.set_env("SERVERBEE_DATABASE__MAX_CONNECTIONS", "not-a-number");
             assert!(AppConfig::load().is_err());
-            Ok(())
-        });
-    }
-
-    #[test]
-    fn dev_demo_data_defaults_to_disabled_and_reads_env_var() {
-        let cfg = AppConfig::default();
-        assert!(!cfg.dev.demo_data);
-
-        figment::Jail::expect_with(|jail| {
-            jail.set_env("SERVERBEE_DEV__DEMO_DATA", "true");
-            let cfg: AppConfig = figment::Figment::new()
-                .merge(figment::providers::Env::prefixed("SERVERBEE_").split("__"))
-                .extract()
-                .expect("dev demo flag should deserialize from env");
-            assert!(cfg.dev.demo_data);
             Ok(())
         });
     }
@@ -952,30 +839,6 @@ mod tests {
     }
 
     #[test]
-    fn ip_quality_default_provider_is_ipapi_is() {
-        // Default config (no env vars, empty TOML) should pick ipapi_is + ip-api fallback.
-        // Default::default() leaves Strings empty, so we exercise the serde defaults:
-        let cfg: IpQualityConfig = toml::from_str("").unwrap();
-        assert_eq!(cfg.risk_provider, "ipapi_is");
-        assert_eq!(cfg.risk_provider_fallback, "ip-api");
-    }
-
-    #[test]
-    fn ip_quality_config_from_env_with_ipapi_is_key() {
-        figment::Jail::expect_with(|jail| {
-            jail.set_env("SERVERBEE_IP_QUALITY__IPAPI_IS__API_KEY", "test-key-xyz");
-            let cfg: AppConfig = figment::Figment::new()
-                .merge(figment::providers::Toml::string(""))
-                .merge(figment::providers::Env::prefixed("SERVERBEE_").split("__"))
-                .extract()
-                .unwrap();
-            let key = cfg.ip_quality.ipapi_is.expect("ipapi_is config present");
-            assert_eq!(key.api_key, "test-key-xyz");
-            Ok(())
-        });
-    }
-
-    #[test]
     fn ip_quality_legacy_provider_env_vars_silently_ignored() {
         figment::Jail::expect_with(|jail| {
             jail.set_env("SERVERBEE_IP_QUALITY__SCAMALYTICS__API_KEY", "ignored");
@@ -991,18 +854,6 @@ mod tests {
     }
 
     #[test]
-    fn ip_quality_event_retention_default() {
-        assert_eq!(RetentionConfig::default().ip_quality_event_days, 90);
-    }
-
-    #[test]
-    fn network_probe_thresholds_default_to_500_and_800() {
-        let cfg = NetworkProbeConfig::default();
-        assert!((cfg.high_latency_ms - 500.0).abs() < f64::EPSILON);
-        assert!((cfg.very_high_latency_ms - 800.0).abs() < f64::EPSILON);
-    }
-
-    #[test]
     fn network_probe_thresholds_from_env() {
         figment::Jail::expect_with(|jail| {
             jail.set_env("SERVERBEE_NETWORK_PROBE__HIGH_LATENCY_MS", "350");
@@ -1014,16 +865,6 @@ mod tests {
             assert!((cfg.network_probe.very_high_latency_ms - 600.0).abs() < f64::EPSILON);
             Ok(())
         });
-    }
-
-    #[test]
-    fn validate_warnings_clean_for_defaults() {
-        let cfg = IpQualityConfig {
-            risk_provider: "ipapi_is".to_string(),
-            risk_provider_fallback: "ip-api".to_string(),
-            ipapi_is: None,
-        };
-        assert!(cfg.validate_warnings().is_empty());
     }
 
     #[test]

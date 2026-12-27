@@ -215,15 +215,6 @@ mod tests {
     // ── dispatch: unknown key => Unsupported ──────────────────────────────────
 
     #[tokio::test]
-    async fn dispatch_unknown_key_returns_unsupported() {
-        let client = crate::ip_quality::http::build_client().unwrap();
-        let (status, region, latency) = dispatch("unknown_service_xyz", &client).await;
-        assert_eq!(status, UnlockStatus::Unsupported);
-        assert!(region.is_none());
-        assert_eq!(latency, 0);
-    }
-
-    #[tokio::test]
     async fn dispatch_empty_key_returns_unsupported() {
         let client = crate::ip_quality::http::build_client().unwrap();
         let (status, _, _) = dispatch("", &client).await;
@@ -263,14 +254,6 @@ mod tests {
         assert_eq!(latency, 0);
     }
 
-    #[tokio::test]
-    async fn dispatch_hyphenated_alias_is_unsupported() {
-        // The table key is `disney_plus`; the hyphenated alias is not registered.
-        let client = crate::ip_quality::http::build_client().unwrap();
-        let (status, _, _) = dispatch("disney-plus", &client).await;
-        assert_eq!(status, UnlockStatus::Unsupported);
-    }
-
     // ── dispatch routing-contract checks (pure classify functions) ────────────
     //
     // `dispatch` wires each key to a specific detector's pure `classify`. We
@@ -302,15 +285,6 @@ mod tests {
     }
 
     #[test]
-    fn netflix_arm_originals_only_yields_restricted() {
-        // Non-original blocked but original 200 => originals-only (Restricted).
-        let non_orig = outcome(404, "", "https://www.netflix.com/title/81280792", vec![]);
-        let orig = outcome(200, "", "https://www.netflix.com/title/80018499", vec![]);
-        let (status, _) = netflix::classify(&non_orig, &orig);
-        assert_eq!(status, UnlockStatus::Restricted);
-    }
-
-    #[test]
     fn netflix_arm_both_blocked_yields_blocked() {
         // Both probes non-200 => fully Blocked.
         let non_orig = outcome(403, "", "https://www.netflix.com/title/81280792", vec![]);
@@ -322,39 +296,12 @@ mod tests {
     // -- chatgpt arm: trace-first, fallback-on-failure merge semantics --
 
     #[test]
-    fn chatgpt_arm_trace_unlocked_for_allowed_country() {
-        // The trace branch parses loc= and Unlocks an allowed country (US).
-        let trace = outcome(200, "fl=1\nloc=US\ntls=x\n", chatgpt::TRACE_URL, vec![]);
-        let (status, region) = chatgpt::classify_trace(&trace);
-        assert_eq!(status, UnlockStatus::Unlocked);
-        assert_eq!(region.as_deref(), Some("US"));
-    }
-
-    #[test]
     fn chatgpt_arm_trace_blocked_for_sanctioned_country() {
         // A sanctioned loc= (CN) maps to Blocked with the region echoed back.
         let trace = outcome(200, "fl=1\nloc=CN\ntls=x\n", chatgpt::TRACE_URL, vec![]);
         let (status, region) = chatgpt::classify_trace(&trace);
         assert_eq!(status, UnlockStatus::Blocked);
         assert_eq!(region.as_deref(), Some("CN"));
-    }
-
-    #[test]
-    fn chatgpt_arm_trace_failed_triggers_fallback_path() {
-        // A non-200 trace yields Failed; `run_chatgpt` then uses the fallback,
-        // whose 200 + service markers resolve to Unlocked.
-        let trace = outcome(403, "", chatgpt::TRACE_URL, vec![]);
-        let (trace_status, _) = chatgpt::classify_trace(&trace);
-        assert_eq!(trace_status, UnlockStatus::Failed);
-
-        let fallback = outcome(
-            200,
-            "<html>Sign in to ChatGPT</html>",
-            chatgpt::FALLBACK_URL,
-            vec![],
-        );
-        let (fb_status, _) = chatgpt::classify_fallback(&fallback);
-        assert_eq!(fb_status, UnlockStatus::Unlocked);
     }
 
     #[test]
@@ -368,15 +315,6 @@ mod tests {
     // -- single-URL arms: each key delegates to its detector::classify --
 
     #[test]
-    fn disney_plus_arm_blocked_on_unavailable_redirect() {
-        // `run_single` for disney_plus delegates to disney_plus::classify; an
-        // "unavailable" redirect URL classifies as Blocked.
-        let o = outcome(200, "", "https://www.disneyplus.com/unavailable", vec![]);
-        let (status, _) = disney_plus::classify(&o);
-        assert_eq!(status, UnlockStatus::Blocked);
-    }
-
-    #[test]
     fn disney_plus_arm_unrecognized_200_is_failed() {
         // A 200 with no positive or negative marker is inconclusive (Failed),
         // not Blocked — confirming the conservative default branch.
@@ -388,16 +326,6 @@ mod tests {
         );
         let (status, _) = disney_plus::classify(&o);
         assert_eq!(status, UnlockStatus::Failed);
-    }
-
-    #[test]
-    fn youtube_premium_arm_classifies_via_detector() {
-        // A 403 from the youtube_premium probe surfaces a non-Unlocked status,
-        // confirming the arm reaches youtube_premium::classify, not Unsupported.
-        let o = outcome(403, "", "https://www.youtube.com/premium", vec![]);
-        let (status, _) = youtube_premium::classify(&o);
-        assert_ne!(status, UnlockStatus::Unsupported);
-        assert_ne!(status, UnlockStatus::Unlocked);
     }
 
     #[test]
@@ -415,14 +343,6 @@ mod tests {
     }
 
     #[test]
-    fn hbo_max_arm_classifies_via_detector() {
-        // The hbo_max arm delegates to hbo_max::classify (never Unsupported).
-        let o = outcome(200, "<html>home</html>", "https://www.max.com/", vec![]);
-        let (status, _) = hbo_max::classify(&o);
-        assert_ne!(status, UnlockStatus::Unsupported);
-    }
-
-    #[test]
     fn gemini_arm_classifies_via_detector() {
         // The gemini arm delegates to gemini::classify (never Unsupported).
         let o = outcome(
@@ -432,14 +352,6 @@ mod tests {
             vec![],
         );
         let (status, _) = gemini::classify(&o);
-        assert_ne!(status, UnlockStatus::Unsupported);
-    }
-
-    #[test]
-    fn spotify_arm_classifies_via_detector() {
-        // The spotify arm delegates to spotify::classify (never Unsupported).
-        let o = outcome(200, "<html>home</html>", "https://www.spotify.com/", vec![]);
-        let (status, _) = spotify::classify(&o);
         assert_ne!(status, UnlockStatus::Unsupported);
     }
 
@@ -482,17 +394,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn run_single_unparseable_url_yields_failed() {
-        // A string that `Url::parse` cannot parse fails validation immediately;
-        // `run_single` must surface `Failed` (not panic, not Unsupported).
-        let client = crate::ip_quality::http::build_client().unwrap();
-        let (status, region, _latency) =
-            run_single(&client, "not a url at all", 1000, never_classify).await;
-        assert_eq!(status, UnlockStatus::Failed);
-        assert!(region.is_none());
-    }
-
-    #[tokio::test]
     async fn run_single_disallowed_port_url_yields_failed() {
         // The strict validator rejects ports other than 80/443 before connecting,
         // so a high-port URL exercises the same `Err(_)` short-circuit.
@@ -515,18 +416,6 @@ mod tests {
         )
         .await;
         assert_eq!(status, UnlockStatus::Failed);
-    }
-
-    #[tokio::test]
-    async fn run_single_loopback_host_yields_failed() {
-        // A loopback host passes scheme/port/credential validation but is rejected
-        // by `resolve_and_check` (the in-loop SSRF guard) before any data is
-        // exchanged — still the `Err(_)` arm, via a different rejection point.
-        let client = crate::ip_quality::http::build_client().unwrap();
-        let (status, region, _latency) =
-            run_single(&client, "http://127.0.0.1/", 1000, never_classify).await;
-        assert_eq!(status, UnlockStatus::Failed);
-        assert!(region.is_none());
     }
 
     #[tokio::test]

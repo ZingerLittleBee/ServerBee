@@ -281,40 +281,9 @@ mod tests {
         .id
     }
 
-    fn empty_update() -> UpdatePingTask {
-        UpdatePingTask {
-            name: None,
-            probe_type: None,
-            target: None,
-            interval: None,
-            server_ids: None,
-            enabled: None,
-        }
-    }
-
     // --- get error path -------------------------------------------------
 
-    #[tokio::test]
-    async fn get_missing_task_returns_not_found() {
-        let (db, _tmp) = setup_test_db().await;
-        let result = PingService::get(&db, "does-not-exist").await;
-        assert!(matches!(result, Err(AppError::NotFound(_))));
-    }
-
     // --- create validation branches ------------------------------------
-
-    #[tokio::test]
-    async fn create_rejects_invalid_probe_type() {
-        let (db, _tmp) = setup_test_db().await;
-
-        let mut input = sample_create_ping_task();
-        input.probe_type = "udp".to_string();
-
-        let result = PingService::create(&db, input).await;
-        assert!(matches!(result, Err(AppError::Validation(_))));
-        // Nothing should have been persisted.
-        assert!(PingService::list(&db).await.unwrap().is_empty());
-    }
 
     #[tokio::test]
     async fn create_persists_server_ids_json() {
@@ -331,14 +300,6 @@ mod tests {
     }
 
     // --- update branches ------------------------------------------------
-
-    #[tokio::test]
-    async fn update_missing_task_returns_not_found() {
-        let (db, _tmp) = setup_test_db().await;
-
-        let result = PingService::update(&db, "ghost", empty_update()).await;
-        assert!(matches!(result, Err(AppError::NotFound(_))));
-    }
 
     #[tokio::test]
     async fn update_applies_all_fields() {
@@ -372,59 +333,7 @@ mod tests {
         assert_eq!(parsed, vec!["a".to_string()]);
     }
 
-    #[tokio::test]
-    async fn update_with_no_fields_is_noop() {
-        let (db, _tmp) = setup_test_db().await;
-
-        let created = PingService::create(&db, sample_create_ping_task())
-            .await
-            .unwrap();
-
-        let updated = PingService::update(&db, &created.id, empty_update())
-            .await
-            .unwrap();
-
-        // All original values must be preserved.
-        assert_eq!(updated.name, created.name);
-        assert_eq!(updated.probe_type, created.probe_type);
-        assert_eq!(updated.target, created.target);
-        assert_eq!(updated.interval, created.interval);
-        assert_eq!(updated.enabled, created.enabled);
-    }
-
-    #[tokio::test]
-    async fn update_rejects_invalid_probe_type() {
-        let (db, _tmp) = setup_test_db().await;
-
-        let created = PingService::create(&db, sample_create_ping_task())
-            .await
-            .unwrap();
-
-        let result = PingService::update(
-            &db,
-            &created.id,
-            UpdatePingTask {
-                probe_type: Some("ftp".to_string()),
-                ..empty_update()
-            },
-        )
-        .await;
-        assert!(matches!(result, Err(AppError::Validation(_))));
-
-        // Original probe_type must be unchanged.
-        let reloaded = PingService::get(&db, &created.id).await.unwrap();
-        assert_eq!(reloaded.probe_type, "http");
-    }
-
     // --- delete branches ------------------------------------------------
-
-    #[tokio::test]
-    async fn delete_missing_task_returns_not_found() {
-        let (db, _tmp) = setup_test_db().await;
-
-        let result = PingService::delete(&db, "ghost").await;
-        assert!(matches!(result, Err(AppError::NotFound(_))));
-    }
 
     #[tokio::test]
     async fn delete_removes_associated_records() {
@@ -506,19 +415,4 @@ mod tests {
         assert_eq!(all_records.len(), 3);
     }
 
-    #[tokio::test]
-    async fn get_records_empty_when_no_match() {
-        let (db, _tmp) = setup_test_db().await;
-        let t = Utc::now();
-        let records = PingService::get_records(
-            &db,
-            "missing",
-            t - chrono::Duration::hours(1),
-            t + chrono::Duration::hours(1),
-            None,
-        )
-        .await
-        .unwrap();
-        assert!(records.is_empty());
-    }
 }

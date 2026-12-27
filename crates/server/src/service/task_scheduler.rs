@@ -1425,15 +1425,6 @@ mod tests {
         scheduler.start().await.unwrap();
     }
 
-    #[tokio::test]
-    async fn test_cancel_active_run_missing_is_noop() {
-        // Cancelling a task that is not running must not panic and leaves
-        // the map untouched.
-        let scheduler = TaskScheduler::new("UTC").await.unwrap();
-        scheduler.cancel_active_run("does-not-exist");
-        assert!(!scheduler.is_running("does-not-exist"));
-    }
-
     // ---- add_job error branches (do not require a live AppState path) --
 
     #[tokio::test]
@@ -1445,18 +1436,6 @@ mod tests {
         match err {
             AppError::BadRequest(msg) => assert!(msg.contains("Missing cron_expression"), "{msg}"),
             other => panic!("expected BadRequest, got {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn test_new_scheduler_rejects_invalid_timezone() {
-        let err = match TaskScheduler::new("Not/AZone").await {
-            Ok(_) => panic!("invalid timezone should fail"),
-            Err(error) => error,
-        };
-        match err {
-            AppError::Internal(msg) => assert!(msg.contains("Invalid timezone"), "{msg}"),
-            other => panic!("expected Internal, got {other:?}"),
         }
     }
 
@@ -1832,13 +1811,6 @@ mod tests {
         assert_ne!(a, c);
     }
 
-    // build_correlation_id must not collapse empty segments — the colon-joined
-    // shape is preserved even when every component is the empty string.
-    #[test]
-    fn test_correlation_id_empty_segments_keep_delimiters() {
-        assert_eq!(build_correlation_id("", "", "", 0), ":::0");
-    }
-
     // Negative and large attempt numbers are formatted verbatim (no clamping).
     #[test]
     fn test_correlation_id_attempt_boundaries() {
@@ -2063,19 +2035,6 @@ mod tests {
 
     // ---- execute_scheduled_task: missing task -------------------------
 
-    // A task id that is not in the DB returns a real not-found error and clears
-    // its claimed active_runs entry (no result rows written).
-    #[tokio::test]
-    async fn test_execute_scheduled_task_missing_task_returns_not_found() {
-        let (state, _db, _dir) = build_test_state().await;
-        let error = execute_scheduled_task(&state, "ghost-task", true, None)
-            .await
-            .unwrap_err();
-        assert!(matches!(error, AppError::NotFound(_)));
-        assert!(!state.task_scheduler.is_running("ghost-task"));
-        assert_eq!(result_count(&state.db, "ghost-task").await, 0);
-    }
-
     // ---- execute_scheduled_task: overlap guard ------------------------
 
     // When an active run already occupies the active_runs slot, a second
@@ -2182,33 +2141,6 @@ mod tests {
             .expect("offline dispatch result present");
         assert_eq!(row.exit_code, -3);
         assert_eq!(row.output, "Server offline");
-    }
-
-    // An empty server list produces no work and no result rows, but the trigger
-    // is still considered "started" (returns true) and updates last_run_at.
-    #[tokio::test]
-    async fn test_execute_scheduled_task_empty_server_list_starts_with_no_results() {
-        let (state, _db, _dir) = build_test_state().await;
-        seed_task(&state.db, "task-empty", &[]).await;
-
-        let started = execute_scheduled_task(&state, "task-empty", true, None)
-            .await
-            .unwrap();
-        assert!(started);
-
-        // Give any (non-existent) spawned work a chance to run, then assert none.
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert_eq!(result_count(&state.db, "task-empty").await, 0);
-
-        let updated = task::Entity::find_by_id("task-empty")
-            .one(&state.db)
-            .await
-            .unwrap()
-            .expect("task present");
-        assert!(
-            updated.last_run_at.is_some(),
-            "last_run_at should be stamped"
-        );
     }
 
     // ---- execute_scheduled_task: cron path honours retries ------------

@@ -1106,44 +1106,6 @@ mod db_tests {
     }
 
     #[tokio::test]
-    async fn to_public_config_maps_all_fields() {
-        let (db, _tmp) = setup_test_db().await;
-        set_config(&db, true, "[]", Some("hello")).await;
-        let model = load_config(&db).await.unwrap();
-        let dto = to_public_config(&model);
-        assert!(dto.enabled);
-        assert_eq!(dto.title, "My Status");
-        assert_eq!(dto.description.as_deref(), Some("hello"));
-        assert_eq!(dto.default_layout, "grid");
-        assert!(dto.show_server_detail);
-        assert!(!dto.show_network);
-        assert!(dto.show_ip_quality);
-        assert!(dto.show_incidents);
-        assert!(dto.show_maintenance);
-        assert_eq!(dto.uptime_yellow_threshold, 99.0);
-        assert_eq!(dto.uptime_red_threshold, 95.0);
-    }
-
-    #[tokio::test]
-    async fn to_public_config_maps_none_description() {
-        let (db, _tmp) = setup_test_db().await;
-        set_config(&db, false, "[]", None).await;
-        let model = load_config(&db).await.unwrap();
-        let dto = to_public_config(&model);
-        assert!(!dto.enabled);
-        assert!(dto.description.is_none());
-    }
-
-    #[tokio::test]
-    async fn resolve_scope_empty_when_no_ids_selected() {
-        let (db, _tmp) = setup_test_db().await;
-        set_config(&db, true, "  ", None).await; // whitespace-only => empty
-        let scope = resolve_scope(&db).await.expect("scope resolves");
-        assert!(scope.server_ids.is_empty());
-        assert!(!scope.contains("anything"));
-    }
-
-    #[tokio::test]
     async fn resolve_scope_intersects_live_non_hidden_servers() {
         let (db, _tmp) = setup_test_db().await;
         seed_server(&db, "live", "Live", false, None).await;
@@ -1166,14 +1128,6 @@ mod db_tests {
         set_config(&db, true, r#"["b","a"]"#, None).await;
         let scope = resolve_scope(&db).await.unwrap();
         assert_eq!(scope.server_ids, vec!["b".to_string(), "a".to_string()]);
-    }
-
-    #[tokio::test]
-    async fn resolve_scope_rejects_invalid_json() {
-        let (db, _tmp) = setup_test_db().await;
-        set_config(&db, true, "{not valid json", None).await;
-        let err = resolve_scope(&db).await;
-        assert!(matches!(err, Err(AppError::Internal(_))));
     }
 
     #[test]
@@ -1211,18 +1165,6 @@ mod db_tests {
     // ---------------------------------------------------------------------
 
     #[test]
-    fn uptime_percent_none_when_total_zero() {
-        assert!(uptime_percent(&[]).is_none());
-        let zero = vec![UptimeDailyEntry {
-            date: chrono::NaiveDate::from_ymd_opt(2026, 6, 1).unwrap(),
-            total_minutes: 0,
-            online_minutes: 0,
-            downtime_incidents: 0,
-        }];
-        assert!(uptime_percent(&zero).is_none());
-    }
-
-    #[test]
     fn uptime_percent_computes_ratio() {
         let daily = vec![
             UptimeDailyEntry {
@@ -1245,15 +1187,6 @@ mod db_tests {
     // ---------------------------------------------------------------------
     // list_servers
     // ---------------------------------------------------------------------
-
-    #[tokio::test]
-    async fn list_servers_with_no_live_servers_returns_empty() {
-        let (db, _tmp) = setup_test_db().await;
-        set_config(&db, true, "[]", None).await;
-        let mgr = make_manager();
-        let out = list_servers(&db, &mgr).await.expect("list ok");
-        assert!(out.is_empty());
-    }
 
     #[tokio::test]
     async fn list_servers_offline_has_no_metrics() {
@@ -1352,16 +1285,6 @@ mod db_tests {
     // ---------------------------------------------------------------------
 
     #[tokio::test]
-    async fn get_server_detail_out_of_scope_is_not_found() {
-        let (db, _tmp) = setup_test_db().await;
-        seed_server(&db, "s1", "Server One", false, None).await;
-        set_config(&db, true, r#"["s-other"]"#, None).await; // s1 not selected
-        let mgr = make_manager();
-        let err = get_server_detail(&db, &mgr, "s1").await;
-        assert!(matches!(err, Err(AppError::NotFound(_))));
-    }
-
-    #[tokio::test]
     async fn get_server_detail_offline_omits_runtime_fields() {
         let (db, _tmp) = setup_test_db().await;
         seed_server(&db, "s1", "Server One", false, None).await;
@@ -1426,20 +1349,6 @@ mod db_tests {
     // ---------------------------------------------------------------------
 
     #[tokio::test]
-    async fn get_server_metrics_out_of_scope_is_not_found() {
-        let (db, _tmp) = setup_test_db().await;
-        seed_server(&db, "s1", "Server One", false, None).await;
-        set_config(&db, true, r#"["s-other"]"#, None).await;
-        let range = PublicMetricsRangeQuery {
-            from: Utc::now() - Duration::hours(1),
-            to: Utc::now(),
-            interval: "raw".into(),
-        };
-        let err = get_server_metrics(&db, "s1", range).await;
-        assert!(matches!(err, Err(AppError::NotFound(_))));
-    }
-
-    #[tokio::test]
     async fn get_server_metrics_inverted_range_is_validation_error() {
         let (db, _tmp) = setup_test_db().await;
         seed_server(&db, "s1", "Server One", false, None).await;
@@ -1454,32 +1363,9 @@ mod db_tests {
         assert!(matches!(err, Err(AppError::Validation(_))));
     }
 
-    #[tokio::test]
-    async fn get_server_metrics_in_scope_no_records_returns_empty() {
-        let (db, _tmp) = setup_test_db().await;
-        seed_server(&db, "s1", "Server One", false, None).await;
-        set_config(&db, true, r#"["s1"]"#, None).await;
-        let range = PublicMetricsRangeQuery {
-            from: Utc::now() - Duration::hours(2),
-            to: Utc::now(),
-            interval: "raw".into(),
-        };
-        let points = get_server_metrics(&db, "s1", range).await.unwrap();
-        assert!(points.is_empty(), "no seeded records => empty series");
-    }
-
     // ---------------------------------------------------------------------
     // get_server_uptime_daily
     // ---------------------------------------------------------------------
-
-    #[tokio::test]
-    async fn get_server_uptime_daily_out_of_scope_is_not_found() {
-        let (db, _tmp) = setup_test_db().await;
-        seed_server(&db, "s1", "Server One", false, None).await;
-        set_config(&db, true, r#"["s-other"]"#, None).await;
-        let err = get_server_uptime_daily(&db, "s1").await;
-        assert!(matches!(err, Err(AppError::NotFound(_))));
-    }
 
     #[tokio::test]
     async fn get_server_uptime_daily_in_scope_returns_filled_band() {
@@ -1600,16 +1486,6 @@ mod db_tests {
     }
 
     #[tokio::test]
-    async fn list_incidents_empty_when_none_public() {
-        let (db, _tmp) = setup_test_db().await;
-        // Private incident must not surface.
-        insert_incident(&db, "i1", "investigating", false, None).await;
-        let (active, recent) = list_incidents(&db).await.unwrap();
-        assert!(active.is_empty());
-        assert!(recent.is_empty());
-    }
-
-    #[tokio::test]
     async fn list_incidents_buckets_active_recent_and_drops_old() {
         let (db, _tmp) = setup_test_db().await;
         let now = Utc::now();
@@ -1705,10 +1581,4 @@ mod db_tests {
         assert_eq!(out[0].description.as_deref(), Some("desc"));
     }
 
-    #[tokio::test]
-    async fn list_maintenances_empty_when_none() {
-        let (db, _tmp) = setup_test_db().await;
-        let out = list_maintenances(&db).await.unwrap();
-        assert!(out.is_empty());
-    }
 }

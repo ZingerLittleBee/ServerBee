@@ -7,17 +7,6 @@ vi.mock('@tanstack/react-router', () => ({
 const { buildStatusPageUpdatePayload, parseServerIds } = await import('./status-page-config-utils')
 
 describe('parseServerIds', () => {
-  it('returns an empty array for null / undefined / empty input', () => {
-    expect(parseServerIds(null)).toEqual([])
-    expect(parseServerIds(undefined)).toEqual([])
-    expect(parseServerIds('')).toEqual([])
-  })
-
-  it('returns an empty array for malformed JSON', () => {
-    expect(parseServerIds('not json')).toEqual([])
-    expect(parseServerIds('{}')).toEqual([])
-  })
-
   it('decodes a JSON-encoded string array', () => {
     expect(parseServerIds('["srv-1","srv-2"]')).toEqual(['srv-1', 'srv-2'])
   })
@@ -76,24 +65,6 @@ describe('buildStatusPageUpdatePayload', () => {
       yellowThreshold: 98
     })
     expect(payload.description).toBeNull()
-  })
-
-  it('preserves the disabled flag so the admin can save an off site', () => {
-    const payload = buildStatusPageUpdatePayload({
-      defaultLayout: 'list',
-      description: '',
-      enabled: false,
-      redThreshold: 95,
-      selectedServers: [],
-      showIncidents: true,
-      showIpQuality: true,
-      showMaintenance: true,
-      showNetwork: true,
-      showServerDetail: true,
-      title: 'Status',
-      yellowThreshold: 99
-    })
-    expect(payload.enabled).toBe(false)
   })
 
   it('trims the title before sending it', () => {

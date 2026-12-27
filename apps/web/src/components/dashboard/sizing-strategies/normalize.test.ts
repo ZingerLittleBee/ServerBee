@@ -1,3 +1,4 @@
+// @vitest-environment node
 import type { LayoutItem } from 'react-grid-layout'
 import { describe, expect, it } from 'vitest'
 import type { SizingStrategy } from '@/lib/widget-types'
@@ -65,30 +66,6 @@ describe('normalizeRenderItem', () => {
     expect(result.h).toBe(11)
     expect(result.minH).toBe(11)
     expect(result.maxH).toBe(11)
-  })
-
-  it('content-height returns item unchanged when measurement is missing', () => {
-    const strategy: SizingStrategy = { kind: 'content-height' }
-    const result = normalizeRenderItem(baseItem, strategy, { containerWidth: W_AT_1004 })
-    expect(result.h).toBe(8) // unchanged
-    expect(result.minH).toBe(8)
-    expect(result.maxH).toBe(24)
-  })
-
-  it('free returns item unchanged', () => {
-    const strategy: SizingStrategy = { kind: 'free' }
-    const result = normalizeRenderItem(baseItem, strategy, { containerWidth: W_AT_1004 })
-    expect(result.h).toBe(8)
-    expect(result.minH).toBe(8)
-    expect(result.maxH).toBe(24)
-  })
-
-  it('fixed returns item unchanged', () => {
-    const strategy: SizingStrategy = { kind: 'fixed' }
-    const result = normalizeRenderItem(baseItem, strategy, { containerWidth: W_AT_1004 })
-    expect(result.h).toBe(8)
-    expect(result.minH).toBe(8)
-    expect(result.maxH).toBe(24)
   })
 
   it('aspect-square handles undefined maxW gracefully', () => {

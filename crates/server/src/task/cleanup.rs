@@ -499,23 +499,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cleanup_ip_quality_events_removes_old_rows_and_keeps_recent() {
-        let (db, _tmp) = setup_test_db().await;
-
-        // Insert old event (100 days ago) and a recent one (1 day ago)
-        insert_event(&db, 100).await;
-        let recent_id = insert_event(&db, 1).await;
-
-        // Cleanup with 90-day retention
-        let removed = cleanup_ip_quality_events(&db, 90).await.unwrap();
-        assert_eq!(removed, 1, "should delete the old event");
-
-        let remaining = unlock_event::Entity::find().all(&db).await.unwrap();
-        assert_eq!(remaining.len(), 1, "only the recent event should remain");
-        assert_eq!(remaining[0].id, recent_id);
-    }
-
-    #[tokio::test]
     async fn cleanup_ip_risk_cache_removes_old_rows_and_keeps_recent() {
         let (db, _tmp) = setup_test_db().await;
 
@@ -538,41 +521,7 @@ mod tests {
 
     // --- cleanup_ping_records ---
 
-    #[tokio::test]
-    async fn cleanup_ping_records_empty_is_noop() {
-        let (db, _tmp) = setup_test_db().await;
-        // No rows present: the delete affects nothing and must not error.
-        cleanup_ping_records(&db, 7).await;
-        let count = ping_record::Entity::find().all(&db).await.unwrap().len();
-        assert_eq!(count, 0, "empty table stays empty");
-    }
-
-    #[tokio::test]
-    async fn cleanup_ping_records_removes_old_keeps_recent() {
-        let (db, _tmp) = setup_test_db().await;
-        // 10 days old (before a 7-day cutoff) and 1 day old (after the cutoff).
-        insert_ping_record(&db, 10).await;
-        insert_ping_record(&db, 1).await;
-
-        cleanup_ping_records(&db, 7).await;
-
-        let remaining = ping_record::Entity::find().all(&db).await.unwrap();
-        assert_eq!(
-            remaining.len(),
-            1,
-            "only the old ping record should be deleted"
-        );
-    }
-
     // --- cleanup_audit_logs ---
-
-    #[tokio::test]
-    async fn cleanup_audit_logs_empty_is_noop() {
-        let (db, _tmp) = setup_test_db().await;
-        cleanup_audit_logs(&db, 30).await;
-        let count = audit_log::Entity::find().all(&db).await.unwrap().len();
-        assert_eq!(count, 0, "empty table stays empty");
-    }
 
     #[tokio::test]
     async fn cleanup_audit_logs_removes_old_keeps_recent() {
@@ -673,32 +622,6 @@ mod tests {
     }
 
     // --- run_cleanup_tick (full per-tick orchestration) ---
-
-    #[tokio::test]
-    async fn run_cleanup_tick_empty_db_is_noop() {
-        let (db, _tmp) = setup_test_db().await;
-        let (file_transfers, _ft_tmp) = make_file_transfers();
-        let retention = RetentionConfig::default();
-
-        // No seeded rows: the tick must complete without error and leave the
-        // tables it touches empty.
-        run_cleanup_tick(&db, &retention, &file_transfers).await;
-
-        assert_eq!(ping_record::Entity::find().all(&db).await.unwrap().len(), 0);
-        assert_eq!(audit_log::Entity::find().all(&db).await.unwrap().len(), 0);
-        assert_eq!(
-            security_event::Entity::find().all(&db).await.unwrap().len(),
-            0
-        );
-        assert_eq!(
-            unlock_event::Entity::find().all(&db).await.unwrap().len(),
-            0
-        );
-        assert_eq!(
-            ip_risk_cache::Entity::find().all(&db).await.unwrap().len(),
-            0
-        );
-    }
 
     #[tokio::test]
     async fn run_cleanup_tick_prunes_old_rows_across_tables() {

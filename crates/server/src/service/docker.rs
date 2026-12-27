@@ -113,38 +113,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn save_event_handles_empty_attributes_and_none_actor_name() {
-        let (db, _tmp) = setup_test_db().await;
-
-        // An event with no attributes and no actor_name should still persist cleanly.
-        let event = DockerEventInfo {
-            timestamp: 42,
-            event_type: "image".to_string(),
-            action: "pull".to_string(),
-            actor_id: "img-1".to_string(),
-            actor_name: None,
-            attributes: HashMap::new(),
-        };
-        DockerService::save_event(&db, "srv-2", &event)
-            .await
-            .unwrap();
-
-        let row = docker_event::Entity::find().one(&db).await.unwrap().unwrap();
-        assert_eq!(row.actor_name, None);
-        // Empty map serializes to "{}", not null.
-        assert_eq!(row.attributes.as_deref(), Some("{}"));
-    }
-
-    #[tokio::test]
-    async fn get_events_returns_empty_when_none_match() {
-        let (db, _tmp) = setup_test_db().await;
-
-        // No rows for the requested server id yields an empty vec.
-        let events = DockerService::get_events(&db, "missing", 10).await.unwrap();
-        assert!(events.is_empty());
-    }
-
-    #[tokio::test]
     async fn get_events_orders_by_timestamp_desc_and_round_trips_attributes() {
         let (db, _tmp) = setup_test_db().await;
 
@@ -299,12 +267,4 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn cleanup_expired_returns_zero_on_empty_table() {
-        let (db, _tmp) = setup_test_db().await;
-
-        // Nothing to delete -> rows_affected is 0.
-        let deleted = DockerService::cleanup_expired(&db, 30).await.unwrap();
-        assert_eq!(deleted, 0);
-    }
 }

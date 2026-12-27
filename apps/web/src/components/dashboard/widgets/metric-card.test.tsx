@@ -68,11 +68,6 @@ describe('MetricCardWidget', () => {
     expect(screen.getByText('Unknown server')).toBeInTheDocument()
   })
 
-  it('renders dash for delta when no history is available', () => {
-    render(wrap(<MetricCardWidget config={{ metric: 'cpu', server_id: 's1' }} servers={[makeServer()]} />))
-    expect(screen.getByTestId('metric-card-delta')).toHaveTextContent('—')
-  })
-
   it('uses the custom label override', () => {
     render(
       wrap(

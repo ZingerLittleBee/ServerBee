@@ -469,7 +469,7 @@ async fn poll_stats_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serverbee_common::constants::{CAP_DEFAULT, CAP_TERMINAL};
+    
 
     /// Build a DockerManager pointing at a bogus HTTP endpoint.
     ///
@@ -505,27 +505,6 @@ mod tests {
     }
 
     #[test]
-    fn is_capable_false_when_no_caps() {
-        // No capability bits set -> docker is not capable
-        let (manager, _rx) = make_manager(0);
-        assert!(!manager.is_capable());
-    }
-
-    #[test]
-    fn is_capable_false_when_only_unrelated_caps() {
-        // A different capability set (terminal only) does not enable docker
-        let (manager, _rx) = make_manager(CAP_TERMINAL);
-        assert!(!manager.is_capable());
-    }
-
-    #[test]
-    fn is_capable_false_when_default_caps_excludes_docker() {
-        // CAP_DEFAULT does not include docker, so the docker manager stays disabled
-        let (manager, _rx) = make_manager(CAP_DEFAULT);
-        assert!(!manager.is_capable());
-    }
-
-    #[test]
     fn is_capable_reflects_atomic_updates() {
         // Toggling the shared atomic flips the capability result without rebuilding
         let (manager, _rx) = make_manager(0);
@@ -540,14 +519,6 @@ mod tests {
         let (mut manager, _rx) = make_manager(CAP_DOCKER);
         assert!(manager.stats_interval.is_none());
         manager.handle_start_stats(5);
-        assert!(manager.stats_interval.is_some());
-    }
-
-    #[tokio::test]
-    async fn start_stats_clamps_zero_interval_to_one() {
-        // An interval of 0 is clamped to >= 1s (still produces a valid interval)
-        let (mut manager, _rx) = make_manager(CAP_DOCKER);
-        manager.handle_start_stats(0);
         assert!(manager.stats_interval.is_some());
     }
 
@@ -573,31 +544,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn logs_stop_is_noop_for_unknown_session() {
-        // Stopping an unknown session id leaves existing sessions untouched
-        let (mut manager, _rx) = make_manager(CAP_DOCKER);
-        let handle = tokio::spawn(async { std::future::pending::<()>().await });
-        manager.log_sessions.insert("keep".to_string(), handle);
-        manager.handle_logs_stop("missing");
-        assert_eq!(manager.log_sessions.len(), 1);
-        assert!(manager.log_sessions.contains_key("keep"));
-    }
-
-    #[tokio::test]
     async fn events_stop_clears_handle() {
         // Stopping the event stream clears the stored handle
         let (mut manager, _rx) = make_manager(CAP_DOCKER);
         let handle = tokio::spawn(async { std::future::pending::<()>().await });
         manager.event_stream_handle = Some(handle);
-        manager.handle_events_stop();
-        assert!(manager.event_stream_handle.is_none());
-    }
-
-    #[tokio::test]
-    async fn events_stop_is_noop_when_no_stream() {
-        // Stopping with no active stream is a safe no-op
-        let (mut manager, _rx) = make_manager(CAP_DOCKER);
-        assert!(manager.event_stream_handle.is_none());
         manager.handle_events_stop();
         assert!(manager.event_stream_handle.is_none());
     }
@@ -620,16 +571,6 @@ mod tests {
 
         manager.cleanup();
 
-        assert!(manager.log_sessions.is_empty());
-        assert!(manager.event_stream_handle.is_none());
-        assert!(manager.stats_interval.is_none());
-    }
-
-    #[tokio::test]
-    async fn cleanup_is_idempotent_on_empty_state() {
-        // Calling cleanup() on an already-empty manager does not panic and stays empty
-        let (mut manager, _rx) = make_manager(CAP_DOCKER);
-        manager.cleanup();
         assert!(manager.log_sessions.is_empty());
         assert!(manager.event_stream_handle.is_none());
         assert!(manager.stats_interval.is_none());

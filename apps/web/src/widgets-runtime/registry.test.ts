@@ -1,3 +1,4 @@
+// @vitest-environment node
 import type { WidgetManifest, WidgetModule } from '@serverbee/widget-sdk'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { registryActions, useWidgetRegistry } from './registry'

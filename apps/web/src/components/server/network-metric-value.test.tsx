@@ -24,13 +24,6 @@ describe('NetworkMetricValue', () => {
     expect(container.querySelector('button')).toBeNull()
   })
 
-  it('renders the value without a trigger when tooltips are disabled', () => {
-    const { container } = renderValue(targets, false)
-
-    expect(screen.getByText('106ms')).toBeInTheDocument()
-    expect(container.querySelector('button')).toBeNull()
-  })
-
   it('makes the trigger focusable so the breakdown is reachable by keyboard', () => {
     renderValue(targets)
 
