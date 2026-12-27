@@ -435,7 +435,6 @@ function trafficOverview(data: Json[]): Json[] {
   })
 }
 
-/** How far a server's demo latency is from the latency the fleet table gives it. */
 /** Ninety full days, all online but for a brief incident every few weeks, in place of the seed's two-day history. */
 function uptimeDaily(data: Json[]): Json[] {
   const minutesToday = new Date().getUTCHours() * 60 + new Date().getUTCMinutes()

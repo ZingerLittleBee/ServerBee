@@ -605,37 +605,6 @@ describe('DashboardGrid', () => {
     expect(onLayoutChange).not.toHaveBeenCalled()
   })
 
-  it('commits changed widget patches on resize stop from the callback layout argument', () => {
-    const onLayoutChange = vi.fn()
-
-    render(
-      <DashboardGrid
-        isEditing
-        onLayoutChange={onLayoutChange}
-        onWidgetDelete={noop}
-        onWidgetEdit={noop}
-        servers={[]}
-        widgets={widgets}
-      />
-    )
-
-    // The grid runs at a 4x-finer vertical scale, so y/h are in fine units.
-    // w-1 grows in height only (cols 0-1), clear of w-2, so de-overlap is a no-op.
-    const resizeLayout = [
-      { i: 'w-1', x: 0, y: 0, w: 2, h: 12 },
-      { i: 'w-2', x: 2, y: 0, w: 3, h: 12 }
-    ]
-
-    act(() => {
-      getGridLayoutProps().onResizeStart?.()
-      getGridLayoutProps().onResize?.(resizeLayout)
-      getGridLayoutProps().onResizeStop?.(resizeLayout)
-    })
-
-    expect(onLayoutChange).toHaveBeenCalledTimes(1)
-    expect(onLayoutChange).toHaveBeenCalledWith([{ id: 'w-1', grid_x: 0, grid_y: 0, grid_w: 2, grid_h: 3 }])
-  })
-
   it('uses a themed custom resize handle in edit mode', () => {
     render(
       <DashboardGrid

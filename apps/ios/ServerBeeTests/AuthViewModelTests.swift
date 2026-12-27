@@ -22,7 +22,6 @@ final class AuthViewModelTests: XCTestCase {
         URLProtocol.registerClass(URLProtocolStub.self)
         defer { URLProtocol.unregisterClass(URLProtocolStub.self) }
         // Simulate a transport error so URLSession produces no HTTPURLResponse.
-        URLProtocolStub.stubResponseFactory = nil
         URLProtocolStub.stubResponse = nil
         URLProtocolStub.stubError = URLError(.cannotConnectToHost)
 

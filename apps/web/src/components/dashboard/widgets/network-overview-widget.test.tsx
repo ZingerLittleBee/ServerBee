@@ -64,7 +64,7 @@ const summaries: NetworkServerSummary[] = [
 describe('NetworkOverviewWidget', () => {
   it('renders one row per server with a link to the network detail page', () => {
     overviewMock.mockReturnValue({ data: summaries, isLoading: false })
-    render(<NetworkOverviewWidget config={{}} servers={[]} />)
+    render(<NetworkOverviewWidget config={{}} />)
     expect(screen.getByText('Server 1')).toBeInTheDocument()
     expect(screen.getByText('Server 2')).toBeInTheDocument()
     const link = screen.getByText('Server 1').closest('a')
@@ -73,14 +73,14 @@ describe('NetworkOverviewWidget', () => {
 
   it('filters to configured server_ids', () => {
     overviewMock.mockReturnValue({ data: summaries, isLoading: false })
-    render(<NetworkOverviewWidget config={{ server_ids: ['srv-2'] }} servers={[]} />)
+    render(<NetworkOverviewWidget config={{ server_ids: ['srv-2'] }} />)
     expect(screen.queryByText('Server 1')).not.toBeInTheDocument()
     expect(screen.getByText('Server 2')).toBeInTheDocument()
   })
 
   it('renders empty state when there is no data', () => {
     overviewMock.mockReturnValue({ data: [], isLoading: false })
-    render(<NetworkOverviewWidget config={{}} servers={[]} />)
+    render(<NetworkOverviewWidget config={{}} />)
     expect(screen.getByText(NO_DATA_RE)).toBeInTheDocument()
   })
 })

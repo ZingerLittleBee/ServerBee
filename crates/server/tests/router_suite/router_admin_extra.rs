@@ -30,8 +30,8 @@
 use crate::common;
 
 use common::{
-    connect_agent, create_server, http_client, login_admin, recv_agent_text,
-    register_agent, send_system_info, start_test_server, AgentReader, AgentSink,
+    connect_agent, create_server, http_client, login_admin, recv_agent_text, register_agent,
+    send_system_info, start_test_server, AgentReader, AgentSink,
 };
 use futures_util::SinkExt;
 use serde_json::{json, Value};
@@ -645,8 +645,3 @@ async fn totp_disable_with_correct_password_succeeds() {
         .unwrap();
     assert_eq!(status["data"]["enabled"], false);
 }
-
-// ===========================================================================
-// widget_module.rs — enforce_url_safety scheme + parse rejection arms
-// ===========================================================================
-

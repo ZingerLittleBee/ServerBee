@@ -19,7 +19,6 @@ struct DockerContainer: Decodable, Identifiable, Hashable, Sendable {
 
     /// `running`, `exited`, `paused`, `created`, `restarting`, `dead`, …
     var isRunning: Bool { state.lowercased() == "running" }
-    var isPaused: Bool { state.lowercased() == "paused" }
 
     /// Trimmed leading-slash container name Docker reports as "/name".
     var displayName: String {
@@ -129,10 +128,6 @@ struct DockerNetwork: Decodable, Identifiable, Hashable, Sendable {
     let driver: String
     let scope: String
     let containers: [String: String]
-
-    enum CodingKeys: String, CodingKey {
-        case id, name, driver, scope, containers
-    }
 }
 
 struct DockerVolume: Decodable, Identifiable, Hashable, Sendable {

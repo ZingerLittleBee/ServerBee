@@ -39,15 +39,7 @@ function SecurityServerPage() {
 
   const { data: server } = useServerDetail(serverId)
 
-  const events = useMemo(() => {
-    const out: SecurityEventDto[] = []
-    for (const page of eventsQuery.data?.pages ?? []) {
-      for (const item of page.items) {
-        out.push(item)
-      }
-    }
-    return out
-  }, [eventsQuery.data])
+  const events = useMemo(() => eventsQuery.data?.pages.flatMap((page) => page.items) ?? [], [eventsQuery.data])
 
   return (
     <PageBody>

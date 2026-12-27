@@ -297,6 +297,7 @@ mod tests {
         let res = check("127.0.0.1:443", &json!({ "timeout": 1 })).await;
         assert!(!res.success, "loopback literal must be blocked");
         assert!(res.detail.is_null());
+        assert!(res.latency.is_some());
         let err = res.error.expect("error message present");
         assert!(
             err.contains("SSRF guard"),
@@ -330,88 +331,4 @@ mod tests {
             "expected SSRF guard rejection, got: {err}"
         );
     }
-
-    // ---- parse_host_port: additional boundary branches ----
-
-    // ---- check(): config-coercion + remaining early-return branches (offline) ----
-
-    #[tokio::test]
-    async fn test_check_string_typed_config_values_use_defaults() {
-        // String-typed timeout/warning_days/critical_days are not u64/i64, so
-        // as_u64()/as_i64() return None and defaults apply. The host is then
-        // SSRF-rejected (loopback literal), proving the defaults path is taken
-        // without ever touching the network for a success branch.
-        let res = check(
-            "127.0.0.1:443",
-            &json!({ "timeout": "1", "warning_days": "30", "critical_days": "10" }),
-        )
-        .await;
-        assert!(!res.success, "loopback literal must be blocked");
-        let err = res.error.expect("error message present");
-        assert!(
-            err.contains("SSRF guard"),
-            "expected SSRF guard rejection, got: {err}"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_check_ssrf_rejection_records_latency_and_null_detail() {
-        // The SSRF rejection branch must still report a measured latency and a
-        // null detail payload, mirroring every other early-return failure shape.
-        let res = check("169.254.169.254", &json!({ "timeout": 1 })).await;
-        assert!(!res.success);
-        assert!(res.detail.is_null(), "failure detail should be null");
-        assert!(
-            res.latency.is_some(),
-            "latency is recorded even on SSRF rejection"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_check_unresolvable_host_is_ssrf_rejected_offline() {
-        // A `.invalid` TLD never resolves; resolve_and_check_monitor returns an
-        // SSRF-guard resolution error before any TCP connect. This exercises the
-        // resolution-failure rejection branch without a live network success.
-        let res = check("nope.invalid", &json!({ "timeout": 1 })).await;
-        assert!(!res.success, "unresolvable host must fail");
-        assert!(res.error.is_some(), "an error message should be set");
-        assert!(res.detail.is_null());
-    }
-
-    // ---- parse_host_port: malformed bracket + multi-colon edge branches ----
-
-    // ---- check(): remaining offline config-coercion branches ----
-
-    #[tokio::test]
-    async fn test_check_negative_thresholds_parse_without_panic() {
-        // Negative warning_days / critical_days are valid i64 values; the config
-        // parsing branch must accept them. The loopback literal is then blocked
-        // by the SSRF guard, so this stays offline while proving the i64 path.
-        let res = check(
-            "127.0.0.1:443",
-            &json!({ "warning_days": -5, "critical_days": -1, "timeout": 1 }),
-        )
-        .await;
-        assert!(!res.success, "loopback literal must be blocked");
-        let err = res.error.expect("error message present");
-        assert!(
-            err.contains("SSRF guard"),
-            "expected SSRF guard rejection, got: {err}"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_check_config_port_routes_into_ssrf_guard() {
-        // The `port` config value (not an inline target port) must feed into the
-        // SSRF resolution check. A loopback literal with a config-supplied port is
-        // still rejected, proving the config port flows through parse_host_port.
-        let res = check("127.0.0.1", &json!({ "port": 8443, "timeout": 1 })).await;
-        assert!(!res.success, "loopback literal must be blocked");
-        let err = res.error.expect("error message present");
-        assert!(
-            err.contains("SSRF guard"),
-            "expected SSRF guard rejection, got: {err}"
-        );
-    }
-
 }

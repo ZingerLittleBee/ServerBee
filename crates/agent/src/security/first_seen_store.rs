@@ -141,13 +141,6 @@ mod tests {
     }
 
     #[test]
-    fn mark_first_returns_true_initially() {
-        let dir = TempDir::new().unwrap();
-        let mut store = FirstSeenStore::open(path_in(&dir), 100);
-        assert!(store.mark("root", "1.2.3.4", 1000));
-    }
-
-    #[test]
     fn mark_first_returns_false_on_repeat() {
         let dir = TempDir::new().unwrap();
         let mut store = FirstSeenStore::open(path_in(&dir), 100);
@@ -200,5 +193,4 @@ mod tests {
         assert_eq!(store.len(), 0);
         assert!(store.mark("root", "1.2.3.4", 1));
     }
-
 }

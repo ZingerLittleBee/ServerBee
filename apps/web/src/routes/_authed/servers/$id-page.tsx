@@ -28,14 +28,6 @@ import { useUpgradeJobsStore } from '@/stores/upgrade-jobs-store'
 
 const routeApi = getRouteApi('/_authed/servers/$id')
 
-interface ServerWithCaps {
-  agent_local_capabilities?: number | null
-  capabilities?: number | null
-  effective_capabilities?: number | null
-  id: string
-  protocol_version?: number | null
-}
-
 function ServerInfoMeta({ server }: { server: ServerResponse }) {
   const { t } = useTranslation('servers')
   const copyValue = async (value: string) => {
@@ -123,7 +115,7 @@ function ServerActionButtons({
   liveHydrated,
   onEditOpen,
   onReenrollmentOpen,
-  serverWithCaps,
+  server,
   tailscaleEnabled,
   terminalEnabled
 }: {
@@ -135,7 +127,7 @@ function ServerActionButtons({
   liveHydrated: boolean
   onEditOpen: () => void
   onReenrollmentOpen: () => void
-  serverWithCaps: ServerResponse & ServerWithCaps
+  server: ServerResponse
   tailscaleEnabled: boolean
   terminalEnabled: boolean
 }) {
@@ -148,7 +140,7 @@ function ServerActionButtons({
         <Pencil aria-hidden="true" className="mr-1 size-4" />
         {t('detail_edit')}
       </Button>
-      <CapabilitiesDialog server={serverWithCaps} />
+      <CapabilitiesDialog server={server} />
       {isAdmin && liveHydrated && (
         <Button onClick={onReenrollmentOpen} size="sm" variant="outline">
           {t('detail_agent_reenrollment', { defaultValue: 'Agent re-enrollment' })}
@@ -235,26 +227,17 @@ export function ServerDetailPage() {
     )
   }
 
-  const serverWithCaps = server as ServerResponse & ServerWithCaps
   const isOnline = liveSummary?.online ?? false
   const terminalEnabled = getEffectiveCapabilityEnabled(
-    serverWithCaps.effective_capabilities,
-    serverWithCaps.capabilities,
+    server.effective_capabilities,
+    server.capabilities,
     CAP_TERMINAL
   )
-  const fileEnabled = getEffectiveCapabilityEnabled(
-    serverWithCaps.effective_capabilities,
-    serverWithCaps.capabilities,
-    CAP_FILE
-  )
-  const dockerEnabled = getEffectiveCapabilityEnabled(
-    serverWithCaps.effective_capabilities,
-    serverWithCaps.capabilities,
-    CAP_DOCKER
-  )
+  const fileEnabled = getEffectiveCapabilityEnabled(server.effective_capabilities, server.capabilities, CAP_FILE)
+  const dockerEnabled = getEffectiveCapabilityEnabled(server.effective_capabilities, server.capabilities, CAP_DOCKER)
   const tailscaleCapEnabled = getEffectiveCapabilityEnabled(
-    serverWithCaps.effective_capabilities,
-    serverWithCaps.capabilities,
+    server.effective_capabilities,
+    server.capabilities,
     CAP_TAILSCALE
   )
   const hasTailscale =
@@ -281,7 +264,7 @@ export function ServerDetailPage() {
           liveHydrated={liveHydrated}
           onEditOpen={() => setEditOpen(true)}
           onReenrollmentOpen={() => setReenrollmentOpen(true)}
-          serverWithCaps={serverWithCaps}
+          server={server}
           tailscaleEnabled={tailscaleEnabled}
           terminalEnabled={terminalEnabled}
         />
@@ -299,8 +282,8 @@ export function ServerDetailPage() {
         </div>
         <AgentVersionSection
           agentVersion={server.agent_version}
-          configuredCapabilities={serverWithCaps.capabilities}
-          effectiveCapabilities={serverWithCaps.effective_capabilities}
+          configuredCapabilities={server.capabilities}
+          effectiveCapabilities={server.effective_capabilities}
           latestVersion={latestAgentVersion?.version ?? null}
           serverId={id}
         />

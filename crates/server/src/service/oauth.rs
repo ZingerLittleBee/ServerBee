@@ -4,7 +4,7 @@ use oauth2::{AuthUrl, ClientId, ClientSecret, EndpointNotSet, EndpointSet, Redir
 use sea_orm::*;
 use uuid::Uuid;
 
-use crate::config::{OAuthConfig, OAuthProviderConfig};
+use crate::config::OAuthConfig;
 use crate::entity::{oauth_account, user};
 use crate::error::AppError;
 use crate::service::auth::AuthService;
@@ -37,23 +37,25 @@ impl OAuthService {
                 let p = config.github.as_ref().ok_or_else(|| {
                     AppError::BadRequest("GitHub OAuth not configured".to_string())
                 })?;
-                Ok(build_basic_client(
-                    p,
+                build_basic_client_raw(
+                    &p.client_id,
+                    &p.client_secret,
                     "https://github.com/login/oauth/authorize",
                     "https://github.com/login/oauth/access_token",
                     &redirect_url,
-                )?)
+                )
             }
             PROVIDER_GOOGLE => {
                 let p = config.google.as_ref().ok_or_else(|| {
                     AppError::BadRequest("Google OAuth not configured".to_string())
                 })?;
-                Ok(build_basic_client(
-                    p,
+                build_basic_client_raw(
+                    &p.client_id,
+                    &p.client_secret,
                     "https://accounts.google.com/o/oauth2/v2/auth",
                     "https://oauth2.googleapis.com/token",
                     &redirect_url,
-                )?)
+                )
             }
             PROVIDER_OIDC => {
                 let p = config
@@ -62,13 +64,13 @@ impl OAuthService {
                     .ok_or_else(|| AppError::BadRequest("OIDC OAuth not configured".to_string()))?;
                 let auth_url = format!("{}/authorize", p.issuer_url.trim_end_matches('/'));
                 let token_url = format!("{}/oauth/token", p.issuer_url.trim_end_matches('/'));
-                Ok(build_basic_client_raw(
+                build_basic_client_raw(
                     &p.client_id,
                     &p.client_secret,
                     &auth_url,
                     &token_url,
                     &redirect_url,
-                )?)
+                )
             }
             _ => Err(AppError::BadRequest(format!(
                 "Unknown OAuth provider: {provider}"
@@ -84,21 +86,6 @@ impl OAuthService {
             PROVIDER_OIDC => config.oidc.is_some(),
             _ => false,
         }
-    }
-
-    /// Get the list of configured providers.
-    pub fn configured_providers(config: &OAuthConfig) -> Vec<String> {
-        let mut providers = Vec::new();
-        if config.github.is_some() {
-            providers.push(PROVIDER_GITHUB.to_string());
-        }
-        if config.google.is_some() {
-            providers.push(PROVIDER_GOOGLE.to_string());
-        }
-        if config.oidc.is_some() {
-            providers.push(PROVIDER_OIDC.to_string());
-        }
-        providers
     }
 
     /// Fetch user info from the provider using the access token.
@@ -208,42 +195,6 @@ impl OAuthService {
         Ok(user)
     }
 
-    /// Link an OAuth account to an existing user.
-    pub async fn link_account(
-        db: &DatabaseConnection,
-        user_id: &str,
-        provider: &str,
-        info: &OAuthUserInfo,
-    ) -> Result<oauth_account::Model, AppError> {
-        // Check if already linked by another user
-        let existing = oauth_account::Entity::find()
-            .filter(oauth_account::Column::Provider.eq(provider))
-            .filter(oauth_account::Column::ProviderUserId.eq(&info.provider_user_id))
-            .one(db)
-            .await?;
-
-        if let Some(acc) = existing {
-            if acc.user_id == user_id {
-                return Ok(acc);
-            }
-            return Err(AppError::Conflict(
-                "This OAuth account is already linked to another user".to_string(),
-            ));
-        }
-
-        let now = Utc::now();
-        let account = oauth_account::ActiveModel {
-            id: Set(Uuid::new_v4().to_string()),
-            user_id: Set(user_id.to_string()),
-            provider: Set(provider.to_string()),
-            provider_user_id: Set(info.provider_user_id.clone()),
-            email: Set(info.email.clone()),
-            display_name: Set(info.display_name.clone()),
-            created_at: Set(now),
-        };
-        Ok(account.insert(db).await?)
-    }
-
     /// List OAuth accounts for a user.
     pub async fn list_accounts(
         db: &DatabaseConnection,
@@ -302,21 +253,6 @@ fn parse_google_user_info(resp: &serde_json::Value) -> Result<OAuthUserInfo, App
         email: resp["email"].as_str().map(str::to_string),
         display_name: resp["name"].as_str().map(str::to_string),
     })
-}
-
-fn build_basic_client(
-    config: &OAuthProviderConfig,
-    auth_url: &str,
-    token_url: &str,
-    redirect_url: &str,
-) -> Result<OAuthClient, AppError> {
-    build_basic_client_raw(
-        &config.client_id,
-        &config.client_secret,
-        auth_url,
-        token_url,
-        redirect_url,
-    )
 }
 
 fn build_basic_client_raw(
@@ -379,9 +315,7 @@ async fn generate_oauth_username(
 #[cfg(test)]
 mod tests {
     use super::*;
-    // OAuthConfig/OAuthProviderConfig/oauth_account/user are re-exported via `super::*`;
-    // only OIDCProviderConfig needs an explicit import here.
-    use crate::config::OIDCProviderConfig;
+    use crate::config::{OAuthProviderConfig, OIDCProviderConfig};
     use crate::test_utils::setup_test_db;
     use oauth2::CsrfToken;
 
@@ -563,36 +497,6 @@ mod tests {
         assert!(!OAuthService::is_configured(PROVIDER_OIDC, &cfg));
     }
 
-    // configured_providers lists all enabled providers in github/google/oidc order.
-    #[test]
-    fn configured_providers_lists_all_in_order() {
-        let cfg = config_with(true, true, Some("https://idp.test"), "https://srv.test");
-        assert_eq!(
-            OAuthService::configured_providers(&cfg),
-            vec![
-                PROVIDER_GITHUB.to_string(),
-                PROVIDER_GOOGLE.to_string(),
-                PROVIDER_OIDC.to_string(),
-            ]
-        );
-    }
-
-    // configured_providers returns an empty vec when nothing is configured.
-    #[test]
-    fn configured_providers_empty_when_none() {
-        assert!(OAuthService::configured_providers(&OAuthConfig::default()).is_empty());
-    }
-
-    // configured_providers returns only the configured subset (skips disabled github).
-    #[test]
-    fn configured_providers_subset() {
-        let cfg = config_with(false, true, None, "https://srv.test");
-        assert_eq!(
-            OAuthService::configured_providers(&cfg),
-            vec![PROVIDER_GOOGLE.to_string()]
-        );
-    }
-
     // fetch_user_info rejects an unknown provider with BadRequest, no network call.
     #[tokio::test]
     async fn fetch_user_info_unknown_provider() {
@@ -739,48 +643,24 @@ mod tests {
         assert_ne!(user.username, "github_Dup");
     }
 
-    // link_account creates a new oauth_account linked to the given user.
-    #[tokio::test]
-    async fn link_account_creates_new_link() {
-        let (db, _tmp) = setup_test_db().await;
-        let u = AuthService::create_user(&db, "bob", "password123", "member")
-            .await
-            .unwrap();
-        let info = user_info("g-1", Some("bob@x.com"), Some("Bob"));
-        let acc = OAuthService::link_account(&db, &u.id, PROVIDER_GITHUB, &info)
-            .await
-            .expect("link created");
-        assert_eq!(acc.user_id, u.id);
-        assert_eq!(acc.provider, PROVIDER_GITHUB);
-        assert_eq!(acc.provider_user_id, "g-1");
-        assert_eq!(acc.email.as_deref(), Some("bob@x.com"));
-        assert_eq!(oauth_account::Entity::find().count(&db).await.unwrap(), 1);
-    }
-
-    // link_account rejects linking an identity already owned by a different user with Conflict.
-    #[tokio::test]
-    async fn link_account_conflict_for_other_user() {
-        let (db, _tmp) = setup_test_db().await;
-        let owner = AuthService::create_user(&db, "owner", "password123", "member")
-            .await
-            .unwrap();
-        let other = AuthService::create_user(&db, "other", "password123", "member")
-            .await
-            .unwrap();
-        let info = user_info("g-3", None, None);
-        OAuthService::link_account(&db, &owner.id, PROVIDER_GITHUB, &info)
-            .await
-            .unwrap();
-
-        let err = OAuthService::link_account(&db, &other.id, PROVIDER_GITHUB, &info)
-            .await
-            .expect_err("linking another user's identity should conflict");
-        match err {
-            AppError::Conflict(msg) => {
-                assert!(msg.contains("already linked to another user"))
-            }
-            other => panic!("expected Conflict, got {other:?}"),
+    async fn seed_oauth_account(
+        db: &DatabaseConnection,
+        user_id: &str,
+        provider: &str,
+        provider_user_id: &str,
+    ) -> oauth_account::Model {
+        oauth_account::ActiveModel {
+            id: Set(Uuid::new_v4().to_string()),
+            user_id: Set(user_id.to_string()),
+            provider: Set(provider.to_string()),
+            provider_user_id: Set(provider_user_id.to_string()),
+            email: Set(None),
+            display_name: Set(None),
+            created_at: Set(Utc::now()),
         }
+        .insert(db)
+        .await
+        .unwrap()
     }
 
     // list_accounts returns an empty vec for a user with no linked accounts.
@@ -804,16 +684,10 @@ mod tests {
         let other = AuthService::create_user(&db, "frank", "password123", "member")
             .await
             .unwrap();
-        OAuthService::link_account(&db, &u.id, PROVIDER_GITHUB, &user_info("a", None, None))
-            .await
-            .unwrap();
-        OAuthService::link_account(&db, &u.id, PROVIDER_GOOGLE, &user_info("b", None, None))
-            .await
-            .unwrap();
+        seed_oauth_account(&db, &u.id, PROVIDER_GITHUB, "a").await;
+        seed_oauth_account(&db, &u.id, PROVIDER_GOOGLE, "b").await;
         // Account belonging to another user must not appear.
-        OAuthService::link_account(&db, &other.id, PROVIDER_OIDC, &user_info("c", None, None))
-            .await
-            .unwrap();
+        seed_oauth_account(&db, &other.id, PROVIDER_OIDC, "c").await;
 
         let accounts = OAuthService::list_accounts(&db, &u.id).await.unwrap();
         assert_eq!(accounts.len(), 2);
@@ -827,10 +701,7 @@ mod tests {
         let u = AuthService::create_user(&db, "gwen", "password123", "member")
             .await
             .unwrap();
-        let acc =
-            OAuthService::link_account(&db, &u.id, PROVIDER_GITHUB, &user_info("x", None, None))
-                .await
-                .unwrap();
+        let acc = seed_oauth_account(&db, &u.id, PROVIDER_GITHUB, "x").await;
 
         OAuthService::unlink_account(&db, &acc.id, &u.id)
             .await

@@ -1,6 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
 import { Info } from 'lucide-react'
-import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { SettingsRow } from '@/components/settings/settings-row'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -21,10 +20,7 @@ export function VersionRow() {
     queryFn: () => api.get<AboutInfo>('/api/about'),
     staleTime: Number.POSITIVE_INFINITY
   })
-  const meta = useMemo(
-    () => (isLoading ? VERSION_LOADING_META : <span className="font-mono">v{data?.version ?? '-'}</span>),
-    [data?.version, isLoading]
-  )
+  const meta = isLoading ? VERSION_LOADING_META : <span className="font-mono">v{data?.version ?? '-'}</span>
 
   return <SettingsRow icon={VERSION_ICON} meta={meta} title={t('about.version')} />
 }

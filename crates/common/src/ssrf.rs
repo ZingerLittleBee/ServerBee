@@ -167,11 +167,6 @@ pub fn resolve_and_check(host: &str, port: u16) -> Result<Vec<SocketAddr>> {
     validate_global_addrs(host, addrs)
 }
 
-pub async fn resolve_and_check_async(host: &str, port: u16) -> Result<Vec<SocketAddr>> {
-    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await?.collect();
-    validate_global_addrs(host, addrs)
-}
-
 fn validate_global_addrs(host: &str, addrs: Vec<SocketAddr>) -> Result<Vec<SocketAddr>> {
     if addrs.is_empty() {
         bail!("SSRF guard: could not resolve host '{}'", host);

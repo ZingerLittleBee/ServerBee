@@ -64,7 +64,6 @@ export function PublicNetworkTab({ serverId }: { serverId: string }) {
         anomalyWindowHours={PUBLIC_ANOMALY_WINDOW_HOURS}
         onAnomalyOpenChange={setAnomalyOpen}
         summary={summary}
-        variant="public"
       />
 
       {anomalies.length > 0 && (

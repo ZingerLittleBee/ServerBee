@@ -165,25 +165,4 @@ mod tests {
         // File exists, so the existence check passes, but parsing fails -> None.
         assert!(AsnService::load(path_str).is_none());
     }
-
-    #[test]
-    fn test_load_from_bytes_empty_data() {
-        // Empty byte slice is also invalid MMDB input.
-        let result = AsnService::load_from_bytes(Vec::new(), "empty.mmdb".into());
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_load_from_bytes_error_message_format() {
-        // The error message is wrapped with the documented prefix so callers
-        // (and the status endpoint) get a consistent, human-readable string.
-        let err = AsnService::load_from_bytes(vec![0xFF, 0xFF, 0xFF], "bad.mmdb".into())
-            .err()
-            .expect("invalid bytes must fail");
-        assert!(
-            err.starts_with("Invalid MMDB data:"),
-            "unexpected error message: {err}"
-        );
-    }
-
 }

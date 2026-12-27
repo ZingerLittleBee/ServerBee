@@ -12,13 +12,9 @@ struct ContentView: View {
     @State private var serversViewModel = ServersViewModel()
     @State private var wsClient = WebSocketClient()
 
-    /// Index of the Servers tab.
     private static let serversTabTag = 0
-    /// Index of the Alerts tab.
     private static let alertsTabTag = 1
-    /// Index of the Insights tab.
     private static let insightsTabTag = 2
-    /// Index of the Settings tab.
     private static let settingsTabTag = 3
 
     @State private var selectedTab: Int = ContentView.serversTabTag
@@ -43,11 +39,11 @@ struct ContentView: View {
                         .navigationDestination(for: ServerNavigationTarget.self) { target in
                             switch target {
                             case .detailById(let serverId):
-                                ServerDetailLoaderView(serverId: serverId)
+                                ServerDetailView(serverId: serverId)
                             case .security(let serverId, let eventId):
                                 SecurityNotificationDetailView(serverId: serverId, eventId: eventId)
-                            case .tailscale(let serverId, let serverName):
-                                ServerTailscaleView(serverId: serverId, serverName: serverName)
+                            case .tailscale(let serverId, _):
+                                ServerTailscaleView(serverId: serverId)
                             }
                         }
                 }
@@ -108,11 +104,6 @@ struct ContentView: View {
         .onChange(of: authManager.captureContext()?.pushScope) { _, _ in taskRunTarget = nil }
         .onChange(of: pushRouter.pendingEnvelope?.ciphertext) { _, _ in consumePushTarget() }
         .onChange(of: pushManager.confirmed?.revision) { _, _ in consumePushTarget() }
-        .onChange(of: pushRouter.pendingDeepLink) { _, newValue in
-            guard let link = newValue else { return }
-            handleDeepLink(link)
-            pushRouter.pendingDeepLink = nil
-        }
         .task { [weak authManager, weak serversViewModel, weak alertsViewModel, weak securityFeed, weak upgradeJobs] in
             guard let auth = authManager, let alerts = alertsViewModel else { return }
             pushManager.configure(apiClient: apiClient)
@@ -147,13 +138,6 @@ struct ContentView: View {
             }
 
             consumePushTarget()
-
-            // If a push tap arrived during cold launch BEFORE this view existed,
-            // consume it now.
-            if let link = pushRouter.pendingDeepLink {
-                handleDeepLink(link)
-                pushRouter.pendingDeepLink = nil
-            }
 
             #if DEBUG
             if let tab = UITestSupport.initialTab { selectedTab = tab }
@@ -269,18 +253,6 @@ enum ServerNavigationTarget: Hashable {
     case detailById(String)
     case security(serverId: String, eventId: String)
     case tailscale(serverId: String, serverName: String)
-}
-
-/// Displays `ServerDetailView` for a server id. The detail view reads live
-/// state from `ServersViewModel` and fetches REST config itself, so it works
-/// for both list navigation and deep links that arrive before the WS list
-/// has loaded.
-private struct ServerDetailLoaderView: View {
-    let serverId: String
-
-    var body: some View {
-        ServerDetailView(serverId: serverId)
-    }
 }
 
 #Preview {

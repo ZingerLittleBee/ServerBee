@@ -118,21 +118,6 @@ final class InsightsModelsDecodingTests: XCTestCase {
         XCTAssertTrue(windows[0].active)
     }
 
-    func test_createIncidentUpdateRequest_encodes() throws {
-        let data = try JSONEncoder.snakeCase.encode(CreateIncidentUpdateRequest(status: "resolved", message: "Fixed"))
-        let json = String(data: data, encoding: .utf8)!
-        XCTAssertTrue(json.contains("\"status\":\"resolved\""))
-        XCTAssertTrue(json.contains("\"message\":\"Fixed\""))
-    }
-
-    func test_createIncidentRequest_omitsNil() throws {
-        let data = try JSONEncoder.snakeCase.encode(CreateIncidentRequest(title: "X", severity: nil, isPublic: nil))
-        let json = String(data: data, encoding: .utf8)!
-        XCTAssertTrue(json.contains("\"title\":\"X\""))
-        XCTAssertFalse(json.contains("severity"))
-        XCTAssertFalse(json.contains("is_public"))
-    }
-
     // MARK: - Helpers
 
     private func makeServer(id: String, online: Bool, cpu: Double, mem: Double,

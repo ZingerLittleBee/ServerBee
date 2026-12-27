@@ -5,7 +5,6 @@ import SwiftUI
 struct NetworkProbeTargetFormSheet: View {
     let editing: NetworkProbeTarget?
     @Bindable var viewModel: NetworkProbeConfigViewModel
-    let onSaved: () -> Void
 
     @Environment(\.apiClient) private var apiClient
     @Environment(\.dismiss) private var dismiss
@@ -103,7 +102,6 @@ struct NetworkProbeTargetFormSheet: View {
             )
         }
         if failure == nil {
-            onSaved()
             dismiss()
         }
     }

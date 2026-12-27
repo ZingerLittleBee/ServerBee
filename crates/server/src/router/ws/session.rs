@@ -160,7 +160,6 @@ mod tests {
     use super::*;
     use crate::config::AppConfig;
     use crate::entity::user;
-    use crate::middleware::auth::resolve_ws_connection;
     use crate::service::auth::{AuthService, LoginParams};
     use crate::test_utils::setup_test_db;
     use sea_orm::{ActiveModelTrait, Set};
@@ -194,7 +193,7 @@ mod tests {
                 .parse()
                 .expect("cookie header"),
         );
-        let auth = resolve_ws_connection(&headers, &state)
+        let auth = resolve_ws_connection_with_peer(&headers, None, &state)
             .await
             .expect("authenticated connection");
         assert!(auth.lease_is_valid(&state).await.expect("lease check"));
@@ -224,7 +223,7 @@ mod tests {
             .expect("app state");
         let mut headers = HeaderMap::new();
         headers.insert("x-api-key", secret.parse().expect("API key header"));
-        let auth = resolve_ws_connection(&headers, &state)
+        let auth = resolve_ws_connection_with_peer(&headers, None, &state)
             .await
             .expect("authenticated connection");
 
@@ -253,7 +252,7 @@ mod tests {
             .expect("app state");
         let mut headers = HeaderMap::new();
         headers.insert("x-api-key", secret.parse().expect("API key header"));
-        let auth = resolve_ws_connection(&headers, &state)
+        let auth = resolve_ws_connection_with_peer(&headers, None, &state)
             .await
             .expect("authenticated connection");
 

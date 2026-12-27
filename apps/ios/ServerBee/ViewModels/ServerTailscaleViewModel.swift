@@ -70,10 +70,6 @@ final class ServerTailscaleViewModel {
         }
     }
 
-    func refresh(serverId: String, apiClient: APIClient) async {
-        await load(serverId: serverId, apiClient: apiClient)
-    }
-
     static func message(for error: Error) -> String {
         if case APIError.httpError(let code, let data) = error {
             if let msg = AccountSecurityViewModel.errorMessage(from: data), !msg.isEmpty {

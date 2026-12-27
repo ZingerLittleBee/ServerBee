@@ -690,10 +690,6 @@ h3 {
   color: var(--cmd-dim);
 }
 
-.cmd-key {
-  color: var(--cmd-accent);
-}
-
 .copy {
   display: inline-flex;
   flex: none;
@@ -803,8 +799,6 @@ h3 {
 }
 
 /* The tab row sits on the command's top left corner, so that corner stays square. */
-.install-tabs + .cmd,
-.install-tabs + .install-panel,
 .install-panel > .cmd,
 .install-panel > .railway {
   border-top-left-radius: 0;

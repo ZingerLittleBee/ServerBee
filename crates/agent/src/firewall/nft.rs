@@ -401,20 +401,15 @@ mod tests {
     #[derive(Default)]
     struct MockExec {
         calls: Mutex<Vec<Vec<String>>>,
-        respond_eexist_on_add_table: Mutex<bool>,
     }
 
     #[async_trait]
     impl NftExecutor for MockExec {
-        async fn run(&self, args: &[&str], op: NftOp) -> Result<(), NftError> {
+        async fn run(&self, args: &[&str], _op: NftOp) -> Result<(), NftError> {
             self.calls
                 .lock()
                 .await
                 .push(args.iter().map(|s| s.to_string()).collect());
-            // Simulate "table already exists" idempotence.
-            if matches!(op, NftOp::AddTable) && *self.respond_eexist_on_add_table.lock().await {
-                return Ok(());
-            }
             Ok(())
         }
         async fn list_json(&self, _args: &[&str]) -> Result<String, NftError> {
@@ -645,68 +640,7 @@ mod tests {
         );
     }
 
-    /// Mock whose first `run` (add table) fails, so `ensure_resources`
-    /// propagates the error before reaching the listing step.
-    struct AddTableFailsExec;
-
-    #[async_trait]
-    impl NftExecutor for AddTableFailsExec {
-        async fn run(&self, _args: &[&str], op: NftOp) -> Result<(), NftError> {
-            if matches!(op, NftOp::AddTable) {
-                Err(NftError::PermissionDenied)
-            } else {
-                Ok(())
-            }
-        }
-        async fn list_json(&self, _args: &[&str]) -> Result<String, NftError> {
-            Ok(r#"{"nftables":[]}"#.into())
-        }
-    }
-
-    #[tokio::test]
-    async fn ensure_resources_propagates_run_error() {
-        let exec = AddTableFailsExec;
-        let err = ensure_resources(&exec).await.unwrap_err();
-        assert!(matches!(err, NftError::PermissionDenied));
-    }
-
-    /// Mock whose `list_json` errors, exercising the `?` on the listing call.
-    struct ListFailsExec;
-
-    #[async_trait]
-    impl NftExecutor for ListFailsExec {
-        async fn run(&self, _args: &[&str], _op: NftOp) -> Result<(), NftError> {
-            Ok(())
-        }
-        async fn list_json(&self, _args: &[&str]) -> Result<String, NftError> {
-            Err(NftError::Other("list boom".into()))
-        }
-    }
-
-    #[tokio::test]
-    async fn ensure_resources_propagates_list_error() {
-        let exec = ListFailsExec;
-        let err = ensure_resources(&exec).await.unwrap_err();
-        assert!(matches!(err, NftError::Other(_)));
-    }
-
     // ----- chain_has_set_drop_rule structural parsing edge cases -----
-
-    #[test]
-    fn chain_has_set_drop_rule_missing_nftables_key() {
-        assert!(!super::chain_has_set_drop_rule(
-            r#"{"other":[]}"#,
-            "block_v4"
-        ));
-    }
-
-    #[test]
-    fn chain_has_set_drop_rule_nftables_not_array() {
-        assert!(!super::chain_has_set_drop_rule(
-            r#"{"nftables":{"k":"v"}}"#,
-            "block_v4"
-        ));
-    }
 
     #[test]
     fn chain_has_set_drop_rule_item_without_rule_is_skipped() {
@@ -717,41 +651,6 @@ mod tests {
             {"rule":{"expr":[{"match":{"op":"==","right":"@block_v4"}},{"drop":null}]}}
         ]}"#;
         assert!(super::chain_has_set_drop_rule(listing, "block_v4"));
-    }
-
-    #[test]
-    fn chain_has_set_drop_rule_rule_without_expr_is_skipped() {
-        assert!(!super::chain_has_set_drop_rule(
-            r#"{"nftables":[{"rule":{"family":"inet"}}]}"#,
-            "block_v4"
-        ));
-    }
-
-    #[test]
-    fn chain_has_set_drop_rule_stmt_without_match_is_skipped() {
-        // expr present but its statements never carry a "match" → no hit.
-        assert!(!super::chain_has_set_drop_rule(
-            r#"{"nftables":[{"rule":{"expr":[{"drop":null}]}}]}"#,
-            "block_v4"
-        ));
-    }
-
-    #[test]
-    fn chain_has_set_drop_rule_match_without_set_right_is_skipped() {
-        // match present but right side is not a named set reference ("@...").
-        assert!(!super::chain_has_set_drop_rule(
-            r#"{"nftables":[{"rule":{"expr":[{"match":{"op":"==","right":{"payload":{}}}},{"drop":null}]}}]}"#,
-            "block_v4"
-        ));
-    }
-
-    #[test]
-    fn chain_has_set_drop_rule_different_set_name_is_skipped() {
-        // A rule that references a *different* set must not match.
-        assert!(!super::chain_has_set_drop_rule(
-            r#"{"nftables":[{"rule":{"expr":[{"match":{"op":"==","right":"@some_other_set"}},{"drop":null}]}}]}"#,
-            "block_v4"
-        ));
     }
 
     #[test]

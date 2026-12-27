@@ -501,12 +501,6 @@ impl NetworkProbeService {
         Ok(())
     }
 
-    /// Apply default targets from the global setting to a server.
-    pub async fn apply_defaults(db: &DatabaseConnection, server_id: &str) -> Result<(), AppError> {
-        let setting = Self::get_setting(db).await?;
-        Self::set_server_targets(db, server_id, setting.default_target_ids).await
-    }
-
     /// Apply the supplied default target ids to a server inside an existing
     /// transaction. Caller is responsible for fetching the current setting via
     /// `get_setting` (which only takes `&DatabaseConnection`) BEFORE opening
@@ -903,7 +897,6 @@ impl NetworkProbeService {
         // the window. Order by newest first so a wider window still surfaces
         // the recent spikes that operators actually care about.
         let anomaly_predicate = Condition::any()
-            .add(Expr::col(network_probe_record::Column::PacketLoss).gte(1.0))
             .add(Expr::col(network_probe_record::Column::PacketLoss).gt(0.1))
             .add(
                 Condition::all()
@@ -1498,32 +1491,6 @@ mod tests {
         let ids: Vec<String> = (0..21).map(|i| format!("target-{i}")).collect();
         let result = NetworkProbeService::set_server_targets(&db, "srv-1", ids).await;
         assert!(result.is_err());
-    }
-
-    #[tokio::test]
-    async fn test_anomaly_thresholds() {
-        // Verify anomaly classification logic uses the default config thresholds
-        let config = NetworkProbeConfig::default();
-        assert!((config.high_latency_ms - 500.0).abs() < f64::EPSILON);
-        assert!((config.very_high_latency_ms - 800.0).abs() < f64::EPSILON);
-
-        let high_latency = 600.0_f64;
-        let very_high_latency = 900.0_f64;
-        let normal_latency = 50.0_f64;
-
-        assert!(
-            high_latency > config.high_latency_ms && high_latency <= config.very_high_latency_ms
-        );
-        assert!(very_high_latency > config.very_high_latency_ms);
-        assert!(normal_latency <= config.high_latency_ms);
-
-        let high_loss = 0.15_f64;
-        let very_high_loss = 0.6_f64;
-        let normal_loss = 0.05_f64;
-
-        assert!(high_loss > 0.1 && high_loss <= 0.5);
-        assert!(very_high_loss > 0.5);
-        assert!(normal_loss <= 0.1);
     }
 
     #[tokio::test]
@@ -2239,35 +2206,8 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Additional coverage: apply_defaults / apply_defaults_tx
+    // Additional coverage: apply_defaults_tx
     // -----------------------------------------------------------------------
-
-    #[tokio::test]
-    async fn test_apply_defaults_assigns_setting_targets() {
-        // apply_defaults copies the global default_target_ids onto a server.
-        let (db, _tmp) = setup_test_db().await;
-        insert_test_server(&db, "srv-defaults", "Defaults Server").await;
-
-        NetworkProbeService::update_setting(
-            &db,
-            &NetworkProbeSetting {
-                interval: 60,
-                packet_count: 10,
-                default_target_ids: vec!["cn-bj-ct".to_string(), "cn-bj-cu".to_string()],
-            },
-        )
-        .await
-        .unwrap();
-
-        NetworkProbeService::apply_defaults(&db, "srv-defaults")
-            .await
-            .unwrap();
-
-        let targets = NetworkProbeService::get_server_targets(&db, "srv-defaults")
-            .await
-            .unwrap();
-        assert_eq!(targets.len(), 2);
-    }
 
     #[tokio::test]
     async fn test_apply_defaults_tx_replaces_existing() {

@@ -6,11 +6,6 @@ struct ApiResponse<T: Decodable & Sendable>: Decodable, Sendable {
     let data: T
 }
 
-// MARK: - Empty Response
-
-/// Used for API endpoints that return null/empty data.
-struct Empty: Codable, Sendable {}
-
 // MARK: - JSON Coding Helpers
 
 extension JSONEncoder {

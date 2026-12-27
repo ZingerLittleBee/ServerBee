@@ -125,15 +125,6 @@ impl AuthenticatedConnection {
     }
 }
 
-/// Resolve the authenticated connection (if any) from a request's headers
-/// without peer TCP address context (fails closed for Tailscale loopback auth).
-pub async fn resolve_connection(
-    headers: &HeaderMap,
-    state: &AppState,
-) -> Option<AuthenticatedConnection> {
-    resolve_connection_with_peer(headers, None, state).await
-}
-
 /// Resolve the authenticated connection (if any) from a request's headers and
 /// optional TCP peer socket address.
 ///
@@ -288,14 +279,9 @@ async fn match_or_provision_tailscale_user(
     auto_provision_role: &str,
     audit_ip: &str,
 ) -> Option<user::Model> {
-    let login_trimmed = login.trim();
-    if login_trimmed.is_empty() {
-        return None;
-    }
-
     // 1. Exact username match.
     if let Some(exact) = user::Entity::find()
-        .filter(user::Column::Username.eq(login_trimmed))
+        .filter(user::Column::Username.eq(login))
         .one(db)
         .await
         .ok()
@@ -309,7 +295,7 @@ async fn match_or_provision_tailscale_user(
     // Case-insensitive full-login username match if unique.
     let ci_full: Vec<&user::Model> = all_users
         .iter()
-        .filter(|u| u.username.eq_ignore_ascii_case(login_trimmed))
+        .filter(|u| u.username.eq_ignore_ascii_case(login))
         .collect();
     if ci_full.len() == 1 {
         return Some(ci_full[0].clone());
@@ -320,11 +306,11 @@ async fn match_or_provision_tailscale_user(
         let matched_user_ids: HashSet<String> = accounts
             .into_iter()
             .filter(|acc| {
-                acc.provider_user_id == login_trimmed
+                acc.provider_user_id == login
                     || acc
                         .email
                         .as_deref()
-                        .is_some_and(|e| e.trim().eq_ignore_ascii_case(login_trimmed))
+                        .is_some_and(|e| e.trim().eq_ignore_ascii_case(login))
             })
             .map(|acc| acc.user_id)
             .collect();
@@ -337,7 +323,7 @@ async fn match_or_provision_tailscale_user(
     }
 
     // 3. Unique local-part match when login is an email/domain handle (`local@domain`).
-    if let Some((local_part, _domain)) = login_trimmed.split_once('@') {
+    if let Some((local_part, _domain)) = login.split_once('@') {
         let local_part = local_part.trim();
         if !local_part.is_empty() {
             let local_matches: Vec<&user::Model> = all_users
@@ -368,14 +354,14 @@ async fn match_or_provision_tailscale_user(
         return None;
     }
 
-    let provisioned_username = login_trimmed.to_ascii_lowercase();
+    let provisioned_username = login.to_ascii_lowercase();
     let random_password = AuthService::generate_session_token();
     match AuthService::create_user(db, &provisioned_username, &random_password, "member").await {
         Ok(created) => {
             let detail = serde_json::json!({
                 "username": created.username,
                 "role": "member",
-                "tailscale_login": login_trimmed,
+                "tailscale_login": login,
             })
             .to_string();
             let _ = AuditService::log(
@@ -410,14 +396,6 @@ fn mobile_expiry(session: &crate::entity::session::Model) -> Option<chrono::Date
     (session.source != "web").then_some(session.expires_at)
 }
 
-/// Resolve the authenticated user for a WebSocket upgrade without peer address.
-pub async fn resolve_ws_connection(
-    headers: &HeaderMap,
-    state: &AppState,
-) -> Option<AuthenticatedConnection> {
-    resolve_ws_connection_with_peer(headers, None, state).await
-}
-
 /// Resolve the authenticated user for a WebSocket upgrade with optional peer
 /// socket address.
 ///
@@ -434,25 +412,6 @@ pub async fn resolve_ws_connection_with_peer(
         .filter(|conn| !conn.user.must_change_password)
 }
 
-/// Resolve the authenticated user (if any) from a request's headers.
-///
-/// Identity-only view of [`resolve_connection`] for callers that do not care
-/// about connection lifetime (HTTP middleware, optional-auth public routes).
-#[allow(dead_code)]
-pub async fn resolve_optional_user(headers: &HeaderMap, state: &AppState) -> Option<CurrentUser> {
-    resolve_connection(headers, state).await.map(|c| c.user)
-}
-
-pub async fn resolve_optional_user_with_peer(
-    headers: &HeaderMap,
-    peer_addr: Option<SocketAddr>,
-    state: &AppState,
-) -> Option<CurrentUser> {
-    resolve_connection_with_peer(headers, peer_addr, state)
-        .await
-        .map(|c| c.user)
-}
-
 pub async fn auth_middleware(
     State(state): State<Arc<AppState>>,
     mut req: Request,
@@ -462,7 +421,9 @@ pub async fn auth_middleware(
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ci| ci.0);
-    let current_user = resolve_optional_user_with_peer(req.headers(), peer_addr, &state).await;
+    let current_user = resolve_connection_with_peer(req.headers(), peer_addr, &state)
+        .await
+        .map(|c| c.user);
 
     match current_user {
         Some(user) => {
@@ -597,7 +558,9 @@ mod tests {
                 HeaderValue::from_str(&format!("Bearer {bearer_tok}")).unwrap(),
             );
 
-            let conn = resolve_connection(&headers, &state).await.unwrap();
+            let conn = resolve_connection_with_peer(&headers, None, &state)
+                .await
+                .unwrap();
             assert_eq!(conn.user.username, "cookie-user");
         }
 
@@ -612,7 +575,9 @@ mod tests {
             let state = AppState::new(db, AppConfig::default()).await.unwrap();
 
             let headers = headers_with("authorization", &format!("Bearer {token}"));
-            let conn = resolve_connection(&headers, &state).await.unwrap();
+            let conn = resolve_connection_with_peer(&headers, None, &state)
+                .await
+                .unwrap();
             assert_eq!(
                 conn.mobile_expires.map(|e| e.timestamp()),
                 Some(fixed.timestamp()),
@@ -641,8 +606,16 @@ mod tests {
             let headers = headers_with("cookie", &format!("session_token={token}"));
             // HTTP resolution still authenticates (middleware whitelists the
             // onboarding routes); the WS view rejects outright.
-            assert!(resolve_connection(&headers, &state).await.is_some());
-            assert!(resolve_ws_connection(&headers, &state).await.is_none());
+            assert!(
+                resolve_connection_with_peer(&headers, None, &state)
+                    .await
+                    .is_some()
+            );
+            assert!(
+                resolve_ws_connection_with_peer(&headers, None, &state)
+                    .await
+                    .is_none()
+            );
         }
 
         #[tokio::test]

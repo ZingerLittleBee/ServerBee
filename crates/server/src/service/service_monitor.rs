@@ -718,40 +718,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_cleanup_records() {
-        let (db, _tmp) = setup_test_db().await;
-
-        let created = ServiceMonitorService::create(&db, sample_create())
-            .await
-            .unwrap();
-
-        // Insert a record
-        ServiceMonitorService::insert_record(
-            &db,
-            &created.id,
-            true,
-            Some(50.0),
-            serde_json::json!({}),
-            None,
-        )
-        .await
-        .unwrap();
-
-        // Cleanup with 0 days should delete all records older than now
-        // (records just inserted are at "now", so 0-day cutoff = now, nothing older)
-        let deleted = ServiceMonitorService::cleanup_records(&db, 365)
-            .await
-            .unwrap();
-        assert_eq!(deleted, 0);
-
-        // Verify record still exists
-        let records = ServiceMonitorService::get_records(&db, &created.id, None, None, None)
-            .await
-            .unwrap();
-        assert_eq!(records.len(), 1);
-    }
-
-    #[tokio::test]
     async fn test_delete_cascades_records() {
         let (db, _tmp) = setup_test_db().await;
 

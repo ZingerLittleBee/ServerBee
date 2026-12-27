@@ -5,7 +5,6 @@ import XCTest
 final class URLProtocolStub: URLProtocol {
     nonisolated(unsafe) static var stubResponse: (status: Int, data: Data)?
     nonisolated(unsafe) static var stubError: Error?
-    nonisolated(unsafe) static var stubResponseFactory: (@Sendable () async -> (status: Int, data: Data))?
 
     override static func canInit(with request: URLRequest) -> Bool { true }
     override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -13,19 +12,6 @@ final class URLProtocolStub: URLProtocol {
     override func startLoading() {
         if let error = Self.stubError {
             client?.urlProtocol(self, didFailWithError: error)
-            return
-        }
-        if let factory = Self.stubResponseFactory {
-            guard let url = request.url else { XCTFail("Stub request must have a URL"); return }
-            let semaphore = DispatchSemaphore(value: 0)
-            nonisolated(unsafe) var resolved: (status: Int, data: Data)?
-            Task {
-                resolved = await factory()
-                semaphore.signal()
-            }
-            semaphore.wait()
-            guard let (status, data) = resolved else { return }
-            emit(url: url, status: status, data: data)
             return
         }
         guard let (status, data) = Self.stubResponse else { return }
@@ -54,7 +40,6 @@ final class RefreshErrorClassificationTests: XCTestCase {
         URLProtocol.registerClass(URLProtocolStub.self)
         URLProtocolStub.stubResponse = nil
         URLProtocolStub.stubError = nil
-        URLProtocolStub.stubResponseFactory = nil
         AuthManager().clearAuth()
         try KeychainService.deleteThrowing(for: PrivateSessionRevocationStorage.key)
     }
@@ -63,7 +48,6 @@ final class RefreshErrorClassificationTests: XCTestCase {
         URLProtocol.unregisterClass(URLProtocolStub.self)
         URLProtocolStub.stubResponse = nil
         URLProtocolStub.stubError = nil
-        URLProtocolStub.stubResponseFactory = nil
         AuthManager().clearAuth()
         try KeychainService.deleteThrowing(for: PrivateSessionRevocationStorage.key)
     }

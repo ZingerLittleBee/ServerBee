@@ -101,5 +101,4 @@ struct SavedTestPush: Codable, Sendable {
     let request: TestPushRequest
     // Optional for metadata saved by the first durable-test implementation.
     let admission: TestPushAdmission?
-    enum CodingKeys: String, CodingKey { case scope, request, admission }
 }

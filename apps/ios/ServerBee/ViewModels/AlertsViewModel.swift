@@ -14,7 +14,6 @@ enum AlertEventFilter: String, CaseIterable, Identifiable, Sendable {
 final class AlertsViewModel {
     var events: [MobileAlertEvent] = []
     var isLoading = false
-    var isRefreshing = false
     var errorMessage: String?
 
     /// Debounce window for WebSocket-driven refetches. A burst of N events
@@ -59,12 +58,6 @@ final class AlertsViewModel {
                 error.localizedDescription
             )
         }
-    }
-
-    func refresh(apiClient: APIClient) async {
-        isRefreshing = true
-        await fetchEvents(apiClient: apiClient)
-        isRefreshing = false
     }
 
     /// Called when WebSocket receives an alert_event message. Debounces a

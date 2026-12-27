@@ -83,7 +83,6 @@ struct ServerGroupsView: View {
 /// error string on failure (nil = success → dismiss).
 private struct GroupNameSheet: View {
     let title: String
-    let initial: String
     let action: (String) async -> String?
 
     @Environment(\.dismiss) private var dismiss
@@ -93,7 +92,6 @@ private struct GroupNameSheet: View {
 
     init(title: String, initial: String, action: @escaping (String) async -> String?) {
         self.title = title
-        self.initial = initial
         self.action = action
         _name = State(initialValue: initial)
     }

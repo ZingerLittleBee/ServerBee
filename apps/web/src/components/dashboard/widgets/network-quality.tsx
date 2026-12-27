@@ -6,12 +6,10 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { useNetworkServerSummary } from '@/hooks/use-network-api'
 import { getLossTextClass } from '@/lib/network-latency-constants'
 import { formatLatency, formatPacketLoss } from '@/lib/network-types'
-import type { ServerMetrics } from '@/lib/server-catalog'
 import type { NetworkQualityConfig } from '@/lib/widget-types'
 
 interface NetworkQualityWidgetProps {
   config: NetworkQualityConfig
-  servers: ServerMetrics[]
 }
 
 export function NetworkQualityWidget({ config }: NetworkQualityWidgetProps) {

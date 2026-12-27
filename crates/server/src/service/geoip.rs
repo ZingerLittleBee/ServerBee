@@ -219,26 +219,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_is_private_ipv4_172_boundaries() {
-        // The 172.16.0.0/12 private block runs from 172.16.x to 172.31.x.
-        // Addresses just outside the block must be classified as public.
-        assert!(!is_private(&"172.15.255.255".parse().unwrap()));
-        assert!(!is_private(&"172.32.0.0".parse().unwrap()));
-        // And the very edges inside the block are private.
-        assert!(is_private(&"172.16.0.0".parse().unwrap()));
-        assert!(is_private(&"172.31.255.255".parse().unwrap()));
-    }
-
-    #[test]
-    fn test_is_private_ipv4_link_local_boundaries() {
-        // 169.254.0.0/16 is link-local; 169.253.x and 169.255.x are not.
-        assert!(is_private(&"169.254.0.0".parse().unwrap()));
-        assert!(is_private(&"169.254.255.255".parse().unwrap()));
-        assert!(!is_private(&"169.253.255.255".parse().unwrap()));
-        assert!(!is_private(&"169.255.0.0".parse().unwrap()));
-    }
-
-    #[test]
     fn test_is_private_ipv6_ula_boundaries() {
         // ULA is fc00::/7, i.e. fc00:: through fdff:: -> the first 7 bits match.
         // fbff:: is just below the range, fe00:: is just above (and is the

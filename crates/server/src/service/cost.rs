@@ -162,13 +162,6 @@ struct UptimeAggregate {
 pub struct CostService;
 
 impl CostService {
-    pub async fn overview(
-        db: &DatabaseConnection,
-        agent_manager: &crate::service::agent_manager::AgentManager,
-    ) -> Result<CostOverviewResponse, AppError> {
-        Self::overview_with_expiry_time(db, agent_manager, Utc::now()).await
-    }
-
     /// Only expiry advisories use renewal time; independent cost periods retain their clock.
     pub async fn overview_with_expiry_time(
         db: &DatabaseConnection,
@@ -182,14 +175,6 @@ impl CostService {
             currencies: currency_summaries(&computed),
             servers: computed.iter().map(map_overview).collect(),
         })
-    }
-
-    pub async fn server_insights(
-        db: &DatabaseConnection,
-        agent_manager: &crate::service::agent_manager::AgentManager,
-        server_id: &str,
-    ) -> Result<ServerCostInsights, AppError> {
-        Self::server_insights_with_expiry_time(db, agent_manager, server_id, Utc::now()).await
     }
 
     pub async fn server_insights_with_expiry_time(
@@ -955,9 +940,14 @@ mod tests {
         )
         .await;
 
-        let insights = CostService::server_insights(&db, &test_agent_manager(), "srv-1")
-            .await
-            .expect("server insights should succeed");
+        let insights = CostService::server_insights_with_expiry_time(
+            &db,
+            &test_agent_manager(),
+            "srv-1",
+            Utc::now(),
+        )
+        .await
+        .expect("server insights should succeed");
 
         assert!(!insights.configured);
         assert_eq!(
@@ -984,9 +974,14 @@ mod tests {
         insert_test_record(&db, "srv-expired", 35.0, 4 * 1024_i64.pow(3), true).await;
         insert_test_uptime(&db, "srv-expired", Utc::now().date_naive(), 1440, 1440).await;
 
-        let insights = CostService::server_insights(&db, &test_agent_manager(), "srv-expired")
-            .await
-            .expect("server insights should succeed");
+        let insights = CostService::server_insights_with_expiry_time(
+            &db,
+            &test_agent_manager(),
+            "srv-expired",
+            Utc::now(),
+        )
+        .await
+        .expect("server insights should succeed");
         let expected_burn =
             CostService::compute_burn(31.0, "monthly", None, Utc::now().date_naive()).unwrap();
 
@@ -1020,9 +1015,10 @@ mod tests {
             insert_test_uptime(&db, id, today, 1440, 1440).await;
         }
 
-        let overview = CostService::overview(&db, &test_agent_manager())
-            .await
-            .expect("overview should succeed");
+        let overview =
+            CostService::overview_with_expiry_time(&db, &test_agent_manager(), Utc::now())
+                .await
+                .expect("overview should succeed");
 
         assert_eq!(overview.servers.len(), 3);
         assert!(

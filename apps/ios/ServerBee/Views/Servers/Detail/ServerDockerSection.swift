@@ -44,7 +44,7 @@ struct ServerDockerSection: View {
             }
         }
         .background(Color(.systemGroupedBackground))
-        .refreshable { await viewModel.refresh(serverId: serverId, apiClient: apiClient) }
+        .refreshable { await viewModel.load(serverId: serverId, apiClient: apiClient) }
         .task {
             #if DEBUG
             if let token = UITestSupport.autoPresent, token.hasPrefix("docker") {

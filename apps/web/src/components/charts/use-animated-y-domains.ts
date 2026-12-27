@@ -138,10 +138,6 @@ export function useAnimatedYDomains({
   onSettledRef.current = onSettled
 
   useEffect(() => {
-    animatedRef.current = animatedByAxis
-  }, [animatedByAxis])
-
-  useEffect(() => {
     if (prevPhaseRef.current === chartPhase) {
       return
     }

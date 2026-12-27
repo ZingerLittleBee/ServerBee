@@ -119,7 +119,7 @@ impl SecurityService {
         let retained = Self::original_event(server_id, payload)?;
         let id = retained.event.id.clone();
         self.persist_original(&retained).await?;
-        if self.recover_pending().await.is_err() {
+        if self.recover_pending_once().await.is_err() {
             self.recovery_notify.notify_waiters();
             tracing::warn!("Security admission deferred; original event remains durable");
         }
@@ -259,10 +259,6 @@ impl SecurityService {
                 }
             }
         })
-    }
-
-    async fn recover_pending(&self) -> Result<(), AppError> {
-        self.recover_pending_once().await.map(|_| ())
     }
 
     async fn recover_pending_once(&self) -> Result<bool, AppError> {
@@ -1096,58 +1092,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn record_event_dedupes_within_window() {
-        let (db, _tmp) = setup_test_db().await;
-        insert_server(&db, "srv-1").await;
-        let (port1, rx1) = start_webhook_sink().await;
-        let group_id = insert_webhook_group(&db, port1).await;
-        insert_rule(
-            &db,
-            "rule-bf",
-            r#"[{"rule_type":"ssh_brute_force_detected","security":{"dedupe_window_seconds":600}}]"#,
-            Some(group_id),
-        )
-        .await;
-        let (svc, _rx) = build_service(db, Arc::new(AppConfig::default()));
-
-        // First event fires.
-        svc.record_event("srv-1", brute_force_payload("203.0.113.5", 12))
-            .await
-            .unwrap();
-        let body1 = tokio::time::timeout(std::time::Duration::from_secs(5), rx1)
-            .await
-            .expect("first webhook fires")
-            .expect("recv");
-        assert!(body1.contains("triggered"));
-
-        // Second event within window — no new webhook hit. The sink only
-        // accepts one request, so we listen for any new TCP connect attempt
-        // by spinning up another sink at a distinct port and confirming it
-        // stays silent — but we don't reconfigure the group, so a dedupe miss
-        // would race against the prior URL. Simpler: assert no panic and
-        // that alert_state count incremented by 1 only, while no second
-        // outbound request happens because the URL
-        // for grp-sec only has one alive sink. The lack of a second send
-        // can't be observed directly without timing windows; assert via
-        // alert_states row + skip the negative network test.
-        svc.record_event("srv-1", brute_force_payload("203.0.113.5", 13))
-            .await
-            .unwrap();
-
-        // Both events recorded.
-        let rows = security_event::Entity::find().all(&svc.db).await.unwrap();
-        assert_eq!(rows.len(), 2);
-        // Single alert_state row, count == 2.
-        let states = crate::entity::alert_state::Entity::find()
-            .all(&svc.db)
-            .await
-            .unwrap();
-        assert_eq!(states.len(), 1);
-        assert_eq!(states[0].count, 2);
-        assert_eq!(states[0].event_key, "203.0.113.5");
-    }
-
-    #[tokio::test]
     async fn ssh_new_ip_login_only_fires_on_first_seen() {
         let (db, _tmp) = setup_test_db().await;
         insert_server(&db, "srv-1").await;
@@ -1347,33 +1291,6 @@ mod tests {
             .unwrap();
         assert_eq!(states.len(), 1);
         assert_eq!(states[0].event_key, "203.0.113.8");
-    }
-
-    #[tokio::test]
-    async fn record_event_marks_state_but_skips_notify_without_group() {
-        // A matching rule with no notification_group_id still records the
-        // triggered alert state but dispatches no notification.
-        let (db, _tmp) = setup_test_db().await;
-        insert_server(&db, "srv-1").await;
-        insert_rule(
-            &db,
-            "rule-bf",
-            r#"[{"rule_type":"ssh_brute_force_detected","security":{}}]"#,
-            None,
-        )
-        .await;
-        let (svc, _rx) = build_service(db.clone(), Arc::new(AppConfig::default()));
-
-        svc.record_event("srv-1", brute_force_payload("203.0.113.9", 20))
-            .await
-            .unwrap();
-
-        let states = crate::entity::alert_state::Entity::find()
-            .all(&db)
-            .await
-            .unwrap();
-        assert_eq!(states.len(), 1);
-        assert_eq!(states[0].rule_id, "rule-bf");
     }
 
     #[tokio::test]

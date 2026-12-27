@@ -22,8 +22,6 @@ final class PreferenceRecoveryHTTP: @unchecked Sendable {
     init(security: Bool = false) { preferences.security = security }
     func demote() { lock.lock(); defer { lock.unlock() }; securityAllowed = false; tasksAllowed = false }
 
-    func revokeTaskAccess() { demote() }
-
     func rejectSave() { lock.lock(); defer { lock.unlock() }; saveStatus = 503 }
     func acceptSave() { lock.lock(); defer { lock.unlock() }; saveStatus = 200 }
     func loseCommittedSaveReply() { lock.lock(); defer { lock.unlock() }; loseSaveReply = true }
@@ -457,7 +455,7 @@ extension PushPreferenceRecoveryTests {
         XCTAssertEqual(manager.confirmed?.tasksAllowed, true)
         draft.taskFailure = true
         draft.taskSuccess = true
-        http.revokeTaskAccess()
+        http.demote()
         await manager.reconcile()
         XCTAssertEqual(manager.confirmed?.tasksAllowed, false)
         await manager.savePreferences(draft)

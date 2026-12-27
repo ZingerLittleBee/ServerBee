@@ -490,14 +490,6 @@ fn unlock_to_public(r: &crate::service::ip_quality::UnlockResultDto) -> PublicUn
 // Per-endpoint queries
 // ---------------------------------------------------------------------------
 
-pub async fn list_servers(
-    db: &DatabaseConnection,
-    agent_manager: &crate::service::agent_manager::AgentManager,
-) -> Result<Vec<PublicServerSummary>, AppError> {
-    let (scope, servers) = resolve_scope_with_servers(db).await?;
-    list_servers_with_resolved(db, agent_manager, &scope, servers).await
-}
-
 pub(crate) async fn list_servers_with_resolved(
     db: &DatabaseConnection,
     agent_manager: &crate::service::agent_manager::AgentManager,
@@ -573,21 +565,6 @@ pub(crate) async fn list_servers_with_resolved(
     Ok(out)
 }
 
-pub async fn get_server_detail(
-    db: &DatabaseConnection,
-    agent_manager: &crate::service::agent_manager::AgentManager,
-    id: &str,
-) -> Result<PublicServerDetail, AppError> {
-    let (scope, mut servers) = resolve_scope_with_servers(db).await?;
-    if !scope.contains(id) {
-        return Err(AppError::NotFound("server".into()));
-    }
-    let srv = servers
-        .remove(id)
-        .ok_or_else(|| AppError::NotFound("server".into()))?;
-    get_server_detail_for_model(db, agent_manager, srv).await
-}
-
 pub(crate) async fn get_server_detail_for_model(
     db: &DatabaseConnection,
     agent_manager: &crate::service::agent_manager::AgentManager,
@@ -647,18 +624,6 @@ pub(crate) async fn get_server_detail_for_model(
     })
 }
 
-pub async fn get_server_metrics(
-    db: &DatabaseConnection,
-    id: &str,
-    range: PublicMetricsRangeQuery,
-) -> Result<Vec<PublicMetricsPoint>, AppError> {
-    let scope = resolve_scope(db).await?;
-    if !scope.contains(id) {
-        return Err(AppError::NotFound("server".into()));
-    }
-    get_server_metrics_unchecked(db, id, range).await
-}
-
 pub(crate) async fn get_server_metrics_unchecked(
     db: &DatabaseConnection,
     id: &str,
@@ -691,26 +656,6 @@ pub(crate) async fn get_server_metrics_unchecked(
         .collect())
 }
 
-pub async fn get_server_uptime_daily(
-    db: &DatabaseConnection,
-    id: &str,
-) -> Result<Vec<UptimeDailyEntry>, AppError> {
-    let scope = resolve_scope(db).await?;
-    if !scope.contains(id) {
-        return Err(AppError::NotFound("server".into()));
-    }
-    UptimeService::get_daily_filled(db, id, 90).await
-}
-
-pub async fn network_overview(
-    db: &DatabaseConnection,
-    agent_manager: &crate::service::agent_manager::AgentManager,
-    config: &crate::config::NetworkProbeConfig,
-) -> Result<PublicNetworkOverview, AppError> {
-    let scope = resolve_scope(db).await?;
-    network_overview_with_scope(db, agent_manager, config, &scope).await
-}
-
 pub(crate) async fn network_overview_with_scope(
     db: &DatabaseConnection,
     agent_manager: &crate::service::agent_manager::AgentManager,
@@ -727,19 +672,6 @@ pub(crate) async fn network_overview_with_scope(
         .filter(|s| scope_set.contains(s.server_id.as_str()))
         .collect();
     Ok(PublicNetworkOverview { servers })
-}
-
-pub async fn network_server_detail(
-    db: &DatabaseConnection,
-    agent_manager: &crate::service::agent_manager::AgentManager,
-    config: &crate::config::NetworkProbeConfig,
-    id: &str,
-) -> Result<PublicNetworkServerDetail, AppError> {
-    let scope = resolve_scope(db).await?;
-    if !scope.contains(id) {
-        return Err(AppError::NotFound("server".into()));
-    }
-    network_server_detail_unchecked(db, agent_manager, config, id).await
 }
 
 pub(crate) async fn network_server_detail_unchecked(
@@ -764,13 +696,6 @@ pub(crate) async fn network_server_detail_unchecked(
             .unwrap_or_default();
 
     Ok(PublicNetworkServerDetail { summary, anomalies })
-}
-
-pub async fn ip_quality_overview(
-    db: &DatabaseConnection,
-) -> Result<PublicIpQualityOverview, AppError> {
-    let scope = resolve_scope(db).await?;
-    ip_quality_overview_with_scope(db, &scope).await
 }
 
 pub(crate) async fn ip_quality_overview_with_scope(
@@ -954,15 +879,6 @@ mod metrics_range_tests {
         let from = t(0);
         let to = t(24 * 30);
         assert_eq!(clamp_public_metrics_from(from, to, "hourly").unwrap(), from);
-    }
-
-    #[test]
-    fn auto_narrow_span_uses_raw_window() {
-        // "auto" with a <=24h span resolves to raw; a 25h+ request is still
-        // capped by the raw window even though "auto" was requested.
-        let from = t(0);
-        let to = t(20); // 20h <= 24h => raw, within cap, unchanged
-        assert_eq!(clamp_public_metrics_from(from, to, "auto").unwrap(), from);
     }
 
     #[test]
@@ -1185,7 +1101,7 @@ mod db_tests {
     }
 
     // ---------------------------------------------------------------------
-    // list_servers
+    // list_servers_with_resolved
     // ---------------------------------------------------------------------
 
     #[tokio::test]
@@ -1194,7 +1110,10 @@ mod db_tests {
         seed_server(&db, "s1", "Server One", false, None).await;
         set_config(&db, true, r#"["s1"]"#, None).await;
         let mgr = make_manager(); // no connection => offline, no report
-        let out = list_servers(&db, &mgr).await.unwrap();
+        let (scope, servers) = resolve_scope_with_servers(&db).await.unwrap();
+        let out = list_servers_with_resolved(&db, &mgr, &scope, servers)
+            .await
+            .unwrap();
         assert_eq!(out.len(), 1);
         let s = &out[0];
         assert_eq!(s.id, "s1");
@@ -1227,7 +1146,10 @@ mod db_tests {
         mgr.add_connection("s1".into(), "Server One".into(), tx, sock());
         mgr.update_report("s1", sample_report());
 
-        let out = list_servers(&db, &mgr).await.unwrap();
+        let (scope, servers) = resolve_scope_with_servers(&db).await.unwrap();
+        let out = list_servers_with_resolved(&db, &mgr, &scope, servers)
+            .await
+            .unwrap();
         assert_eq!(out.len(), 1);
         let s = &out[0];
         assert!(s.online);
@@ -1275,23 +1197,30 @@ mod db_tests {
         .unwrap();
 
         let mgr = make_manager();
-        let out = list_servers(&db, &mgr).await.unwrap();
+        let (scope, servers) = resolve_scope_with_servers(&db).await.unwrap();
+        let out = list_servers_with_resolved(&db, &mgr, &scope, servers)
+            .await
+            .unwrap();
         assert_eq!(out.len(), 1);
         assert!(out[0].in_maintenance, "server should be in maintenance");
     }
 
     // ---------------------------------------------------------------------
-    // get_server_detail
+    // get_server_detail_for_model
     // ---------------------------------------------------------------------
 
     #[tokio::test]
     async fn get_server_detail_offline_omits_runtime_fields() {
         let (db, _tmp) = setup_test_db().await;
         seed_server(&db, "s1", "Server One", false, None).await;
-        set_config(&db, true, r#"["s1"]"#, None).await;
         let mgr = make_manager(); // offline, no report
+        let srv = server::Entity::find_by_id("s1")
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
 
-        let detail = get_server_detail(&db, &mgr, "s1").await.unwrap();
+        let detail = get_server_detail_for_model(&db, &mgr, srv).await.unwrap();
         assert_eq!(detail.summary.id, "s1");
         assert!(!detail.summary.online);
         // Static hardware fields come from the row.
@@ -1322,14 +1251,18 @@ mod db_tests {
         .await
         .unwrap();
         seed_server(&db, "s1", "Server One", false, Some("g1")).await;
-        set_config(&db, true, r#"["s1"]"#, None).await;
 
         let mgr = make_manager();
         let (tx, _rx) = tokio::sync::mpsc::channel(8);
         mgr.add_connection("s1".into(), "Server One".into(), tx, sock());
         mgr.update_report("s1", sample_report());
+        let srv = server::Entity::find_by_id("s1")
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
 
-        let detail = get_server_detail(&db, &mgr, "s1").await.unwrap();
+        let detail = get_server_detail_for_model(&db, &mgr, srv).await.unwrap();
         assert!(detail.summary.online);
         assert_eq!(detail.summary.group_name.as_deref(), Some("Edge"));
         assert_eq!(detail.process_count, Some(88));
@@ -1345,40 +1278,25 @@ mod db_tests {
     }
 
     // ---------------------------------------------------------------------
-    // get_server_metrics
+    // get_server_metrics_unchecked
     // ---------------------------------------------------------------------
 
     #[tokio::test]
     async fn get_server_metrics_inverted_range_is_validation_error() {
         let (db, _tmp) = setup_test_db().await;
         seed_server(&db, "s1", "Server One", false, None).await;
-        set_config(&db, true, r#"["s1"]"#, None).await;
         let now = Utc::now();
         let range = PublicMetricsRangeQuery {
             from: now, // from after to
             to: now - Duration::hours(1),
             interval: "raw".into(),
         };
-        let err = get_server_metrics(&db, "s1", range).await;
+        let err = get_server_metrics_unchecked(&db, "s1", range).await;
         assert!(matches!(err, Err(AppError::Validation(_))));
     }
 
     // ---------------------------------------------------------------------
-    // get_server_uptime_daily
-    // ---------------------------------------------------------------------
-
-    #[tokio::test]
-    async fn get_server_uptime_daily_in_scope_returns_filled_band() {
-        let (db, _tmp) = setup_test_db().await;
-        seed_server(&db, "s1", "Server One", false, None).await;
-        set_config(&db, true, r#"["s1"]"#, None).await;
-        // get_daily_filled returns a 90-entry band even without rows.
-        let band = get_server_uptime_daily(&db, "s1").await.unwrap();
-        assert_eq!(band.len(), 90);
-    }
-
-    // ---------------------------------------------------------------------
-    // ip_quality_overview (redaction)
+    // ip_quality_overview_with_scope (redaction)
     // ---------------------------------------------------------------------
 
     #[tokio::test]
@@ -1431,7 +1349,8 @@ mod db_tests {
         .await
         .unwrap();
 
-        let overview = ip_quality_overview(&db).await.unwrap();
+        let scope = resolve_scope(&db).await.unwrap();
+        let overview = ip_quality_overview_with_scope(&db, &scope).await.unwrap();
         // One entry per in-scope server; no snapshot/results seeded.
         assert_eq!(overview.entries.len(), 1);
         let e = &overview.entries[0];
@@ -1453,7 +1372,8 @@ mod db_tests {
     async fn ip_quality_overview_with_no_live_servers_has_no_entries() {
         let (db, _tmp) = setup_test_db().await;
         set_config(&db, true, "[]", None).await;
-        let overview = ip_quality_overview(&db).await.unwrap();
+        let scope = resolve_scope(&db).await.unwrap();
+        let overview = ip_quality_overview_with_scope(&db, &scope).await.unwrap();
         assert!(overview.entries.is_empty());
     }
 

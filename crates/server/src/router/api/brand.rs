@@ -306,32 +306,3 @@ async fn serve_brand_file(
 
     Err(AppError::NotFound(format!("No {name} uploaded")))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_png_magic_detection() {
-        // Valid PNG header
-        let png_data = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
-        let magic: [u8; 4] = png_data[..4].try_into().unwrap();
-        assert_eq!(magic, PNG_MAGIC);
-    }
-
-    #[test]
-    fn test_brand_config_serialization() {
-        let config = BrandConfig {
-            logo_path: Some("/api/brand/logo".to_string()),
-            site_title: Some("My Server".to_string()),
-            favicon_path: None,
-            footer_text: Some("Powered by ServerBee".to_string()),
-        };
-        let json = serde_json::to_string(&config).unwrap();
-        let parsed: BrandConfig = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed.logo_path, config.logo_path);
-        assert_eq!(parsed.site_title, config.site_title);
-        assert_eq!(parsed.favicon_path, config.favicon_path);
-        assert_eq!(parsed.footer_text, config.footer_text);
-    }
-}

@@ -5,10 +5,9 @@ import { memo } from 'react'
 export interface DateTickerProps {
   currentIndex: number
   labels: string[]
-  visible: boolean
 }
 
-const DateTickerLabel = memo(function DateTickerLabel({ currentIndex, labels }: Omit<DateTickerProps, 'visible'>) {
+export const DateTicker = memo(function DateTicker({ currentIndex, labels }: DateTickerProps) {
   const label = labels[currentIndex] ?? labels[0] ?? ''
 
   return (
@@ -19,14 +18,6 @@ const DateTickerLabel = memo(function DateTickerLabel({ currentIndex, labels }: 
     </div>
   )
 })
-
-export function DateTicker({ currentIndex, labels, visible }: DateTickerProps) {
-  if (!visible || labels.length === 0) {
-    return null
-  }
-
-  return <DateTickerLabel currentIndex={currentIndex} labels={labels} />
-}
 
 DateTicker.displayName = 'DateTicker'
 

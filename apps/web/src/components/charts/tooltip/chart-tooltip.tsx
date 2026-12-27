@@ -3,7 +3,7 @@
 import { motion, useSpring } from 'motion/react'
 import { memo, useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { resolveTooltipBoxMotion, type SpringConfig, useChartConfig } from '../chart-config-context'
+import { DEFAULT_CHART_CONFIG, resolveTooltipBoxMotion, type SpringConfig } from '../chart-config-context'
 import { chartCssVars, type LineConfig, useChart, useChartStable } from '../chart-context'
 import { weekdayDateFmt } from '../chart-formatters'
 import type { IndicatorFadeEdges } from '../indicator-fade'
@@ -131,10 +131,8 @@ const ChartTooltipInner = memo(function ChartTooltipInner({
     containerRef,
     orientation,
     barXAccessor,
-    bandWidth,
-    squareSnap
+    bandWidth
   } = useChart()
-  const { tooltipSpring } = useChartConfig()
 
   const isHorizontal = orientation === 'horizontal'
   const resolvedDateLabels = useMemo(() => {
@@ -153,10 +151,10 @@ const ChartTooltipInner = memo(function ChartTooltipInner({
       return dotSize * dotScale
     }
     const seriesCount = lines.length
-    const gap = squareSnap?.groupGap ?? (seriesCount > 1 ? 4 : 0)
+    const gap = seriesCount > 1 ? 4 : 0
     const squareSize = (bandWidth - gap * (seriesCount - 1)) / seriesCount
     return (squareSize / 2) * dotScale
-  }, [bandWidth, dotScale, dotSize, dotVariant, lines.length, squareSnap?.groupGap])
+  }, [bandWidth, dotScale, dotSize, dotVariant, lines.length])
   const boxMotion = useMemo(() => {
     if (boxSpringConfig) {
       return {
@@ -167,11 +165,11 @@ const ChartTooltipInner = memo(function ChartTooltipInner({
     if (matchCrosshair) {
       return {
         animate: !discreteInteraction,
-        springConfig: springConfig ?? tooltipSpring
+        springConfig: springConfig ?? DEFAULT_CHART_CONFIG.tooltipSpring
       }
     }
     return resolveTooltipBoxMotion(damping)
-  }, [boxSpringConfig, damping, discreteInteraction, matchCrosshair, springConfig, tooltipSpring])
+  }, [boxSpringConfig, damping, discreteInteraction, matchCrosshair, springConfig])
 
   const visible = tooltipData !== null
   const x = tooltipData?.x ?? 0
@@ -384,21 +382,14 @@ function DatePillTrackerInner({
   currentIndex,
   xWithMargin,
   discreteInteraction,
-  springConfig,
-  visible
+  springConfig
 }: DatePillTrackerProps) {
-  const { tooltipSpring } = useChartConfig()
-  const effectiveSpring = springConfig ?? tooltipSpring
+  const effectiveSpring = springConfig ?? DEFAULT_CHART_CONFIG.tooltipSpring
   const animatedX = useSpring(xWithMargin, effectiveSpring)
 
   if (!discreteInteraction) {
     animatedX.set(xWithMargin)
   }
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: we need to jump the animatedX when the visible prop changes
-  useEffect(() => {
-    animatedX.set(xWithMargin)
-  }, [animatedX, visible])
 
   return (
     <motion.div
@@ -409,7 +400,7 @@ function DatePillTrackerInner({
         bottom: 4
       }}
     >
-      <DateTicker currentIndex={currentIndex} labels={labels} visible={visible} />
+      <DateTicker currentIndex={currentIndex} labels={labels} />
     </motion.div>
   )
 }

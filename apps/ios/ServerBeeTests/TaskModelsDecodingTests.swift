@@ -112,12 +112,4 @@ final class TaskModelsDecodingTests: XCTestCase {
         XCTAssertNil(obj?["name"])
         XCTAssertNil(obj?["cron_expression"])
     }
-
-    func test_encode_updateRequest_enabledOnly() throws {
-        let data = try JSONEncoder.snakeCase.encode(UpdateTaskRequest(enabled: false))
-        let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        XCTAssertEqual(obj?["enabled"] as? Bool, false)
-        XCTAssertNil(obj?["command"])
-        XCTAssertNil(obj?["server_ids"])
-    }
 }

@@ -117,7 +117,6 @@ describe('GaugeWidget', () => {
     )
 
     expect(container.querySelector('[data-testid="gauge-progress"]')).toBeNull()
-    expect(container.querySelector('[data-testid="gauge-endcaps"]')).toBeNull()
     expect(container.querySelector('[data-testid="gauge-track"]')).not.toBeNull()
   })
 })

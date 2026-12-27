@@ -439,5 +439,4 @@ mod tests {
         let err = start_conntrack_stream(tx).await.unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Unsupported);
     }
-
 }

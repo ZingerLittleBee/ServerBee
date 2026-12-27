@@ -25,7 +25,6 @@ final class ServersViewModel {
     var debouncedSearchQuery = ""
     var onlineFilter: OnlineFilter = .all
     var isLoading = false
-    var isRefreshing = false
     var errorMessage: String?
     /// Drives authenticated detail and cost readers independently of live updates.
     private(set) var catalogRevision = 0
@@ -146,12 +145,6 @@ final class ServersViewModel {
                 error.localizedDescription
             )
         }
-    }
-
-    func refresh(apiClient: APIClient) async {
-        isRefreshing = true
-        await fetchServers(apiClient: apiClient)
-        isRefreshing = false
     }
 
     /// Overlay REST config onto the (possibly WS-populated) list WITHOUT erasing

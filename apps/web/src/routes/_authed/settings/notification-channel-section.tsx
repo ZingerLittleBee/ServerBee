@@ -52,7 +52,6 @@ type ChannelFormAction =
   | { type: 'prepare-create' }
   | { type: 'remove-recipient'; value: string }
   | { type: 'reset-form' }
-  | { type: 'set-config-fields'; value: Record<string, string> }
   | { type: 'set-delete-channel-id'; value: string | null }
   | { type: 'set-enabled'; value: boolean }
   | { type: 'set-field-patch'; value: Record<string, string> }
@@ -166,8 +165,6 @@ function channelFormReducer(state: ChannelFormState, action: ChannelFormAction):
       return { ...state, toAddresses: state.toAddresses.filter((address) => address !== action.value) }
     case 'reset-form':
       return DEFAULT_CHANNEL_FORM
-    case 'set-config-fields':
-      return { ...state, configFields: action.value }
     case 'set-delete-channel-id':
       return { ...state, deleteChannelId: action.value }
     case 'set-enabled':

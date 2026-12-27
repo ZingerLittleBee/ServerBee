@@ -23,8 +23,7 @@ pub async fn run(state: Arc<AppState>) {
     tracing::info!("Service monitor checker started");
 
     let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_CHECKS));
-    let schedule: Arc<tokio::sync::Mutex<HashMap<String, Instant>>> =
-        Arc::new(tokio::sync::Mutex::new(HashMap::new()));
+    let mut schedule = HashMap::new();
 
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
 
@@ -44,10 +43,7 @@ pub async fn run(state: Arc<AppState>) {
         }
 
         let now = Instant::now();
-        let due_monitors = {
-            let mut sched = schedule.lock().await;
-            select_due_monitors(&monitors, &mut sched, now, Utc::now())
-        };
+        let due_monitors = select_due_monitors(&monitors, &mut schedule, now, Utc::now());
 
         // Dispatch checks with bounded concurrency
         for monitor in due_monitors {

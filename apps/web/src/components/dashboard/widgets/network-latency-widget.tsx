@@ -11,14 +11,12 @@ import { LatencyChart } from '@/components/network/latency-chart'
 import { useNetworkServerSummary } from '@/hooks/use-network-api'
 import { useNetworkChartRecords } from '@/hooks/use-network-chart-records'
 import { CHART_COLORS } from '@/lib/chart-colors'
-import type { ServerMetrics } from '@/lib/server-catalog'
 import { cn } from '@/lib/utils'
 import { widgetRangeLabel } from '@/lib/widget-helpers'
 import type { NetworkLatencyConfig } from '@/lib/widget-types'
 
 interface NetworkLatencyWidgetProps {
   config: NetworkLatencyConfig
-  servers: ServerMetrics[]
 }
 
 export function NetworkLatencyWidget({ config }: NetworkLatencyWidgetProps) {

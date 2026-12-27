@@ -55,7 +55,7 @@ const baseSummary: NetworkServerSummary = {
 describe('NetworkQualityWidget', () => {
   it('renders each target with latency and packet loss', () => {
     summaryMock.mockReturnValue({ data: baseSummary, isLoading: false })
-    render(<NetworkQualityWidget config={{ server_id: 'srv-1' }} servers={[]} />)
+    render(<NetworkQualityWidget config={{ server_id: 'srv-1' }} />)
     expect(screen.getByText('China Telecom')).toBeInTheDocument()
     expect(screen.getByText('International')).toBeInTheDocument()
     expect(screen.getByText('23.1 ms')).toBeInTheDocument()
@@ -63,7 +63,7 @@ describe('NetworkQualityWidget', () => {
 
   it('renders empty state when there are no targets', () => {
     summaryMock.mockReturnValue({ data: { ...baseSummary, targets: [] }, isLoading: false })
-    render(<NetworkQualityWidget config={{ server_id: 'srv-1' }} servers={[]} />)
+    render(<NetworkQualityWidget config={{ server_id: 'srv-1' }} />)
     expect(screen.getByText(NO_DATA_RE)).toBeInTheDocument()
   })
 })
