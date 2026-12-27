@@ -9,6 +9,36 @@ interface TerminalMessage {
   type: string
 }
 
+const BASE64_CHUNK_SIZE = 32_768
+const utf8Encoder = new TextEncoder()
+
+function encodeUtf8Base64(text: string): string {
+  const bytes = utf8Encoder.encode(text)
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += BASE64_CHUNK_SIZE) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + BASE64_CHUNK_SIZE))
+  }
+  return btoa(binary)
+}
+
+function decodeBase64Bytes(base64: string): Uint8Array {
+  const binary = atob(base64)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i)
+  }
+  return bytes
+}
+
+function decodeOutputChunk(base64: string, decoder: TextDecoder): string | null {
+  try {
+    return decoder.decode(decodeBase64Bytes(base64), { stream: true })
+  } catch {
+    console.warn('Terminal WS: invalid base64 data')
+    return null
+  }
+}
+
 export function useTerminalWs(serverId: string) {
   const wsRef = useRef<WebSocket | null>(null)
   const [status, setStatus] = useState<TerminalStatus>('closed')
@@ -38,6 +68,7 @@ export function useTerminalWs(serverId: string) {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
     const url = `${protocol}//${window.location.host}/api/ws/terminal/${serverId}`
     const ws = new WebSocket(url)
+    const utf8Decoder = new TextDecoder('utf-8')
 
     ws.onopen = () => {
       setStatus('connected')
@@ -53,16 +84,15 @@ export function useTerminalWs(serverId: string) {
         return
       }
       switch (msg.type) {
-        case 'output':
+        case 'output': {
           if (typeof msg.data === 'string' && onDataRef.current) {
-            try {
-              const decoded = atob(msg.data)
+            const decoded = decodeOutputChunk(msg.data, utf8Decoder)
+            if (decoded && decoded.length > 0) {
               onDataRef.current(decoded)
-            } catch {
-              console.warn('Terminal WS: invalid base64 data')
             }
           }
           break
+        }
         case 'started':
           break
         case 'error':
@@ -81,6 +111,10 @@ export function useTerminalWs(serverId: string) {
     }
 
     ws.onclose = () => {
+      const trailing = utf8Decoder.decode()
+      if (trailing.length > 0 && onDataRef.current) {
+        onDataRef.current(trailing)
+      }
       setStatus('closed')
     }
 
@@ -95,8 +129,7 @@ export function useTerminalWs(serverId: string) {
 
   const sendInput = useCallback((data: string) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
-      // Encode to base64
-      const encoded = btoa(data)
+      const encoded = encodeUtf8Base64(data)
       wsRef.current.send(JSON.stringify({ type: 'input', data: encoded }))
     }
   }, [])

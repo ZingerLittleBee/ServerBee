@@ -783,9 +783,10 @@ mod tests {
         .await
         .unwrap();
 
-        let state = AppState::new(db.clone(), AppConfig::default())
-            .await
-            .unwrap();
+        let mut config = AppConfig::default();
+        config.ip_quality.risk_provider = "none".to_string();
+        config.ip_quality.risk_provider_fallback = "none".to_string();
+        let state = AppState::new(db.clone(), config).await.unwrap();
         let mut browser_rx = state.browser_tx.subscribe();
 
         // Get the first enabled service to use as the service_id in results

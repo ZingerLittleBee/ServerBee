@@ -143,7 +143,6 @@ impl AgentAuthority {
         }
 
         let server_id = server.id.clone();
-        self.agent_manager.remove_connection(&server_id);
         let now = Utc::now();
         let offer_id = offer.id.clone();
         let mut active_offer: enrollment_offer::ActiveModel = offer.into();
@@ -175,6 +174,9 @@ impl AgentAuthority {
         )
         .await?;
         tx.commit().await.map_err(AppError::from)?;
+        // Keep the lifecycle lock through both commit and runtime fencing.
+        // A failed database transition leaves the authorized socket intact.
+        self.agent_manager.remove_connection(&server_id);
         self.broadcast_authority_state(&server_id, AuthorityStatus::Claimed, None);
 
         Ok(ClaimReceipt {
@@ -212,7 +214,6 @@ impl AgentAuthority {
         let authority_after = match input.mode {
             ReenrollmentMode::Graceful => AuthorityStatus::Claimed,
             ReenrollmentMode::Emergency => {
-                self.agent_manager.remove_connection(&server.id);
                 let mut active: server::ActiveModel = server.clone().into();
                 active.token_hash = Set(None);
                 active.token_prefix = Set(None);
@@ -238,6 +239,9 @@ impl AgentAuthority {
         )
         .await?;
         tx.commit().await.map_err(AppError::from)?;
+        if matches!(input.mode, ReenrollmentMode::Emergency) {
+            self.agent_manager.remove_connection(&server.id);
+        }
         self.broadcast_issued_offer_state(&server.id, authority_after, &issued);
         Ok(issued)
     }
@@ -666,11 +670,11 @@ impl AgentAuthority {
         }
 
         let server_id = server.id.clone();
-        self.agent_manager.remove_connection(&server_id);
         let mode = (before == AuthorityStatus::Claimed).then_some(ReenrollmentMode::Graceful);
         persist_verified_tailscale_knock_tx(&tx, &server, &input, before, mode).await?;
 
         tx.commit().await.map_err(AppError::from)?;
+        self.agent_manager.remove_connection(&server_id);
         self.broadcast_authority_state(&server_id, AuthorityStatus::Claimed, None);
 
         Ok(ClaimReceipt {
@@ -774,9 +778,6 @@ impl AgentAuthority {
             .all(&tx)
             .await?;
         for row in &rows {
-            self.agent_manager.remove_connection(&row.id);
-        }
-        for row in &rows {
             self.record_server_deleted_tx(&tx, row, actor, source)
                 .await?;
         }
@@ -790,6 +791,9 @@ impl AgentAuthority {
         }
         tx.commit().await?;
 
+        for row in &rows {
+            self.agent_manager.remove_connection(&row.id);
+        }
         drop(guards);
         drop(locks);
         for server_id in &existing_ids {
@@ -2037,5 +2041,168 @@ mod tests {
             .expect("count events");
         assert_eq!(offers, 0);
         assert_eq!(events, 2);
+    }
+
+    async fn install_authority_event_failure_trigger(db: &DatabaseConnection) {
+        db.execute_unprepared(
+            "CREATE TRIGGER reject_authority_events BEFORE INSERT ON agent_authority_events \
+             BEGIN SELECT RAISE(ABORT, 'forced authority event failure'); END",
+        )
+        .await
+        .expect("create failure trigger");
+    }
+
+    #[tokio::test]
+    async fn failed_claim_preserves_live_connection() {
+        let fixture = authority_with_unclaimed_server().await;
+        fixture.claim_initial(FIRST_TOKEN).await;
+        let original_connection = fixture.add_connection();
+        let offer = fixture
+            .authority
+            .begin_reenrollment(BeginReenrollment {
+                server_id: fixture.server_id.clone(),
+                mode: ReenrollmentMode::Graceful,
+                actor: user_actor(),
+                source: api_source(),
+                ttl: OfferTtl::default(),
+            })
+            .await
+            .expect("begin graceful re-enrollment");
+        install_authority_event_failure_trigger(&fixture.db).await;
+
+        let result = fixture
+            .authority
+            .claim(ClaimAgent {
+                code: offer.code,
+                proposed_run_token: ProposedRunToken::parse(SECOND_TOKEN).expect("run token"),
+                source: agent_source(),
+                remote_addr: Some("127.0.0.1".to_string()),
+            })
+            .await;
+
+        assert!(matches!(result, Err(ClaimError::Store(_))));
+        assert!(
+            fixture
+                .agent_manager
+                .is_current_connection(fixture.server_id.as_str(), original_connection),
+            "failed durable claim must preserve the live authorized connection"
+        );
+        assert!(
+            AuthService::validate_agent_token(&fixture.db, FIRST_TOKEN)
+                .await
+                .expect("validate token")
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_emergency_reenrollment_preserves_live_connection() {
+        let fixture = authority_with_unclaimed_server().await;
+        fixture.claim_initial(FIRST_TOKEN).await;
+        let original_connection = fixture.add_connection();
+        install_authority_event_failure_trigger(&fixture.db).await;
+
+        let result = fixture
+            .authority
+            .begin_reenrollment(BeginReenrollment {
+                server_id: fixture.server_id.clone(),
+                mode: ReenrollmentMode::Emergency,
+                actor: user_actor(),
+                source: api_source(),
+                ttl: OfferTtl::default(),
+            })
+            .await;
+
+        assert!(matches!(result, Err(ReenrollmentError::Store(_))));
+        assert!(
+            fixture
+                .agent_manager
+                .is_current_connection(fixture.server_id.as_str(), original_connection),
+            "failed durable emergency re-enrollment must preserve the live authorized connection"
+        );
+        assert!(
+            AuthService::validate_agent_token(&fixture.db, FIRST_TOKEN)
+                .await
+                .expect("validate token")
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_tailscale_knock_reenroll_preserves_live_connection() {
+        let fixture = authority_with_unclaimed_server().await;
+        fixture.claim_initial(FIRST_TOKEN).await;
+        let original_connection = fixture.add_connection();
+        let prepared_token = fixture
+            .authority
+            .prepare_tailscale_knock_token(SECOND_TOKEN)
+            .await
+            .expect("prepare knock token");
+        install_authority_event_failure_trigger(&fixture.db).await;
+
+        let result = fixture
+            .authority
+            .admit_verified_tailscale_knock_reenroll(AdmitTailscaleKnock {
+                server_id: fixture.server_id.clone(),
+                prepared_token,
+                metadata: TailscaleServerMetadata {
+                    tailscale_ipv4: Some("100.64.0.10".to_string()),
+                    tailscale_ipv6: None,
+                    tailscale_dns_name: Some("node.tail.ts.net".to_string()),
+                    tailscale_tailnet: Some("tail.ts.net".to_string()),
+                    remote_addr: Some("100.64.0.10".to_string()),
+                },
+                actor: user_actor(),
+                source: api_source(),
+                knock_id: "knock-1".to_string(),
+                expires_at: Utc::now() + Duration::minutes(5),
+            })
+            .await;
+
+        assert!(matches!(result, Err(ClaimError::Store(_))));
+        assert!(
+            fixture
+                .agent_manager
+                .is_current_connection(fixture.server_id.as_str(), original_connection),
+            "failed durable tailscale knock re-enrollment must preserve the live authorized connection"
+        );
+        assert!(
+            AuthService::validate_agent_token(&fixture.db, FIRST_TOKEN)
+                .await
+                .expect("validate token")
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_delete_servers_preserves_live_connection() {
+        let fixture = authority_with_unclaimed_server().await;
+        fixture.claim_initial(FIRST_TOKEN).await;
+        let original_connection = fixture.add_connection();
+        install_authority_event_failure_trigger(&fixture.db).await;
+
+        let result = fixture
+            .authority
+            .delete_servers(
+                std::slice::from_ref(&fixture.server_id),
+                &user_actor(),
+                &api_source(),
+            )
+            .await;
+
+        assert!(result.is_err());
+        assert!(
+            fixture
+                .agent_manager
+                .is_current_connection(fixture.server_id.as_str(), original_connection),
+            "failed durable server deletion must preserve the live authorized connection"
+        );
+        assert!(
+            server::Entity::find_by_id(fixture.server_id.as_str())
+                .one(&fixture.db)
+                .await
+                .expect("read server")
+                .is_some()
+        );
     }
 }

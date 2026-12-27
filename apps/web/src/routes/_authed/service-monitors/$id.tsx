@@ -292,12 +292,10 @@ function toDisplayValue(value: unknown): string {
 
 function DetailItem({ label, value }: { label: string; value: unknown }) {
   return (
-    <PageBody>
-      <div>
-        <dt className="text-muted-foreground text-xs">{label}</dt>
-        <dd className="break-all font-mono text-sm">{toDisplayValue(value)}</dd>
-      </div>
-    </PageBody>
+    <div>
+      <dt className="text-muted-foreground text-xs">{label}</dt>
+      <dd className="break-all font-mono text-sm">{toDisplayValue(value)}</dd>
+    </div>
   )
 }
 
@@ -434,7 +432,7 @@ export function ServiceMonitorDetailPage() {
   const latestDetail = parseMonitorDetail(latestRecord?.detail_json)
 
   return (
-    <div>
+    <PageBody>
       {/* Header */}
       <div className="mb-6">
         <Link
@@ -498,6 +496,6 @@ export function ServiceMonitorDetailPage() {
           <HistoryTable records={records.slice(0, 50)} t={t} />
         </div>
       </div>
-    </div>
+    </PageBody>
   )
 }

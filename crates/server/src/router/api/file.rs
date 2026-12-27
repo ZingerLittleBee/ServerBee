@@ -156,6 +156,93 @@ async fn validate_file_access(state: &AppState, server_id: &str) -> Result<(), A
         .map(|_| ())
 }
 
+/// Extract a safe basename from a Unix or Windows path and build a valid
+/// RFC 6266 `Content-Disposition` header value.
+///
+/// Splits on both `/` and `\` after trimming trailing separators, strips
+/// control characters (including CR/LF/NUL), neutralizes quotes, backslashes,
+/// and semicolons inside the quoted ASCII `filename="..."` parameter so they
+/// cannot inject header parameters, and emits an RFC 5987 `filename*=UTF-8''...`
+/// parameter when the sanitized name contains characters that were sanitized or
+/// are non-ASCII.
+fn content_disposition_for_path(file_path: &str) -> axum::http::HeaderValue {
+    let raw_name = file_path
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("");
+
+    // Strip control characters (C0, DEL, C1) to prevent CRLF injection and
+    // invalid HTTP header values.
+    let cleaned: String = raw_name.chars().filter(|c| !c.is_control()).collect();
+    let cleaned = cleaned.trim();
+    let effective = if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        "download"
+    } else {
+        cleaned
+    };
+
+    // Build an ASCII-only fallback safe inside double quotes.
+    let mut ascii_fallback = String::with_capacity(effective.len());
+    let mut needs_utf8_param = false;
+    for ch in effective.chars() {
+        if ch.is_ascii() {
+            match ch {
+                '"' | '\\' | ';' => {
+                    ascii_fallback.push('_');
+                    needs_utf8_param = true;
+                }
+                c if (0x20..=0x7E).contains(&(c as u8)) => ascii_fallback.push(c),
+                _ => {
+                    ascii_fallback.push('_');
+                    needs_utf8_param = true;
+                }
+            }
+        } else {
+            ascii_fallback.push('_');
+            needs_utf8_param = true;
+        }
+    }
+    if ascii_fallback.is_empty() {
+        ascii_fallback.push_str("download");
+    }
+
+    let header_str = if needs_utf8_param {
+        // RFC 5987 attr-char encoding: ALPHA / DIGIT / ! # $ & + - . ^ _ ` | ~
+        let mut encoded = String::with_capacity(effective.len() * 3);
+        for byte in effective.as_bytes() {
+            let is_attr_char = byte.is_ascii_alphanumeric()
+                || matches!(
+                    byte,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'&'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                );
+            if is_attr_char {
+                encoded.push(*byte as char);
+            } else {
+                use std::fmt::Write;
+                let _ = write!(encoded, "%{byte:02X}");
+            }
+        }
+        format!("attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded}")
+    } else {
+        format!("attachment; filename=\"{ascii_fallback}\"")
+    };
+
+    axum::http::HeaderValue::from_str(&header_str).unwrap_or_else(|_| {
+        axum::http::HeaderValue::from_static("attachment; filename=\"download\"")
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Read handlers
 // ---------------------------------------------------------------------------
@@ -384,24 +471,17 @@ async fn download_file(
     let stream = tokio_util::io::ReaderStream::new(file);
     let body = Body::from_stream(stream);
 
-    // Extract filename from path
-    let filename = info
-        .file_path
-        .rsplit('/')
-        .next()
-        .or_else(|| info.file_path.rsplit('\\').next())
-        .unwrap_or("download");
-
-    let headers = [
-        (
-            axum::http::header::CONTENT_TYPE,
-            "application/octet-stream".to_string(),
-        ),
-        (
-            axum::http::header::CONTENT_DISPOSITION,
-            format!("attachment; filename=\"{filename}\""),
-        ),
-    ];
+    // Build and validate response headers before removing the transfer so
+    // response conversion cannot fail after the temp file is deleted.
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/octet-stream"),
+    );
+    headers.insert(
+        axum::http::header::CONTENT_DISPOSITION,
+        content_disposition_for_path(&info.file_path),
+    );
 
     // Clean up the transfer after starting the download
     // (temp file will be streamed and then the OS can reclaim it)
@@ -1199,4 +1279,136 @@ async fn cancel_transfer(
 
     state.file_transfers.remove(&transfer_id);
     ok(SuccessResponse { success: true })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use crate::test_utils::setup_test_db;
+    use axum::body::to_bytes;
+    use axum::http::StatusCode;
+
+    #[test]
+    fn content_disposition_extracts_unix_and_windows_filenames() {
+        assert_eq!(
+            content_disposition_for_path("/var/log/app.log")
+                .to_str()
+                .unwrap(),
+            r#"attachment; filename="app.log""#
+        );
+        assert_eq!(
+            content_disposition_for_path(r"C:\Users\alice\report.pdf")
+                .to_str()
+                .unwrap(),
+            r#"attachment; filename="report.pdf""#
+        );
+        assert_eq!(
+            content_disposition_for_path("/var/log/app.log/")
+                .to_str()
+                .unwrap(),
+            r#"attachment; filename="app.log""#
+        );
+        assert_eq!(
+            content_disposition_for_path(r"C:\dir\file.bin\")
+                .to_str()
+                .unwrap(),
+            r#"attachment; filename="file.bin""#
+        );
+    }
+
+    #[test]
+    fn content_disposition_falls_back_for_empty_or_root_paths() {
+        for path in ["", "/", "\\", "///", ".", "..", "\r\n"] {
+            assert_eq!(
+                content_disposition_for_path(path).to_str().unwrap(),
+                r#"attachment; filename="download""#,
+                "path={path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn content_disposition_sanitizes_quotes_semicolons_and_crlf() {
+        let hv = content_disposition_for_path("/tmp/evil\"; filename=\"pwn.exe\r\nX-Injected: 1");
+        let s = hv.to_str().expect("must produce valid ASCII HeaderValue");
+        assert!(
+            !s.contains('\r') && !s.contains('\n'),
+            "CRLF must be stripped: {s}"
+        );
+        // Quoted filename parameter must not contain unescaped quotes or semicolons.
+        let rest = s
+            .strip_prefix("attachment; filename=\"")
+            .expect("must start with attachment; filename=\"");
+        let (quoted, after) = rest.split_once('"').expect("closing quote");
+        assert!(
+            !quoted.contains(';'),
+            "semicolon leaked inside quotes: {quoted}"
+        );
+        assert!(
+            after.starts_with("; filename*=UTF-8''"),
+            "unexpected trailing parameters: {after}"
+        );
+        assert!(
+            !after.contains("filename=\"pwn.exe"),
+            "parameter injection occurred: {s}"
+        );
+    }
+
+    #[test]
+    fn content_disposition_encodes_non_ascii_with_rfc5987() {
+        let hv = content_disposition_for_path("/tmp/报告.txt");
+        let s = hv.to_str().expect("must produce valid ASCII HeaderValue");
+        assert_eq!(
+            s,
+            "attachment; filename=\"__.txt\"; filename*=UTF-8''%E6%8A%A5%E5%91%8A.txt"
+        );
+    }
+
+    #[tokio::test]
+    async fn download_file_succeeds_with_crlf_and_windows_path() {
+        let (db, tmp) = setup_test_db().await;
+        let mut config = AppConfig::default();
+        config.server.data_dir = tmp.path().to_str().unwrap().to_string();
+        let state = AppState::new(db, config).await.unwrap();
+
+        let tid = state
+            .file_transfers
+            .create_transfer(
+                "srv-1".into(),
+                "user-1".into(),
+                TransferDirection::Download,
+                "C:\\Users\\alice\\evil\"\r\nX-Bad: 1.bin".into(),
+            )
+            .unwrap();
+        let temp_path = state.file_transfers.temp_file_path(&tid).unwrap();
+        tokio::fs::write(&temp_path, b"hello-bytes").await.unwrap();
+        state.file_transfers.mark_ready(&tid);
+
+        let user = CurrentUser {
+            user_id: "user-1".into(),
+            username: "admin".into(),
+            role: "admin".into(),
+            must_change_password: false,
+        };
+
+        let resp = download_file(State(state), Extension(user), Path(tid))
+            .await
+            .expect("download_file must succeed")
+            .into_response();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let cd = resp
+            .headers()
+            .get(axum::http::header::CONTENT_DISPOSITION)
+            .expect("content-disposition header")
+            .to_str()
+            .expect("valid header string");
+        assert!(
+            !cd.contains("C:\\Users"),
+            "Windows path prefix leaked: {cd}"
+        );
+        assert!(!cd.contains('\r') && !cd.contains('\n'));
+        let body = to_bytes(resp.into_body(), 1024).await.unwrap();
+        assert_eq!(&body[..], b"hello-bytes");
+    }
 }

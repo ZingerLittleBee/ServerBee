@@ -103,8 +103,16 @@ pub struct UpdateServiceMonitor {
     pub target: Option<String>,
     pub interval: Option<i32>,
     pub config_json: Option<serde_json::Value>,
+    #[serde(
+        default,
+        deserialize_with = "super::server::deserialize_optional_nullable"
+    )]
     pub notification_group_id: Option<Option<String>>,
     pub retry_count: Option<i32>,
+    #[serde(
+        default,
+        deserialize_with = "super::server::deserialize_optional_nullable"
+    )]
     pub server_ids_json: Option<Option<Vec<String>>>,
     pub enabled: Option<bool>,
 }
@@ -811,6 +819,40 @@ mod tests {
         let cleared = ServiceMonitorService::update(&db, &created.id, clear_update)
             .await
             .unwrap();
+        assert!(cleared.server_ids_json.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_update_json_null_clears_nullable_fields() {
+        let (db, _tmp) = setup_test_db().await;
+
+        let mut create = sample_create();
+        create.notification_group_id = Some("group-1".to_string());
+        create.server_ids_json = Some(vec!["srv-1".to_string()]);
+        let created = ServiceMonitorService::create(&db, create).await.unwrap();
+        assert_eq!(created.notification_group_id.as_deref(), Some("group-1"));
+        assert!(created.server_ids_json.is_some());
+
+        // Omitting both fields leaves them unchanged (outer None).
+        let noop_input: UpdateServiceMonitor = serde_json::from_str(r#"{}"#).unwrap();
+        assert!(noop_input.notification_group_id.is_none());
+        assert!(noop_input.server_ids_json.is_none());
+        let unchanged = ServiceMonitorService::update(&db, &created.id, noop_input)
+            .await
+            .unwrap();
+        assert_eq!(unchanged.notification_group_id.as_deref(), Some("group-1"));
+        assert!(unchanged.server_ids_json.is_some());
+
+        // Explicit JSON null deserializes as Some(None) and clears both columns to NULL.
+        let clear_input: UpdateServiceMonitor =
+            serde_json::from_str(r#"{"notification_group_id": null, "server_ids_json": null}"#)
+                .unwrap();
+        assert_eq!(clear_input.notification_group_id, Some(None));
+        assert_eq!(clear_input.server_ids_json, Some(None));
+        let cleared = ServiceMonitorService::update(&db, &created.id, clear_input)
+            .await
+            .unwrap();
+        assert!(cleared.notification_group_id.is_none());
         assert!(cleared.server_ids_json.is_none());
     }
 }

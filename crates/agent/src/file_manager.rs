@@ -293,19 +293,48 @@ impl FileManager {
     /// Create a directory and all parent directories.
     pub async fn mkdir(&self, path: &str) -> anyhow::Result<()> {
         // For mkdir, the target path doesn't exist yet, so we find the closest
-        // existing ancestor and validate it is within an allowed root.
+        // existing ancestor, validate it is within an allowed root, and then
+        // append only normal relative components onto the canonical ancestor so
+        // `..` segments after nonexistent components cannot escape root_paths.
         let target = PathBuf::from(path);
 
         let existing_ancestor = find_existing_ancestor(&target)
             .ok_or_else(|| anyhow::anyhow!("Cannot find any existing ancestor for '{}'", path))?;
 
-        let _ancestor_canonical = self.validate_path(
+        let ancestor_canonical = self.validate_path(
             existing_ancestor
                 .to_str()
                 .ok_or_else(|| anyhow::anyhow!("Invalid ancestor path"))?,
         )?;
 
-        tokio::fs::create_dir_all(&target).await?;
+        let suffix = target
+            .strip_prefix(&existing_ancestor)
+            .map_err(|_| anyhow::anyhow!("Invalid target path '{}'", path))?;
+
+        let mut resolved_target = ancestor_canonical;
+        for component in suffix.components() {
+            match component {
+                std::path::Component::Normal(part) => {
+                    resolved_target.push(part);
+                }
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir
+                | std::path::Component::RootDir
+                | std::path::Component::Prefix(_) => {
+                    anyhow::bail!("Path '{}' contains invalid traversal component", path);
+                }
+            }
+        }
+
+        let within_root = self
+            .canonical_roots
+            .iter()
+            .any(|root_canonical| resolved_target.starts_with(root_canonical));
+        if !within_root {
+            anyhow::bail!("Path '{}' is outside allowed root paths", path);
+        }
+
+        tokio::fs::create_dir_all(&resolved_target).await?;
         Ok(())
     }
 
@@ -1547,6 +1576,83 @@ mod tests {
         // create_dir_all on an existing directory is idempotent.
         mgr.mkdir(dir.to_str().unwrap()).await.unwrap();
         assert!(dir.is_dir());
+    }
+
+    #[tokio::test]
+    async fn test_mkdir_rejects_traversal_after_nonexistent_component() {
+        let tmp = TempDir::new().unwrap();
+        let allowed = tmp.path().join("allowed");
+        std::fs::create_dir(&allowed).unwrap();
+        let config = make_config(allowed.to_str().unwrap());
+        let mgr = FileManager::new(config);
+
+        // Regression test for RUST_COMMON_AGENT_1-BUG-001:
+        // `nonexistent` does not exist yet, so find_existing_ancestor walks
+        // back to `allowed` (valid), while raw create_dir_all would create
+        // `nonexistent` and traverse out via `../../escaped_outside`.
+        let escaped = tmp.path().join("escaped_outside");
+        let traversal = format!("{}/nonexistent/../../escaped_outside", allowed.display());
+        let result = mgr.mkdir(&traversal).await;
+        assert!(result.is_err(), "traversal path must be rejected");
+        assert!(
+            !escaped.exists(),
+            "directory outside root_paths must not be created"
+        );
+        assert!(
+            !allowed.join("nonexistent").exists(),
+            "intermediate nonexistent directory must not be created on rejection"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_mkdir_rejects_traversal_via_existing_subdir_outside_root() {
+        let tmp = TempDir::new().unwrap();
+        let allowed = tmp.path().join("allowed");
+        let sub = allowed.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let config = make_config(allowed.to_str().unwrap());
+        let mgr = FileManager::new(config);
+
+        let escaped = tmp.path().join("escaped_from_sub");
+        let traversal = format!("{}/../../escaped_from_sub", sub.display());
+        let result = mgr.mkdir(&traversal).await;
+        assert!(result.is_err());
+        assert!(!escaped.exists());
+    }
+
+    #[tokio::test]
+    async fn test_mkdir_allows_existing_parent_traversal_within_root() {
+        let tmp = TempDir::new().unwrap();
+        let allowed = tmp.path().join("allowed");
+        let sub = allowed.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let config = make_config(allowed.to_str().unwrap());
+        let mgr = FileManager::new(config);
+
+        let path = format!("{}/../sibling", sub.display());
+        mgr.mkdir(&path).await.unwrap();
+        assert!(allowed.join("sibling").is_dir());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_mkdir_rejects_symlink_ancestor_outside_root() {
+        let tmp = TempDir::new().unwrap();
+        let allowed = tmp.path().join("allowed");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&allowed).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let escape_link = allowed.join("escape_link");
+        std::os::unix::fs::symlink(&outside, &escape_link).unwrap();
+
+        let config = make_config(allowed.to_str().unwrap());
+        let mgr = FileManager::new(config);
+
+        let target = escape_link.join("pwned");
+        let result = mgr.mkdir(target.to_str().unwrap()).await;
+        assert!(result.is_err());
+        assert!(!outside.join("pwned").exists());
     }
 
     // ---- rename_path error branches ----

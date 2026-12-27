@@ -247,6 +247,30 @@ describe('useTerminalWs', () => {
       // Verify round-trip
       expect(atob(sentPayload.data)).toBe(input)
     })
+
+    it('UTF-8 encodes non-ASCII input without throwing DOMException', () => {
+      const { result } = renderHook(() => useTerminalWs('s1'))
+
+      act(() => {
+        result.current.connect()
+      })
+      act(() => {
+        MockWebSocket.instances[0].simulateOpen()
+      })
+
+      const input = 'echo 你好 🐝 café\r'
+      expect(() => {
+        act(() => {
+          result.current.sendInput(input)
+        })
+      }).not.toThrow()
+
+      expect(MockWebSocket.instances[0].send).toHaveBeenCalledOnce()
+      const sentPayload = JSON.parse(MockWebSocket.instances[0].send.mock.calls[0][0] as string)
+      const binary = atob(sentPayload.data)
+      const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0))
+      expect(new TextDecoder('utf-8').decode(bytes)).toBe(input)
+    })
   })
 
   describe('sendResize()', () => {
@@ -300,6 +324,36 @@ describe('useTerminalWs', () => {
 
       expect(dataCallback).toHaveBeenCalledOnce()
       expect(dataCallback).toHaveBeenCalledWith('hello')
+    })
+
+    it('decodes multi-byte UTF-8 output cleanly including sequences split across frames', () => {
+      const { result } = renderHook(() => useTerminalWs('s1'))
+      const chunks: string[] = []
+
+      act(() => {
+        result.current.onData((chunk) => chunks.push(chunk))
+        result.current.connect()
+      })
+      act(() => {
+        MockWebSocket.instances[0].simulateOpen()
+      })
+
+      // Full multi-byte UTF-8 string in a single frame.
+      const expected = '中文 🐝 café'
+      const encodedFull = btoa(String.fromCharCode(...new TextEncoder().encode(expected)))
+      act(() => {
+        MockWebSocket.instances[0].simulateMessage({ type: 'output', data: encodedFull })
+      })
+
+      // Multi-byte UTF-8 character '中' (0xE4 0xB8 0xAD) split across two WS frames.
+      const part1 = btoa(String.fromCharCode(0xe4, 0xb8))
+      const part2 = btoa(String.fromCharCode(0xad))
+      act(() => {
+        MockWebSocket.instances[0].simulateMessage({ type: 'output', data: part1 })
+        MockWebSocket.instances[0].simulateMessage({ type: 'output', data: part2 })
+      })
+
+      expect(chunks.join('')).toBe(`${expected}中`)
     })
 
     it('sets error state on "error" message type', () => {

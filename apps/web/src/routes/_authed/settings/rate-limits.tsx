@@ -21,35 +21,14 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { api } from '@/lib/api-client'
+import type { components } from '@/lib/api-types'
 import { formatDateTime } from '@/lib/format'
 
-type RateLimitScope = 'login' | 'register'
-
-interface RateLimitEntry {
-  blocked: boolean
-  count: number
-  ip: string
-  max: number
-  scope: RateLimitScope
-  seconds_remaining: number
-  window_start: string
-}
-
-interface RateLimitListResponse {
-  entries: RateLimitEntry[]
-  login_max: number
-  register_max: number
-  window_minutes: number
-}
-
-interface RateLimitResetRequest {
-  ip?: string
-  scope?: RateLimitScope
-}
-
-interface RateLimitResetResponse {
-  cleared: number
-}
+type RateLimitScope = components['schemas']['RateLimitScope']
+type RateLimitEntry = components['schemas']['RateLimitEntryDto']
+type RateLimitListResponse = components['schemas']['RateLimitListResponse']
+type RateLimitResetRequest = components['schemas']['RateLimitResetRequest']
+type RateLimitResetResponse = components['schemas']['RateLimitResetResponse']
 
 export const Route = createFileRoute('/_authed/settings/rate-limits')({
   component: RateLimitsPage
@@ -78,7 +57,25 @@ function formatTimestamp(iso: string): string {
   return formatDateTime(date)
 }
 
-function RateLimitsPage() {
+function secondsToMinutes(seconds: number): number {
+  return Math.max(1, Math.round(seconds / 60))
+}
+
+function getScopeBadge(
+  scope: RateLimitScope,
+  t: (key: 'rate_limit.scope_login' | 'rate_limit.scope_register') => string
+): { label: string; variant: 'default' | 'outline' | 'secondary' } {
+  switch (scope) {
+    case 'register':
+      return { label: t('rate_limit.scope_register'), variant: 'default' }
+    case 'public':
+      return { label: 'Public', variant: 'secondary' }
+    default:
+      return { label: t('rate_limit.scope_login'), variant: 'outline' }
+  }
+}
+
+export function RateLimitsPage() {
   const { t } = useTranslation(['settings', 'common'])
   const queryClient = useQueryClient()
 
@@ -113,6 +110,8 @@ function RateLimitsPage() {
     }
   }, [data])
 
+  const authWindowMinutes = data ? secondsToMinutes(data.auth_window_seconds) : 15
+
   const handleResetOne = (entry: RateLimitEntry) => {
     resetMutation.mutate({ scope: entry.scope, ip: entry.ip })
   }
@@ -127,14 +126,14 @@ function RateLimitsPage() {
         <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div className="space-y-1">
             <p className="text-muted-foreground text-sm">
-              {t('rate_limit.description', { minutes: data?.window_minutes ?? 15 })}
+              {t('rate_limit.description', { minutes: authWindowMinutes })}
             </p>
             {data && (
               <p className="text-muted-foreground text-xs">
                 {t('rate_limit.limits', {
                   login: data.login_max,
                   register: data.register_max,
-                  minutes: data.window_minutes
+                  minutes: authWindowMinutes
                 })}
               </p>
             )}
@@ -217,41 +216,44 @@ function RateLimitsPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {data.entries.map((entry) => (
-                <TableRow key={`${entry.scope}-${entry.ip}`}>
-                  <TableCell>
-                    <Badge variant={entry.scope === 'register' ? 'default' : 'outline'}>
-                      {entry.scope === 'register' ? t('rate_limit.scope_register') : t('rate_limit.scope_login')}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="font-mono text-xs">{entry.ip}</TableCell>
-                  <TableCell className="tabular-nums">
-                    {entry.count} / {entry.max}
-                  </TableCell>
-                  <TableCell className="text-muted-foreground text-xs">{formatTimestamp(entry.window_start)}</TableCell>
-                  <TableCell className="text-xs tabular-nums">
-                    {formatSecondsRemaining(entry.seconds_remaining)}
-                  </TableCell>
-                  <TableCell>
-                    {entry.blocked ? (
-                      <Badge variant="destructive">{t('rate_limit.status_blocked')}</Badge>
-                    ) : (
-                      <Badge variant="secondary">{t('rate_limit.status_active')}</Badge>
-                    )}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <Button
-                      disabled={resetMutation.isPending}
-                      onClick={() => handleResetOne(entry)}
-                      size="sm"
-                      variant="outline"
-                    >
-                      <ShieldOff className="mr-2 size-4" />
-                      {t('rate_limit.unblock')}
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
+              {data.entries.map((entry) => {
+                const scopeBadge = getScopeBadge(entry.scope, t)
+                return (
+                  <TableRow key={`${entry.scope}-${entry.ip}`}>
+                    <TableCell>
+                      <Badge variant={scopeBadge.variant}>{scopeBadge.label}</Badge>
+                    </TableCell>
+                    <TableCell className="font-mono text-xs">{entry.ip}</TableCell>
+                    <TableCell className="tabular-nums">
+                      {entry.count} / {entry.max}
+                    </TableCell>
+                    <TableCell className="text-muted-foreground text-xs">
+                      {formatTimestamp(entry.window_start)}
+                    </TableCell>
+                    <TableCell className="text-xs tabular-nums">
+                      {formatSecondsRemaining(entry.seconds_remaining)}
+                    </TableCell>
+                    <TableCell>
+                      {entry.blocked ? (
+                        <Badge variant="destructive">{t('rate_limit.status_blocked')}</Badge>
+                      ) : (
+                        <Badge variant="secondary">{t('rate_limit.status_active')}</Badge>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Button
+                        disabled={resetMutation.isPending}
+                        onClick={() => handleResetOne(entry)}
+                        size="sm"
+                        variant="outline"
+                      >
+                        <ShieldOff className="mr-2 size-4" />
+                        {t('rate_limit.unblock')}
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                )
+              })}
             </TableBody>
           </Table>
         )}

@@ -35,11 +35,19 @@ export function decimateTimeSeries<T extends Record<string, unknown>>(
   let previousIndex = 0
 
   for (let i = 0; i < maxPoints - 2; i++) {
-    const rangeStart = Math.floor((i + 1) * bucketSize) + 1
-    const rangeEnd = Math.min(Math.floor((i + 2) * bucketSize) + 1, len - 1)
+    const isLastInterior = i === maxPoints - 3
+    const rangeStart = Math.floor(i * bucketSize) + 1
+    const rangeEnd = isLastInterior ? len - 1 : Math.min(Math.floor((i + 1) * bucketSize) + 1, len - 1)
 
-    const nextRangeStart = Math.floor((i + 2) * bucketSize) + 1
-    const nextRangeEnd = Math.min(Math.floor((i + 3) * bucketSize) + 1, len)
+    const nextRangeStart = rangeEnd
+    let nextRangeEnd: number
+    if (isLastInterior) {
+      nextRangeEnd = len
+    } else if (i + 1 === maxPoints - 3) {
+      nextRangeEnd = len - 1
+    } else {
+      nextRangeEnd = Math.min(Math.floor((i + 2) * bucketSize) + 1, len - 1)
+    }
     const nextCount = Math.max(0, nextRangeEnd - nextRangeStart)
 
     let avgX = len - 1

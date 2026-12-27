@@ -193,7 +193,9 @@ function DnsConfigFields({
   onChange: (c: Record<string, unknown>) => void
   t: (key: string) => string
 }) {
-  const expectedStr = Array.isArray(config.expected_values) ? (config.expected_values as string[]).join('\n') : ''
+  const [rawExpectedValues, setRawExpectedValues] = useState(() =>
+    Array.isArray(config.expected_values) ? (config.expected_values as string[]).join('\n') : ''
+  )
 
   return (
     <div className="space-y-3">
@@ -222,7 +224,9 @@ function DnsConfigFields({
           className="flex min-h-[60px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           id="dns-expected"
           onChange={(e) => {
-            const values = e.target.value.split('\n').flatMap((v) => {
+            const raw = e.target.value
+            setRawExpectedValues(raw)
+            const values = raw.split('\n').flatMap((v) => {
               const value = v.trim()
               return value ? [value] : []
             })
@@ -230,7 +234,7 @@ function DnsConfigFields({
           }}
           placeholder={t('dnsExpectedPlaceholder')}
           rows={3}
-          value={expectedStr}
+          value={rawExpectedValues}
         />
       </div>
       <div className="space-y-1">
@@ -255,9 +259,9 @@ function HttpKeywordConfigFields({
   onChange: (c: Record<string, unknown>) => void
   t: (key: string) => string
 }) {
-  const expectedStatusStr = Array.isArray(config.expected_status)
-    ? (config.expected_status as number[]).join(', ')
-    : '200'
+  const [rawExpectedStatus, setRawExpectedStatus] = useState(() =>
+    Array.isArray(config.expected_status) ? (config.expected_status as number[]).join(', ') : '200'
+  )
 
   return (
     <div className="space-y-3">
@@ -307,14 +311,16 @@ function HttpKeywordConfigFields({
         <Input
           id="http-expected-status"
           onChange={(e) => {
-            const codes = e.target.value
+            const raw = e.target.value
+            setRawExpectedStatus(raw)
+            const codes = raw
               .split(',')
               .map((s) => Number(s.trim()))
-              .filter((n) => n > 0)
+              .filter((n) => Number.isInteger(n) && n > 0)
             onChange({ ...config, expected_status: codes.length > 0 ? codes : [200] })
           }}
           placeholder={t('httpStatusPlaceholder')}
-          value={expectedStatusStr}
+          value={rawExpectedStatus}
         />
       </div>
     </div>

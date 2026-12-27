@@ -1,6 +1,8 @@
 // @vitest-environment node
+import type { InfiniteData } from '@tanstack/react-query'
 import { QueryClient } from '@tanstack/react-query'
 import { describe, expect, it } from 'vitest'
+import type { SecurityEventDto, SecurityEventList } from '@/lib/api-schema'
 import { useUpgradeJobsStore } from '@/stores/upgrade-jobs-store'
 import { handleWsMessage, subscribeBrowserMessage } from './use-servers-ws'
 
@@ -155,5 +157,75 @@ describe('handleWsMessage Agent Authority updates', () => {
       has_token: false,
       online: false
     })
+  })
+})
+
+describe('handleWsMessage security_event updates', () => {
+  const emptyInfinite = (): InfiniteData<SecurityEventList> => ({
+    pageParams: [''],
+    pages: [{ items: [], next_cursor: null }]
+  })
+
+  const makeSecurityEvent = (overrides: Partial<SecurityEventDto> = {}): SecurityEventDto => ({
+    created_at: '2026-12-27T02:00:00.000Z',
+    detector_source: 'sshd',
+    ended_at: '2026-12-27T02:00:00.000Z',
+    event_type: 'ssh_brute_force',
+    evidence: {},
+    first_seen: true,
+    id: 'evt-1',
+    server_id: 'srv-1',
+    severity: 'medium',
+    source_ip: '203.0.113.10',
+    source_port: 2222,
+    started_at: '2026-12-27T01:59:00.000Z',
+    username: 'root',
+    ...overrides
+  })
+
+  it('prepends live security_event only to queries whose active filters match the event', () => {
+    const queryClient = new QueryClient()
+    const event = makeSecurityEvent()
+
+    const matchingKeys = [
+      ['security', 'events', {}],
+      ['security', 'events', { server_id: 'srv-1', limit: 50 }],
+      ['security', 'events', { server_id: 'srv-1', severity: 'medium', event_type: 'ssh_brute_force' }],
+      ['security', 'events', { source_ip: '203.0.113.10' }],
+      ['security', 'events', { since: '2026-12-27T01:00:00.000Z', until: '2026-12-27T03:00:00.000Z' }]
+    ] as const
+
+    const nonMatchingKeys = [
+      ['security', 'events', { server_id: 'srv-2', limit: 50 }],
+      ['security', 'events', { severity: 'critical' }],
+      ['security', 'events', { event_type: 'port_scan' }],
+      ['security', 'events', { source_ip: '198.51.100.5' }],
+      ['security', 'events', { since: '2026-12-27T02:30:00.000Z' }],
+      ['security', 'events', { until: '2026-12-27T01:30:00.000Z' }]
+    ] as const
+
+    for (const key of [...matchingKeys, ...nonMatchingKeys]) {
+      queryClient.setQueryData(key, emptyInfinite())
+    }
+
+    handleWsMessage(
+      {
+        type: 'security_event',
+        server_id: event.server_id,
+        event_id: event.id,
+        event
+      },
+      queryClient
+    )
+
+    for (const key of matchingKeys) {
+      const data = queryClient.getQueryData<InfiniteData<SecurityEventList>>(key)
+      expect(data?.pages[0]?.items.map((item) => item.id)).toEqual(['evt-1'])
+    }
+
+    for (const key of nonMatchingKeys) {
+      const data = queryClient.getQueryData<InfiniteData<SecurityEventList>>(key)
+      expect(data?.pages[0]?.items).toEqual([])
+    }
   })
 })

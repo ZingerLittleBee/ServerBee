@@ -1213,19 +1213,34 @@ impl NetworkProbeService {
         Ok(count)
     }
 
+    /// Aggregate raw network probe records from the previous completed hour
+    /// bucket (`[hour_start, hour_end)`) into hourly summaries.
+    /// Time is truncated to the UTC hour boundary (e.g. at 14:37, aggregates
+    /// 13:00–14:00), matching `RecordService::aggregate_hourly`.
     pub async fn aggregate_hourly(db: &DatabaseConnection) -> Result<u64, AppError> {
-        let now = Utc::now();
-        let one_hour_ago = now - Duration::hours(1);
+        Self::aggregate_hourly_at(db, Utc::now()).await
+    }
+
+    async fn aggregate_hourly_at(
+        db: &DatabaseConnection,
+        now: DateTime<Utc>,
+    ) -> Result<u64, AppError> {
+        use chrono::DurationRound;
+
+        let hour_end = now
+            .duration_trunc(Duration::hours(1))
+            .map_err(|e| AppError::Internal(format!("Time truncation failed: {e}")))?;
+        let hour_start = hour_end - Duration::hours(1);
 
         let sql = "INSERT INTO network_probe_record_hourly \
                    (server_id, target_id, avg_latency, min_latency, max_latency, avg_packet_loss, sample_count, hour) \
                    SELECT server_id, target_id, \
                           AVG(avg_latency), MIN(min_latency), MAX(max_latency), \
                           AVG(packet_loss), COUNT(*), \
-                          strftime('%Y-%m-%dT%H:00:00+00:00', timestamp) AS hour_bucket \
+                          ? \
                    FROM network_probe_record \
                    WHERE timestamp >= ? AND timestamp < ? \
-                   GROUP BY server_id, target_id, hour_bucket \
+                   GROUP BY server_id, target_id \
                    ON CONFLICT (server_id, target_id, hour) DO UPDATE SET \
                    avg_latency = excluded.avg_latency, \
                    min_latency = excluded.min_latency, \
@@ -1236,7 +1251,7 @@ impl NetworkProbeService {
         let stmt = Statement::from_sql_and_values(
             DatabaseBackend::Sqlite,
             sql,
-            vec![one_hour_ago.into(), now.into()],
+            vec![hour_start.into(), hour_start.into(), hour_end.into()],
         );
         let result = db.execute(stmt).await?;
         Ok(result.rows_affected())
@@ -2538,16 +2553,19 @@ mod tests {
 
     #[tokio::test]
     async fn test_aggregate_hourly_groups_and_averages() {
-        // Records within the last hour are grouped by (server,target,hour) and
-        // averaged; min/max reduce correctly; sample_count reflects the group size.
+        // Records within the previous completed hour are grouped by (server,target)
+        // and averaged; min/max reduce correctly; sample_count reflects the group size.
+        use chrono::DurationRound;
+
         let (db, _tmp) = setup_test_db().await;
         insert_test_server(&db, "srv-agg", "Agg Server").await;
 
-        let now = Utc::now();
-        // Use an identical timestamp for both records so they are guaranteed to
-        // land in the same hour bucket regardless of the current wall-clock
-        // minute, while still sitting inside the last-hour aggregation window.
-        let record_ts = now - Duration::minutes(2);
+        let prev_hour_start = Utc::now()
+            .duration_trunc(Duration::hours(1))
+            .expect("duration_trunc should succeed")
+            - Duration::hours(1);
+        let t1 = prev_hour_start + Duration::minutes(10);
+        let t2 = prev_hour_start + Duration::minutes(50);
 
         network_probe_record::ActiveModel {
             id: NotSet,
@@ -2559,7 +2577,7 @@ mod tests {
             packet_loss: Set(0.0),
             packet_sent: Set(10),
             packet_received: Set(10),
-            timestamp: Set(record_ts),
+            timestamp: Set(t1),
         }
         .insert(&db)
         .await
@@ -2574,7 +2592,7 @@ mod tests {
             packet_loss: Set(0.4),
             packet_sent: Set(10),
             packet_received: Set(6),
-            timestamp: Set(record_ts),
+            timestamp: Set(t2),
         }
         .insert(&db)
         .await
@@ -2588,7 +2606,7 @@ mod tests {
             .all(&db)
             .await
             .unwrap();
-        // Both raw records fall in the same wall-clock hour => one aggregate row.
+        // Both raw records fall in the previous completed hour => one aggregate row.
         let total_samples: i32 = rows.iter().map(|r| r.sample_count).sum();
         assert_eq!(total_samples, 2);
         // avg over [10,20] = 15, min over [5,2] = 2, max over [15,40] = 40.
@@ -2596,6 +2614,7 @@ mod tests {
             .iter()
             .find(|r| r.target_id == "t-agg")
             .expect("aggregate row should exist");
+        assert_eq!(row.hour, prev_hour_start);
         assert!((row.avg_latency.unwrap() - 15.0).abs() < f64::EPSILON);
         assert!((row.min_latency.unwrap() - 2.0).abs() < f64::EPSILON);
         assert!((row.max_latency.unwrap() - 40.0).abs() < f64::EPSILON);
@@ -2606,10 +2625,15 @@ mod tests {
     #[tokio::test]
     async fn test_aggregate_hourly_null_latency_group() {
         // A group where every record has null latency yields avg/min/max = NULL.
+        use chrono::DurationRound;
+
         let (db, _tmp) = setup_test_db().await;
         insert_test_server(&db, "srv-nullagg", "Null Agg Server").await;
 
-        let now = Utc::now();
+        let prev_hour_start = Utc::now()
+            .duration_trunc(Duration::hours(1))
+            .expect("duration_trunc should succeed")
+            - Duration::hours(1);
         network_probe_record::ActiveModel {
             id: NotSet,
             server_id: Set("srv-nullagg".to_string()),
@@ -2620,7 +2644,7 @@ mod tests {
             packet_loss: Set(1.0),
             packet_sent: Set(10),
             packet_received: Set(0),
-            timestamp: Set(now - Duration::minutes(5)),
+            timestamp: Set(prev_hour_start + Duration::minutes(5)),
         }
         .insert(&db)
         .await
@@ -2638,6 +2662,60 @@ mod tests {
         assert!(row.min_latency.is_none());
         assert!(row.max_latency.is_none());
         assert!((row.avg_packet_loss - 1.0).abs() < f64::EPSILON);
+    }
+
+    #[tokio::test]
+    async fn test_aggregate_hourly_does_not_overwrite_completed_hour_with_partial_slice() {
+        // Regression test for RS3-BUG-001: running hourly aggregation at :37 past
+        // the hour must aggregate the complete previous hour [13:00, 14:00) and
+        // ignore in-progress [14:00, 14:37) records; a subsequent tick at 15:37
+        // must aggregate [14:00, 15:00) without clobbering 13:00's completed row.
+        let (db, _tmp) = setup_test_db().await;
+        insert_test_server(&db, "srv-slice", "Slice Server").await;
+
+        let h13 = Utc.with_ymd_and_hms(2026, 5, 10, 13, 0, 0).unwrap();
+        let h14 = Utc.with_ymd_and_hms(2026, 5, 10, 14, 0, 0).unwrap();
+
+        // Two samples in hour 13 (at 13:10 and 13:50) -> full-hour avg = 20.0, count = 2.
+        seed_probe_record(&db, "srv-slice", "t-slice", h13 + Duration::minutes(10), Some(10.0), 0.0).await;
+        seed_probe_record(&db, "srv-slice", "t-slice", h13 + Duration::minutes(50), Some(30.0), 0.0).await;
+        // One sample in hour 14 (at 14:20) -> in-progress at 14:37, completed at 15:37.
+        seed_probe_record(&db, "srv-slice", "t-slice", h14 + Duration::minutes(20), Some(100.0), 0.0).await;
+
+        // First tick at 14:37 -> should aggregate ONLY [13:00, 14:00) with both samples.
+        NetworkProbeService::aggregate_hourly_at(&db, h14 + Duration::minutes(37))
+            .await
+            .unwrap();
+
+        let rows_after_first = network_probe_record_hourly::Entity::find()
+            .filter(network_probe_record_hourly::Column::ServerId.eq("srv-slice"))
+            .order_by_asc(network_probe_record_hourly::Column::Hour)
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(rows_after_first.len(), 1, "in-progress hour 14 must not be aggregated at 14:37");
+        assert_eq!(rows_after_first[0].hour, h13);
+        assert_eq!(rows_after_first[0].sample_count, 2);
+        assert!((rows_after_first[0].avg_latency.unwrap() - 20.0).abs() < f64::EPSILON);
+
+        // Second tick at 15:37 -> should aggregate [14:00, 15:00) without touching hour 13.
+        NetworkProbeService::aggregate_hourly_at(&db, h14 + Duration::hours(1) + Duration::minutes(37))
+            .await
+            .unwrap();
+
+        let rows_after_second = network_probe_record_hourly::Entity::find()
+            .filter(network_probe_record_hourly::Column::ServerId.eq("srv-slice"))
+            .order_by_asc(network_probe_record_hourly::Column::Hour)
+            .all(&db)
+            .await
+            .unwrap();
+        assert_eq!(rows_after_second.len(), 2);
+        assert_eq!(rows_after_second[0].hour, h13);
+        assert_eq!(rows_after_second[0].sample_count, 2);
+        assert!((rows_after_second[0].avg_latency.unwrap() - 20.0).abs() < f64::EPSILON);
+        assert_eq!(rows_after_second[1].hour, h14);
+        assert_eq!(rows_after_second[1].sample_count, 1);
+        assert!((rows_after_second[1].avg_latency.unwrap() - 100.0).abs() < f64::EPSILON);
     }
 
     // -----------------------------------------------------------------------
