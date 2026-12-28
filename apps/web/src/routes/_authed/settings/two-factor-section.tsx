@@ -73,21 +73,6 @@ export function TwoFactorSection() {
     queryFn: () => api.get<TotpStatusResponse>('/api/auth/2fa/status')
   })
 
-  const handleSetup = async () => {
-    if (state.setupPending) {
-      return
-    }
-    dispatch({ type: 'setupStarted' })
-    try {
-      const data = await api.post<TotpSetupResponse>('/api/auth/2fa/setup')
-      dispatch({ type: 'setupSucceeded', data })
-      toast.success(t('security.toast_2fa_setup'))
-    } catch (err) {
-      dispatch({ type: 'setupFailed' })
-      toast.error(err instanceof Error ? err.message : t('common:errors.operation_failed'))
-    }
-  }
-
   const enableMutation = useMutation({
     mutationFn: (code: string) => api.post('/api/auth/2fa/enable', { code }),
     onSuccess: () => {
@@ -112,9 +97,25 @@ export function TwoFactorSection() {
     }
   })
 
+  const handleSetup = async () => {
+    if (state.setupPending) {
+      return
+    }
+    enableMutation.reset()
+    dispatch({ type: 'setupStarted' })
+    try {
+      const data = await api.post<TotpSetupResponse>('/api/auth/2fa/setup')
+      dispatch({ type: 'setupSucceeded', data })
+      toast.success(t('security.toast_2fa_setup'))
+    } catch (err) {
+      dispatch({ type: 'setupFailed' })
+      toast.error(err instanceof Error ? err.message : t('common:errors.operation_failed'))
+    }
+  }
+
   const handleEnable = (e: FormEvent) => {
     e.preventDefault()
-    if (!state.setupData || state.verifyCode.length !== 6) {
+    if (enableMutation.isPending || !state.setupData || state.verifyCode.length !== 6) {
       return
     }
     enableMutation.mutate(state.verifyCode)
@@ -240,7 +241,15 @@ export function TwoFactorSection() {
                 {enableMutation.isPending ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}
                 {t('security.verify_enable')}
               </Button>
-              <Button onClick={() => dispatch({ type: 'cancelSetup' })} type="button" variant="outline">
+              <Button
+                disabled={enableMutation.isPending}
+                onClick={() => {
+                  enableMutation.reset()
+                  dispatch({ type: 'cancelSetup' })
+                }}
+                type="button"
+                variant="outline"
+              >
                 {t('common:cancel')}
               </Button>
             </div>

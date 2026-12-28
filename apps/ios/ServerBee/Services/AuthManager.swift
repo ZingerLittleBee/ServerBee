@@ -27,7 +27,7 @@ final class AuthManager {
     init(refreshCoordinator: RefreshCoordinator = RefreshCoordinator(),
          revocations: PendingSessionRevocations = PendingSessionRevocations(),
          authenticationStorage: any MobileAuthenticationStorage = PrivateMobileAuthenticationStorage(),
-         cleanupSession: URLSession = APIClient.makeCleanupSession()) {
+         cleanupSession: URLSession = APIClient.resolveCleanupSession()) {
         self.refreshCoordinator = refreshCoordinator
         self.revocations = revocations
         self.authenticationStorage = authenticationStorage

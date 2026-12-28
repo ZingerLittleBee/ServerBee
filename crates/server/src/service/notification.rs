@@ -81,6 +81,44 @@ impl Resolve for SsrfNotificationDnsResolver {
     }
 }
 
+/// Shared HTTP client for user-supplied notification targets (Webhook, Bark).
+/// Enforces SSRF DNS checks and disables automatic redirects.
+fn user_supplied_notification_http_client() -> Result<&'static reqwest::Client, AppError> {
+    static NOTIFICATION_HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    NOTIFICATION_HTTP_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(10))
+                .redirect(reqwest::redirect::Policy::none())
+                .dns_resolver(Arc::new(SsrfNotificationDnsResolver))
+                .build()
+                .map_err(|e| format!("HTTP client error: {e}"))
+        })
+        .as_ref()
+        .map_err(|e| AppError::Internal(e.clone()))
+}
+
+/// Shared HTTP client for hardcoded first-party endpoints (`api.telegram.org`,
+/// `api.resend.com`). Uses the default DNS resolver so local proxy settings
+/// such as `HTTPS_PROXY=http://localhost:7890` are not blocked by the SSRF
+/// resolver.
+fn first_party_notification_http_client() -> Result<&'static reqwest::Client, AppError> {
+    static FIRST_PARTY_NOTIFICATION_HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> =
+        OnceLock::new();
+    FIRST_PARTY_NOTIFICATION_HTTP_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(10))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|e| format!("HTTP client error: {e}"))
+        })
+        .as_ref()
+        .map_err(|e| AppError::Internal(e.clone()))
+}
+
 fn find_ssrf_error(err: &(dyn Error + 'static)) -> Option<String> {
     let mut current: Option<&(dyn Error + 'static)> = Some(err);
     while let Some(e) = current {
@@ -99,12 +137,23 @@ fn validate_notification_url(raw: &str) -> Result<reqwest::Url, AppError> {
     let host = url
         .host_str()
         .ok_or_else(|| AppError::Validation("Notification URL has no host".to_string()))?;
-    let clean_host = host.trim_start_matches('[').trim_end_matches(']');
+    let clean_host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
 
-    if clean_host.eq_ignore_ascii_case("localhost") {
+    if clean_host.is_empty() {
         return Err(AppError::Validation(
-            "SSRF guard: target 'localhost' is blocked (loopback not allowed)".to_string(),
+            "Notification URL has no host".to_string(),
         ));
+    }
+
+    if clean_host.eq_ignore_ascii_case("localhost")
+        || clean_host.to_ascii_lowercase().ends_with(".localhost")
+    {
+        return Err(AppError::Validation(format!(
+            "SSRF guard: target '{clean_host}' is blocked (loopback not allowed)"
+        )));
     }
 
     if let Ok(ip) = clean_host.parse::<IpAddr>() {
@@ -527,21 +576,7 @@ impl NotificationService {
         n: &notification::Model,
         ctx: &NotifyContext,
     ) -> Result<(), AppError> {
-        static NOTIFICATION_HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> =
-            OnceLock::new();
         let channel_config = Self::parse_config(&n.notify_type, &n.config_json)?;
-        let client = NOTIFICATION_HTTP_CLIENT
-            .get_or_init(|| {
-                reqwest::Client::builder()
-                    .connect_timeout(Duration::from_secs(5))
-                    .timeout(Duration::from_secs(10))
-                    .redirect(reqwest::redirect::Policy::none())
-                    .dns_resolver(Arc::new(SsrfNotificationDnsResolver))
-                    .build()
-                    .map_err(|e| format!("HTTP client error: {e}"))
-            })
-            .as_ref()
-            .map_err(|e| AppError::Internal(e.clone()))?;
 
         match channel_config {
             ChannelConfig::Webhook {
@@ -550,6 +585,7 @@ impl NotificationService {
                 headers,
                 body_template,
             } => {
+                let client = user_supplied_notification_http_client()?;
                 let parsed_url = validate_notification_url(&url)?;
                 let validated_headers = validate_webhook_headers(&headers)?;
                 let template = body_template.as_deref().unwrap_or(DEFAULT_TEMPLATE);
@@ -597,6 +633,7 @@ impl NotificationService {
                 }
             }
             ChannelConfig::Telegram { bot_token, chat_id } => {
+                let client = first_party_notification_http_client()?;
                 let text = render_telegram_html(ctx);
                 let url = format!("https://api.telegram.org/bot{bot_token}/sendMessage");
                 let resp = client
@@ -634,6 +671,7 @@ impl NotificationService {
                 server_url,
                 device_key,
             } => {
+                let client = user_supplied_notification_http_client()?;
                 let validated_base = validate_notification_url(&server_url)?;
                 let title = format!("[ServerBee] {} {}", ctx.server_name, ctx.event);
                 let body = ctx.render("{{message}}\n时间: {{time}}");
@@ -668,6 +706,7 @@ impl NotificationService {
                 }
             }
             ChannelConfig::Email { from, to } => {
+                let client = first_party_notification_http_client()?;
                 let api_key = config.resend.api_key.trim();
                 if api_key.is_empty() {
                     return Err(AppError::Validation(
@@ -1908,5 +1947,99 @@ mod tests {
         );
         assert!(escaped.contains("prod-&lt;eu&gt;&amp;1"));
         assert!(escaped.contains("CPU &gt; 90% &amp;&amp; load &lt; 5 &lt;script&gt;"));
+    }
+
+    #[test]
+    fn test_validate_notification_url_blocks_localhost_trailing_dot_and_subdomains() {
+        let blocked_urls = [
+            "http://localhost./hook",
+            "http://localhost../hook",
+            "http://LOCALHOST./hook",
+            "http://sub.localhost/hook",
+            "http://a.b.localhost./hook",
+            "http://FOO.LOCALHOST:8080/hook",
+            "http://127.0.0.1./hook",
+            "http://./hook",
+        ];
+        for url in blocked_urls {
+            assert!(
+                matches!(validate_notification_url(url), Err(AppError::Validation(_))),
+                "URL {url} must be rejected at save time"
+            );
+
+            let webhook_json = serde_json::json!({ "url": url }).to_string();
+            assert!(
+                matches!(
+                    NotificationService::parse_config("webhook", &webhook_json),
+                    Err(AppError::Validation(_))
+                ),
+                "webhook config for {url} must be rejected"
+            );
+
+            let bark_json =
+                serde_json::json!({ "server_url": url, "device_key": "devkey" }).to_string();
+            assert!(
+                matches!(
+                    NotificationService::parse_config("bark", &bark_json),
+                    Err(AppError::Validation(_))
+                ),
+                "bark config for {url} must be rejected"
+            );
+        }
+
+        // Non-localhost domains merely containing "localhost" must still be allowed.
+        assert!(validate_notification_url("https://mylocalhost.example.com/hook").is_ok());
+        assert!(validate_notification_url("https://notlocalhost/hook").is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_notification_http_clients_split_ssrf_resolver() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let user_client =
+            user_supplied_notification_http_client().expect("user-supplied HTTP client builds");
+        let first_party_client =
+            first_party_notification_http_client().expect("first-party HTTP client builds");
+        assert!(
+            !std::ptr::eq(user_client, first_party_client),
+            "user-supplied and first-party notification clients must be distinct instances"
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    )
+                    .await;
+            }
+        });
+
+        let localhost_url = format!("http://localhost:{port}/ping");
+
+        // User-supplied client resolves `localhost` through SsrfNotificationDnsResolver and blocks it.
+        let user_err = user_client
+            .get(&localhost_url)
+            .send()
+            .await
+            .expect_err("user-supplied client must reject localhost via SSRF DNS resolver");
+        assert!(
+            find_ssrf_error(&user_err).is_some(),
+            "expected SSRF guard error from user-supplied client, got: {user_err}"
+        );
+
+        // First-party client uses the default resolver so localhost (e.g. local proxy) is not SSRF-blocked.
+        if let Err(err) = first_party_client.get(&localhost_url).send().await {
+            assert!(
+                find_ssrf_error(&err).is_none(),
+                "first-party client must not invoke SsrfNotificationDnsResolver: {err}"
+            );
+        }
+
+        server.abort();
     }
 }

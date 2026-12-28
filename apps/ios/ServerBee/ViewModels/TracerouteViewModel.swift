@@ -54,10 +54,18 @@ final class TracerouteViewModel {
                 "/api/servers/\(serverId)/traceroute",
                 body: TriggerTracerouteRequest(target: trimmed, protocolValue: protocolValue)
             )
-            guard !Task.isCancelled, pollGeneration == generation else { return }
+            guard pollGeneration == generation else { return }
+            if Task.isCancelled {
+                isRunning = false
+                return
+            }
             startPolling(serverId: serverId, requestId: response.requestId, generation: generation, apiClient: apiClient)
         } catch {
-            guard !Task.isCancelled, pollGeneration == generation else { return }
+            guard pollGeneration == generation else { return }
+            if Task.isCancelled || error is CancellationError {
+                isRunning = false
+                return
+            }
             isRunning = false
             errorMessage = friendlyMessage(for: error)
         }

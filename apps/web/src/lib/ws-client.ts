@@ -33,8 +33,12 @@ export class WsClient {
       return
     }
     this._connectionState = state
-    for (const listener of this.connectionStateListeners) {
-      listener(state)
+    for (const listener of [...this.connectionStateListeners]) {
+      try {
+        listener(state)
+      } catch (err) {
+        console.error('[WS] Connection state listener error:', err)
+      }
     }
   }
 

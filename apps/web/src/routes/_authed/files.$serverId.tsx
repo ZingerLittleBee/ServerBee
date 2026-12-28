@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
-import { ArrowLeft, FolderPlus, RefreshCw, Upload } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, FolderPlus, RefreshCw, Upload } from 'lucide-react'
 import { useCallback, useReducer } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -108,8 +108,8 @@ function filesPageReducer(state: FilesPageState, action: FilesPageAction): Files
   }
 }
 
-function FilesPage() {
-  const { t } = useTranslation('file')
+export function FilesPage() {
+  const { t } = useTranslation(['file', 'common'])
   const { serverId } = Route.useParams()
   const { path: currentPath } = Route.useSearch()
   const navigate = useNavigate({ from: Route.fullPath })
@@ -118,10 +118,18 @@ function FilesPage() {
   const isAdmin = user?.role === 'admin'
   const [state, dispatch] = useReducer(filesPageReducer, INITIAL_FILES_PAGE_STATE)
 
-  const { data: server } = useServer(serverId)
+  const {
+    data: server,
+    error: serverError,
+    isError: isServerError,
+    isFetching: isServerFetching,
+    isLoading: isServerLoading,
+    refetch: refetchServer
+  } = useServer(serverId)
   const fileDisabled =
     !!server && !getEffectiveCapabilityEnabled(server.effective_capabilities, server.capabilities, CAP_FILE)
-  const { data: entries, isLoading, isError, error: listError } = useFileList(serverId, currentPath, !fileDisabled)
+  const canAccessFiles = Boolean(server) && !fileDisabled
+  const { data: entries, isLoading, isError, error: listError } = useFileList(serverId, currentPath, canAccessFiles)
   const deleteMutation = useFileDeleteMutation(serverId)
   const downloadMutation = useStartDownloadMutation(serverId)
 
@@ -197,6 +205,102 @@ function FilesPage() {
     [t]
   )
 
+  const renderBody = () => {
+    if (fileDisabled) {
+      return <CapabilityDisabledNotice />
+    }
+    if (isServerError && !server) {
+      return (
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center" role="alert">
+          <AlertTriangle aria-hidden="true" className="size-8 text-destructive" />
+          <p className="max-w-md text-destructive text-sm">
+            {getErrorMessage(serverError, t('common:errors.data_load_failed'))}
+          </p>
+          <Button
+            disabled={isServerFetching}
+            onClick={() => {
+              Promise.resolve(refetchServer?.()).catch(() => undefined)
+            }}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            {t('common:retry', { defaultValue: 'Retry' })}
+          </Button>
+        </div>
+      )
+    }
+    if (isServerLoading && !server) {
+      return (
+        <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-muted-foreground text-sm">
+          {t('common:loading')}
+        </div>
+      )
+    }
+    return (
+      <>
+        {/* Breadcrumb + Actions */}
+        <div className="flex flex-col gap-2 border-b px-3 py-2 sm:flex-row sm:items-center sm:px-4 sm:py-1.5">
+          <FileBreadcrumb onNavigate={handleNavigate} path={currentPath} />
+          <div className="flex flex-wrap gap-1 sm:ml-auto">
+            {isAdmin && (
+              <Button
+                aria-label={t('upload')}
+                onClick={() => dispatch({ type: 'setUploadOpen', value: true })}
+                size="sm"
+                variant="outline"
+              >
+                <Upload className="size-3.5" />
+                <span className="hidden sm:inline">{t('upload')}</span>
+              </Button>
+            )}
+            {isAdmin && (
+              <Button
+                aria-label={t('new_folder')}
+                onClick={() => dispatch({ type: 'setMkdirOpen', value: true })}
+                size="sm"
+                variant="outline"
+              >
+                <FolderPlus className="size-3.5" />
+                <span className="hidden sm:inline">{t('new_folder')}</span>
+              </Button>
+            )}
+            <Button
+              aria-label={t('refresh')}
+              onClick={handleRefresh}
+              size="icon-sm"
+              title={t('refresh')}
+              variant="ghost"
+            >
+              <RefreshCw className="size-3.5" />
+            </Button>
+          </div>
+        </div>
+
+        {/* Main content: file list + preview */}
+        <div className="flex min-h-0 flex-1">
+          {/* File list panel */}
+          <div className="w-full min-w-0 border-r md:w-[45%]">
+            <FileBrowser
+              entries={entries}
+              error={isError ? getErrorMessage(listError, t('load_error')) : undefined}
+              isLoading={isLoading}
+              onContextMenu={handleContextMenu}
+              onFileSelect={handleFileSelect}
+              onNavigate={handleNavigate}
+              parentPath={parentPath}
+            />
+          </div>
+
+          {/* Preview/Editor panel - hidden on small screens */}
+          <div className="hidden min-w-0 flex-1 md:block">
+            <FilePreview entry={state.selectedFile} readOnly={!isAdmin} serverId={serverId} />
+          </div>
+        </div>
+      </>
+    )
+  }
+
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {/* Header */}
@@ -211,70 +315,7 @@ function FilesPage() {
         <span className="text-muted-foreground text-xs sm:text-sm">{serverId.slice(0, 8)}...</span>
       </div>
 
-      {fileDisabled ? (
-        <CapabilityDisabledNotice />
-      ) : (
-        <>
-          {/* Breadcrumb + Actions */}
-          <div className="flex flex-col gap-2 border-b px-3 py-2 sm:flex-row sm:items-center sm:px-4 sm:py-1.5">
-            <FileBreadcrumb onNavigate={handleNavigate} path={currentPath} />
-            <div className="flex flex-wrap gap-1 sm:ml-auto">
-              {isAdmin && (
-                <Button
-                  aria-label={t('upload')}
-                  onClick={() => dispatch({ type: 'setUploadOpen', value: true })}
-                  size="sm"
-                  variant="outline"
-                >
-                  <Upload className="size-3.5" />
-                  <span className="hidden sm:inline">{t('upload')}</span>
-                </Button>
-              )}
-              {isAdmin && (
-                <Button
-                  aria-label={t('new_folder')}
-                  onClick={() => dispatch({ type: 'setMkdirOpen', value: true })}
-                  size="sm"
-                  variant="outline"
-                >
-                  <FolderPlus className="size-3.5" />
-                  <span className="hidden sm:inline">{t('new_folder')}</span>
-                </Button>
-              )}
-              <Button
-                aria-label={t('refresh')}
-                onClick={handleRefresh}
-                size="icon-sm"
-                title={t('refresh')}
-                variant="ghost"
-              >
-                <RefreshCw className="size-3.5" />
-              </Button>
-            </div>
-          </div>
-
-          {/* Main content: file list + preview */}
-          <div className="flex min-h-0 flex-1">
-            {/* File list panel */}
-            <div className="w-full min-w-0 border-r md:w-[45%]">
-              <FileBrowser
-                entries={entries}
-                error={isError ? getErrorMessage(listError, t('load_error')) : undefined}
-                isLoading={isLoading}
-                onContextMenu={handleContextMenu}
-                onFileSelect={handleFileSelect}
-                onNavigate={handleNavigate}
-                parentPath={parentPath}
-              />
-            </div>
-
-            {/* Preview/Editor panel - hidden on small screens */}
-            <div className="hidden min-w-0 flex-1 md:block">
-              <FilePreview entry={state.selectedFile} readOnly={!isAdmin} serverId={serverId} />
-            </div>
-          </div>
-        </>
-      )}
+      {renderBody()}
 
       {/* Mobile preview overlay */}
       {state.selectedFile && (

@@ -139,4 +139,34 @@ describe('WsClient', () => {
       errorSpy.mockRestore()
     }
   })
+
+  it('isolates throwing connection-state listeners on disconnect and still schedules reconnect', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const ws = new WsClient('/api/ws/test')
+      const boom = new Error('disconnect listener failure')
+      const l1 = vi.fn((state: string) => {
+        if (state === 'disconnected') {
+          throw boom
+        }
+      })
+      const l2 = vi.fn()
+      ws.onConnectionStateChange(l1)
+      ws.onConnectionStateChange(l2)
+
+      // Transition to connected first so disconnect triggers setConnectionState('disconnected')
+      MockWebSocket.instances[0].simulateOpen()
+      MockWebSocket.instances[0].simulateClose()
+
+      expect(l1).toHaveBeenCalledWith('disconnected')
+      expect(l2).toHaveBeenCalledWith('disconnected')
+      expect(errorSpy).toHaveBeenCalledWith('[WS] Connection state listener error:', boom)
+
+      expect(MockWebSocket.instances.length).toBe(1)
+      vi.advanceTimersByTime(1500)
+      expect(MockWebSocket.instances.length).toBe(2)
+    } finally {
+      errorSpy.mockRestore()
+    }
+  })
 })

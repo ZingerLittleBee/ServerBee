@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use chrono::Utc;
 use oauth2::basic::BasicClient;
 use oauth2::{AuthUrl, ClientId, ClientSecret, EndpointNotSet, EndpointSet, RedirectUrl, TokenUrl};
@@ -168,55 +170,101 @@ impl OAuthService {
         let random_password = AuthService::generate_session_token();
         let password_hash = AuthService::hash_password_async(&random_password).await?;
 
-        let txn = db.begin().await?;
+        let mut attempt = 0usize;
+        loop {
+            let txn = db.begin().await?;
 
-        // Re-check inside the transaction in case a concurrent login already
-        // linked this provider identity while we were hashing the password.
-        if let Some(user) = find_linked_user(&txn, provider, &info.provider_user_id).await? {
-            txn.commit().await?;
+            // Re-check inside the transaction in case a concurrent login already
+            // linked this provider identity while we were hashing the password
+            // or retrying after a race.
+            if let Some(user) = find_linked_user(&txn, provider, &info.provider_user_id).await? {
+                let _ = txn.rollback().await;
+                return Ok(user);
+            }
+
+            let username = generate_oauth_username(&txn, provider, info).await?;
+            let now = Utc::now();
+            let new_user = user::ActiveModel {
+                id: Set(Uuid::new_v4().to_string()),
+                username: Set(username),
+                password_hash: Set(password_hash.clone()),
+                role: Set("member".to_string()),
+                totp_secret: Set(None),
+                must_change_password: Set(false),
+                password_changed_at: Set(None),
+                created_at: Set(now),
+                updated_at: Set(now),
+            };
+            let user = match new_user.insert(&txn).await {
+                Ok(user) => user,
+                Err(err) => {
+                    let retryable = is_unique_constraint_err(&err) || is_transient_lock_err(&err);
+                    let _ = txn.rollback().await;
+                    if retryable {
+                        if let Some(existing_user) =
+                            find_linked_user(db, provider, &info.provider_user_id).await?
+                        {
+                            return Ok(existing_user);
+                        }
+                        if attempt + 1 < MAX_OAUTH_USER_CREATE_ATTEMPTS {
+                            attempt += 1;
+                            tokio::time::sleep(Duration::from_millis(10 * (attempt as u64).min(5)))
+                                .await;
+                            continue;
+                        }
+                    }
+                    return Err(err.into());
+                }
+            };
+
+            // Link OAuth account atomically in the same transaction so a failure
+            // rolls back the newly inserted user instead of leaving an orphan row.
+            let account = oauth_account::ActiveModel {
+                id: Set(Uuid::new_v4().to_string()),
+                user_id: Set(user.id.clone()),
+                provider: Set(provider.to_string()),
+                provider_user_id: Set(info.provider_user_id.clone()),
+                email: Set(info.email.clone()),
+                display_name: Set(info.display_name.clone()),
+                created_at: Set(now),
+            };
+            if let Err(err) = account.insert(&txn).await {
+                let is_unique = is_unique_constraint_err(&err);
+                let is_lock = is_transient_lock_err(&err);
+                let _ = txn.rollback().await;
+                if (is_unique || is_lock)
+                    && let Some(existing_user) =
+                        find_linked_user(db, provider, &info.provider_user_id).await?
+                {
+                    return Ok(existing_user);
+                }
+                if is_lock && attempt + 1 < MAX_OAUTH_USER_CREATE_ATTEMPTS {
+                    attempt += 1;
+                    tokio::time::sleep(Duration::from_millis(10 * (attempt as u64).min(5))).await;
+                    continue;
+                }
+                return Err(err.into());
+            }
+
+            if let Err(err) = txn.commit().await {
+                if is_transient_lock_err(&err) {
+                    if let Some(existing_user) =
+                        find_linked_user(db, provider, &info.provider_user_id).await?
+                    {
+                        return Ok(existing_user);
+                    }
+                    if attempt + 1 < MAX_OAUTH_USER_CREATE_ATTEMPTS {
+                        attempt += 1;
+                        tokio::time::sleep(Duration::from_millis(10 * (attempt as u64).min(5)))
+                            .await;
+                        continue;
+                    }
+                }
+                return Err(err.into());
+            }
+
             return Ok(user);
         }
-
-        let username = generate_oauth_username(&txn, provider, info).await?;
-        let now = Utc::now();
-        let new_user = user::ActiveModel {
-            id: Set(Uuid::new_v4().to_string()),
-            username: Set(username),
-            password_hash: Set(password_hash),
-            role: Set("member".to_string()),
-            totp_secret: Set(None),
-            must_change_password: Set(false),
-            password_changed_at: Set(None),
-            created_at: Set(now),
-            updated_at: Set(now),
-        };
-        let user = new_user.insert(&txn).await?;
-
-        // Link OAuth account atomically in the same transaction so a failure
-        // rolls back the newly inserted user instead of leaving an orphan row.
-        let account = oauth_account::ActiveModel {
-            id: Set(Uuid::new_v4().to_string()),
-            user_id: Set(user.id.clone()),
-            provider: Set(provider.to_string()),
-            provider_user_id: Set(info.provider_user_id.clone()),
-            email: Set(info.email.clone()),
-            display_name: Set(info.display_name.clone()),
-            created_at: Set(now),
-        };
-        if let Err(err) = account.insert(&txn).await {
-            let is_unique = matches!(err.sql_err(), Some(SqlErr::UniqueConstraintViolation(_)));
-            drop(txn);
-            if is_unique
-                && let Some(existing_user) =
-                    find_linked_user(db, provider, &info.provider_user_id).await?
-            {
-                return Ok(existing_user);
-            }
-            return Err(err.into());
-        }
-
-        txn.commit().await?;
-        Ok(user)
     }
 
     /// List OAuth accounts for a user.
@@ -246,6 +294,20 @@ impl OAuthService {
         }
         Ok(())
     }
+}
+
+const MAX_OAUTH_USER_CREATE_ATTEMPTS: usize = 10;
+
+fn is_unique_constraint_err(err: &DbErr) -> bool {
+    matches!(err.sql_err(), Some(SqlErr::UniqueConstraintViolation(_)))
+}
+
+fn is_transient_lock_err(err: &DbErr) -> bool {
+    let lower = err.to_string().to_ascii_lowercase();
+    lower.contains("database is locked")
+        || lower.contains("database table is locked")
+        || lower.contains("sqlite_busy")
+        || lower.contains("sqlite_locked")
 }
 
 async fn find_linked_user<C: ConnectionTrait>(
@@ -842,5 +904,112 @@ mod tests {
         assert_eq!(user_a.id, user_b.id);
         assert_eq!(user::Entity::find().count(&db).await.unwrap(), 1);
         assert_eq!(oauth_account::Entity::find().count(&db).await.unwrap(), 1);
+    }
+
+    // Multiple parallel tasks logging in with the same (provider, provider_user_id)
+    // across pooled SQLite connections must all resolve cleanly to a single user.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn find_or_create_user_multi_task_same_identity_race_succeeds() {
+        use std::sync::Arc;
+        use tokio::sync::Barrier;
+
+        let (db, _tmp) = setup_test_db().await;
+        let concurrency = 4;
+        let barrier = Arc::new(Barrier::new(concurrency));
+        let mut handles = Vec::with_capacity(concurrency);
+
+        for _ in 0..concurrency {
+            let db = db.clone();
+            let barrier = Arc::clone(&barrier);
+            handles.push(tokio::spawn(async move {
+                let info = user_info("race-multi-42", Some("multi@example.com"), Some("Multi"));
+                barrier.wait().await;
+                OAuthService::find_or_create_user(&db, PROVIDER_GITHUB, &info, true).await
+            }));
+        }
+
+        let mut user_ids = Vec::with_capacity(concurrency);
+        for handle in handles {
+            let user = handle
+                .await
+                .expect("spawned task should not panic")
+                .expect("concurrent OAuth login for same identity must succeed");
+            user_ids.push(user.id);
+        }
+
+        let first_id = &user_ids[0];
+        assert!(
+            user_ids.iter().all(|id| id == first_id),
+            "all concurrent logins must resolve to the same user id: {user_ids:?}"
+        );
+        assert_eq!(user::Entity::find().count(&db).await.unwrap(), 1);
+        assert_eq!(oauth_account::Entity::find().count(&db).await.unwrap(), 1);
+    }
+
+    // Multiple parallel first-time logins for distinct provider accounts that share
+    // the same display_name must retry past SQLite lock / username UNIQUE collisions
+    // and each create a distinct user and linked OAuth account.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn find_or_create_user_concurrent_colliding_usernames_succeeds() {
+        use std::collections::HashSet;
+        use std::sync::Arc;
+        use tokio::sync::Barrier;
+
+        let (db, _tmp) = setup_test_db().await;
+        let concurrency = 4;
+        let barrier = Arc::new(Barrier::new(concurrency));
+        let mut handles = Vec::with_capacity(concurrency);
+
+        for idx in 0..concurrency {
+            let db = db.clone();
+            let barrier = Arc::clone(&barrier);
+            handles.push(tokio::spawn(async move {
+                let info = user_info(
+                    &format!("collide-{idx}"),
+                    Some(&format!("user{idx}@example.com")),
+                    Some("SharedName"),
+                );
+                barrier.wait().await;
+                OAuthService::find_or_create_user(&db, PROVIDER_GITHUB, &info, true).await
+            }));
+        }
+
+        let mut user_ids = HashSet::with_capacity(concurrency);
+        let mut usernames = HashSet::with_capacity(concurrency);
+        for handle in handles {
+            let user = handle
+                .await
+                .expect("spawned task should not panic")
+                .expect("concurrent OAuth login with colliding username must succeed");
+            user_ids.insert(user.id);
+            usernames.insert(user.username);
+        }
+
+        assert_eq!(user_ids.len(), concurrency);
+        assert_eq!(usernames.len(), concurrency);
+        assert_eq!(
+            user::Entity::find().count(&db).await.unwrap(),
+            concurrency as u64
+        );
+        assert_eq!(
+            oauth_account::Entity::find().count(&db).await.unwrap(),
+            concurrency as u64
+        );
+    }
+
+    #[test]
+    fn transient_lock_error_classifier_matches_sqlite_busy_and_locked() {
+        assert!(is_transient_lock_err(&DbErr::Custom(
+            "error returned from database: (code: 5) database is locked".to_string()
+        )));
+        assert!(is_transient_lock_err(&DbErr::Custom(
+            "SQLITE_BUSY: database is locked".to_string()
+        )));
+        assert!(is_transient_lock_err(&DbErr::Custom(
+            "database table is locked".to_string()
+        )));
+        assert!(!is_transient_lock_err(&DbErr::Custom(
+            "simulated link failure".to_string()
+        )));
     }
 }

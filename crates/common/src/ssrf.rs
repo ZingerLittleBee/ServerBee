@@ -192,12 +192,14 @@ fn validate_global_addrs(host: &str, addrs: Vec<SocketAddr>) -> Result<Vec<Socke
 /// connect to.
 ///
 /// Unlike [`is_global_addr`], this intentionally ALLOWS RFC1918 private ranges
-/// (10/8, 172.16/12, 192.168/16) and IPv6 ULA (fc00::/7) so operators can
-/// legitimately monitor internal/LAN hosts. It still blocks the addresses that
-/// have no business being a monitoring target and are the real SSRF prizes:
-/// loopback, link-local (incl. the cloud-metadata 169.254.169.254), unspecified,
-/// multicast, reserved (incl. broadcast), benchmarking, the NAT64 well-known
-/// prefix, and the IPv4-mapped/-compatible IPv6 forms of any of those.
+/// (10/8, 172.16/12, 192.168/16), IPv6 ULA (fc00::/7), and `198.18.0.0/15`
+/// (used by Fake-IP TUN proxies such as Clash/Mihomo/sing-box/Surge) so
+/// operators can legitimately monitor internal/LAN hosts and run on Fake-IP
+/// hosts. It still blocks the addresses that have no business being a
+/// monitoring target and are the real SSRF prizes: loopback, link-local (incl.
+/// the cloud-metadata 169.254.169.254), unspecified, multicast, reserved
+/// (incl. broadcast), the NAT64 well-known prefix, and the
+/// IPv4-mapped/-compatible IPv6 forms of any of those.
 pub fn is_monitor_safe_addr(addr: IpAddr) -> bool {
     match addr {
         IpAddr::V4(v4) => {
@@ -215,11 +217,8 @@ pub fn is_monitor_safe_addr(addr: IpAddr) -> bool {
             if octets[0] >= 240 {
                 return false;
             }
-            // Benchmarking (RFC 2544): 198.18.0.0/15.
-            if octets[0] == 198 && (octets[1] & 0xfe) == 18 {
-                return false;
-            }
-            // RFC1918 private ranges are intentionally ALLOWED for internal monitoring.
+            // RFC1918 private ranges and 198.18.0.0/15 (used by Fake-IP TUN
+            // proxies like Clash/Mihomo/sing-box/Surge) are intentionally ALLOWED.
             true
         }
         IpAddr::V6(v6) => {
@@ -757,14 +756,17 @@ mod tests {
     }
 
     #[test]
-    fn monitor_safe_blocks_multicast_reserved_and_benchmarking() {
+    fn monitor_safe_blocks_multicast_and_reserved_allows_fake_ip() {
         assert!(!is_monitor_safe_addr("224.0.0.1".parse().unwrap()));
         assert!(!is_monitor_safe_addr("239.255.255.250".parse().unwrap()));
         assert!(!is_monitor_safe_addr("240.0.0.1".parse().unwrap()));
-        assert!(!is_monitor_safe_addr("198.18.0.1".parse().unwrap()));
-        assert!(!is_monitor_safe_addr("198.19.0.1".parse().unwrap()));
         assert!(!is_monitor_safe_addr("ff02::1".parse().unwrap()));
         assert!(!is_monitor_safe_addr("::ffff:224.0.0.1".parse().unwrap()));
+        // 198.18.0.0/15 is rejected by is_global_addr, but allowed by
+        // is_monitor_safe_addr so Fake-IP TUN proxies (Clash/Mihomo/sing-box) work.
+        assert!(is_monitor_safe_addr("198.18.0.1".parse().unwrap()));
+        assert!(is_monitor_safe_addr("198.19.255.254".parse().unwrap()));
+        assert!(is_monitor_safe_addr("::ffff:198.18.0.1".parse().unwrap()));
         assert!(is_monitor_safe_addr("198.20.0.1".parse().unwrap()));
     }
 
