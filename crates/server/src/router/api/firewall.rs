@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::entity::block_list;
 use crate::error::{ApiResponse, AppError, ok};
 use crate::middleware::auth::CurrentUser;
-use crate::service::alert::{ORIGIN_AUTO, ORIGIN_MANUAL};
+use crate::service::alert::{ORIGIN_AUTO, ORIGIN_MANUAL, VALID_COVER_TYPES};
 use crate::service::audit::AuditService;
 use crate::service::db_error::is_unique_violation;
 use crate::service::firewall::FirewallService;
@@ -219,6 +219,16 @@ async fn get_block(
     ok(BlockListItem::from(row))
 }
 
+fn validate_cover_type(cover_type: &str) -> Result<(), AppError> {
+    if VALID_COVER_TYPES.contains(&cover_type) {
+        Ok(())
+    } else {
+        Err(AppError::Validation(format!(
+            "Invalid cover_type '{cover_type}': must be one of 'all', 'include', 'exclude'"
+        )))
+    }
+}
+
 #[utoipa::path(
     post,
     path = "/api/firewall/blocks",
@@ -228,6 +238,7 @@ async fn get_block(
         (status = 200, description = "Created", body = BlockListItem),
         (status = 409, description = "Guardrail rejected or duplicate target"),
         (status = 403, description = "Forbidden — admin only"),
+        (status = 422, description = "Invalid cover_type"),
     ),
     security(("session_cookie" = []), ("api_key" = []), ("bearer_token" = []))
 )]
@@ -236,6 +247,7 @@ async fn create_block(
     Extension(current_user): Extension<CurrentUser>,
     Json(req): Json<CreateBlockReq>,
 ) -> Result<Json<ApiResponse<BlockListItem>>, AppError> {
+    validate_cover_type(&req.cover_type)?;
     let (target, family) = FirewallService::canonicalize_target(&req.target)?;
 
     let dynamic_allow = state.firewall.collect_dynamic_allow().await;
@@ -404,5 +416,58 @@ mod tests {
             decode_cursor("not-a-cursor"),
             Err(AppError::BadRequest(_))
         ));
+    }
+
+    #[test]
+    fn validate_cover_type_accepts_known_values() {
+        assert!(validate_cover_type("all").is_ok());
+        assert!(validate_cover_type("include").is_ok());
+        assert!(validate_cover_type("exclude").is_ok());
+    }
+
+    #[test]
+    fn validate_cover_type_rejects_typos_and_unknown_values() {
+        for bad in ["included", "excluded", "ALL", "", "some", "none"] {
+            let err = validate_cover_type(bad).expect_err("must reject invalid cover_type");
+            assert!(
+                matches!(err, AppError::Validation(_)),
+                "expected Validation error for {bad:?}, got {err:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn create_block_rejects_invalid_cover_type_without_persisting() {
+        use crate::config::AppConfig;
+        use crate::test_utils::setup_test_db;
+
+        let (db, tmp) = setup_test_db().await;
+        let mut config = AppConfig::default();
+        config.server.data_dir = tmp.path().to_str().unwrap().to_string();
+        let state = AppState::new(db.clone(), config).await.unwrap();
+
+        let user = CurrentUser {
+            user_id: "admin-1".into(),
+            username: "admin".into(),
+            role: "admin".into(),
+            must_change_password: false,
+        };
+        let req = CreateBlockReq {
+            target: "203.0.113.42".into(),
+            cover_type: "included".into(),
+            server_ids: Some(vec!["srv-1".into()]),
+            comment: Some("typo test".into()),
+        };
+
+        let err = create_block(State(state), Extension(user), Json(req))
+            .await
+            .expect_err("typo cover_type must be rejected");
+        assert!(matches!(err, AppError::Validation(_)));
+
+        let rows = block_list::Entity::find().all(&db).await.unwrap();
+        assert!(
+            rows.is_empty(),
+            "rejected cover_type must not insert a block_list row"
+        );
     }
 }

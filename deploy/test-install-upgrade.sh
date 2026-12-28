@@ -1142,6 +1142,148 @@ test_parser_reports_missing_values_and_extra_arguments() (
     [ "$rc" -ne 0 ] || fail "extra positional argument was accepted"
 )
 
+test_caps_include_tailscale_and_match_constants() (
+    set_caps_from_cli none
+    none_args=$(compute_cap_cli_args)
+    case " ${none_args} " in
+        *' --deny-cap tailscale '*) ;;
+        *) fail "--caps none did not emit --deny-cap tailscale (got: ${none_args})" ;;
+    esac
+
+    set_caps_from_cli tailscale
+    assert_eq "$AGENT_CAPS_SELECTED" "tailscale"
+    ts_args=$(compute_cap_cli_args)
+    case " ${ts_args} " in
+        *' --deny-cap tailscale '*|*' --allow-cap tailscale '*)
+            fail "--caps tailscale emitted unexpected tailscale cap arg: ${ts_args}" ;;
+    esac
+
+    set_caps_from_cli default
+    case ",${AGENT_CAPS_SELECTED}," in
+        *,tailscale,*) ;;
+        *) fail "--caps default omitted tailscale (got: ${AGENT_CAPS_SELECTED})" ;;
+    esac
+    assert_eq "$(compute_cap_cli_args)" ""
+
+    assert_eq "$(cap_risk tailscale)" "low"
+    LANG_CODE=en
+    [ -n "$(cap_desc tailscale)" ] || fail "cap_desc tailscale was empty for en"
+    LANG_CODE=zh
+    [ -n "$(cap_desc tailscale)" ] || fail "cap_desc tailscale was empty for zh"
+
+    # Cross-check every CapabilityKey in crates/common/src/constants.rs against install.sh.
+    constants_file="${SCRIPT_DIR}/../crates/common/src/constants.rs"
+    rust_keys=$(awk '
+        /pub const ALL_CAPABILITIES:/ { in_caps=1; next }
+        in_caps && /^\];/ { exit }
+        in_caps && /key: "/ {
+            line = $0
+            sub(/.*key: "/, "", line)
+            sub(/".*/, "", line)
+            print line
+        }
+    ' "$constants_file")
+    [ -n "$rust_keys" ] || fail "could not parse ALL_CAPABILITIES keys from constants.rs"
+    for key in $rust_keys; do
+        cap_is_valid "$key" || fail "install.sh is missing capability key '${key}' from constants.rs"
+        LANG_CODE=en
+        [ -n "$(cap_desc "$key")" ] || fail "install.sh cap_desc(en) missing for '${key}'"
+        LANG_CODE=zh
+        [ -n "$(cap_desc "$key")" ] || fail "install.sh cap_desc(zh) missing for '${key}'"
+    done
+)
+
+test_binary_install_stages_inside_install_dir_not_tmp() (
+    for comp in server agent; do
+        setup_case "binary-install-staging-${comp}"
+        rm -f "${INSTALL_DIR}/serverbee-agent" "${INSTALL_DIR}/serverbee-server"
+        CONFIG_DIR="${CASE_DIR}/etc"
+        DATA_DIR="${CASE_DIR}/data"
+        META_FILE="${CONFIG_DIR}/.install-meta"
+        SERVER_URL="https://monitor.example.com"
+        ENROLLMENT_CODE="test-code"
+        INIT=none
+        DEST_LOG="${CASE_DIR}/download-dest.log"
+
+        get_latest_version() { echo "v1.0.0-beta.1"; }
+        download_verified() {
+            printf '%s\n' "$2" > "$DEST_LOG"
+            cp "$TEST_CANDIDATE" "$2"
+        }
+        svc_install_server() { :; }
+        svc_install_agent() { :; }
+        install_cli() { :; }
+        meta_write() { :; }
+        verify_server_install_or_exit() { :; }
+        verify_agent_install_or_exit() { :; }
+        print_server_result() { :; }
+        print_agent_result() { :; }
+
+        if [ "$comp" = server ]; then
+            install_binary_server >/dev/null
+        else
+            install_binary_agent >/dev/null
+        fi
+
+        dl_dest=$(cat "$DEST_LOG")
+        case "$dl_dest" in
+            "${INSTALL_DIR}/.serverbee-${comp}.install."*) ;;
+            *) fail "install_binary_${comp} downloaded to unsafe path: ${dl_dest}" ;;
+        esac
+        [ -x "${INSTALL_DIR}/serverbee-${comp}" ] \
+            || fail "install_binary_${comp} did not install an executable binary"
+        mode=$(LC_ALL=C ls -l "${INSTALL_DIR}/serverbee-${comp}" | cut -c 1-10)
+        assert_eq "$mode" "-rwxr-xr-x"
+        [ ! -e "$dl_dest" ] \
+            || fail "install_binary_${comp} left staged file behind: ${dl_dest}"
+    done
+)
+
+test_write_caddyfile_avoids_predictable_tmp_and_preserves_mode() (
+    setup_case caddyfile-safe-tmp
+    CADDY_CONFIG_DIR="${CASE_DIR}/caddy"
+    CADDYFILE="${CADDY_CONFIG_DIR}/Caddyfile"
+    DOMAIN="monitor.example.com"
+    EMAIL="ops@example.com"
+    MKTEMP_LOG="${CASE_DIR}/mktemp.log"
+    mkdir -p "$CADDY_CONFIG_DIR"
+    : > "$MKTEMP_LOG"
+
+    # Existing Caddyfile with another site and an old block for DOMAIN.
+    printf '%s\n' \
+        'other.example.com {' \
+        '    respond "ok"' \
+        '}' \
+        '' \
+        'monitor.example.com {' \
+        '    reverse_proxy 127.0.0.1:9999' \
+        '}' > "$CADDYFILE"
+    chmod 644 "$CADDYFILE"
+
+    mktemp() {
+        printf '%s\n' "$1" >> "$MKTEMP_LOG"
+        command mktemp "$@"
+    }
+
+    write_caddyfile >/dev/null
+
+    stage_count=$(grep -Fc "${CADDY_CONFIG_DIR}/.Caddyfile.tmp.XXXXXX" "$MKTEMP_LOG")
+    assert_eq "$stage_count" 2
+    grep -Fq 'email ops@example.com' "$CADDYFILE" \
+        || fail "write_caddyfile did not insert email block"
+    grep -Fq 'reverse_proxy 127.0.0.1:9527' "$CADDYFILE" \
+        || fail "write_caddyfile did not replace domain block"
+    if grep -Fq '127.0.0.1:9999' "$CADDYFILE"; then
+        fail "write_caddyfile left old upstream in replaced domain block"
+    fi
+    grep -Fq 'other.example.com {' "$CADDYFILE" \
+        || fail "write_caddyfile clobbered unrelated site block"
+    mode=$(LC_ALL=C ls -l "$CADDYFILE" | cut -c 1-10)
+    assert_eq "$mode" "-rw-r--r--"
+    leftover=$(find "$CADDY_CONFIG_DIR" -name '.Caddyfile.tmp.*' -o -name 'Caddyfile.tmp.*')
+    assert_eq "$leftover" ""
+)
+
 test_successful_upgrade
 test_probe_mismatch_preserves_current_binary
 test_server_candidate_probe_requires_exact_version
@@ -1192,4 +1334,7 @@ test_status_dashboard_uses_domain_cache_and_avoids_dead_loopback_url
 test_server_uninstall_clears_domain_cache_without_purge
 test_help_and_version_do_not_require_root
 test_parser_reports_missing_values_and_extra_arguments
+test_caps_include_tailscale_and_match_constants
+test_binary_install_stages_inside_install_dir_not_tmp
+test_write_caddyfile_avoids_predictable_tmp_and_preserves_mode
 printf 'PASS: install upgrade transaction tests\n'

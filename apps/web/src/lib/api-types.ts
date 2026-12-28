@@ -3227,8 +3227,36 @@ export interface components {
             bytes_out: number;
             date: string;
         };
-        DashboardWithWidgets: components["schemas"]["Model"] & {
-            widgets: components["schemas"]["Model"][];
+        Dashboard: {
+            created_at: string;
+            id: string;
+            is_default: boolean;
+            name: string;
+            /** Format: int32 */
+            sort_order: number;
+            updated_at: string;
+        };
+        DashboardWidget: {
+            config_json: string;
+            created_at: string;
+            dashboard_id: string;
+            /** Format: int32 */
+            grid_h: number;
+            /** Format: int32 */
+            grid_w: number;
+            /** Format: int32 */
+            grid_x: number;
+            /** Format: int32 */
+            grid_y: number;
+            id: string;
+            module_id?: string | null;
+            /** Format: int32 */
+            sort_order: number;
+            title?: string | null;
+            widget_type: string;
+        };
+        DashboardWithWidgets: components["schemas"]["Dashboard"] & {
+            widgets: components["schemas"]["DashboardWidget"][];
         };
         /** @enum {string} */
         DeadlineOrigin: "confirmed" | "projected" | "frozen";
@@ -3569,25 +3597,6 @@ export interface components {
             id: string;
             role: string;
             username: string;
-        };
-        Model: {
-            config_json: string;
-            created_at: string;
-            dashboard_id: string;
-            /** Format: int32 */
-            grid_h: number;
-            /** Format: int32 */
-            grid_w: number;
-            /** Format: int32 */
-            grid_x: number;
-            /** Format: int32 */
-            grid_y: number;
-            id: string;
-            module_id?: string | null;
-            /** Format: int32 */
-            sort_order: number;
-            title?: string | null;
-            widget_type: string;
         };
         MonitorWithRecord: components["schemas"]["ServiceMonitor"] & {
             latest_record?: null | components["schemas"]["ServiceMonitorRecord"];
@@ -6364,7 +6373,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Model"][];
+                    "application/json": components["schemas"]["Dashboard"][];
                 };
             };
         };
@@ -6388,7 +6397,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Model"];
+                    "application/json": components["schemas"]["Dashboard"];
                 };
             };
         };
@@ -7086,6 +7095,13 @@ export interface operations {
             };
             /** @description Guardrail rejected or duplicate target */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid cover_type */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

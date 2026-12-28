@@ -106,10 +106,15 @@ pub struct InstallQuery {
 
 /// Max accepted module size (1 MiB) — applies to both URL fetch and multipart upload.
 const MAX_MODULE_BYTES: usize = 1_048_576;
+/// Connect timeout for fetching a remote widget module.
+const MODULE_FETCH_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Total request timeout (connect + headers + body stream) for fetching a remote widget module.
+const MODULE_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// SSRF guard: rejects an IP that falls into any reserved / private / loopback /
 /// link-local / multicast / documentation range. Cloud metadata (169.254.169.254),
-/// CGNAT (100.64.0.0/10), and IPv6 ULA/link-local/v4-mapped are explicitly covered.
+/// CGNAT (100.64.0.0/10), this-network (0.0.0.0/8), and IPv6 ULA / link-local /
+/// v4-mapped / v4-compatible / NAT64 are explicitly covered.
 /// Returns `true` only for addresses that we consider safe to dial from the server.
 pub(crate) fn is_public_ip(ip: IpAddr) -> bool {
     match ip {
@@ -130,6 +135,10 @@ fn is_public_ipv4(ip: Ipv4Addr) -> bool {
         return false;
     }
     let [a, b, c, _] = ip.octets();
+    // 0.0.0.0/8 "this network" (RFC 1122 / RFC 6890); is_unspecified() only checks 0.0.0.0
+    if a == 0 {
+        return false;
+    }
     // 100.64.0.0/10 CGNAT
     if a == 100 && (b & 0b1100_0000) == 0b0100_0000 {
         return false;
@@ -166,12 +175,51 @@ fn is_public_ipv6(ip: Ipv6Addr) -> bool {
     if (segments[0] & 0xffc0) == 0xfe80 {
         return false;
     }
-    // ::ffff:0:0/96 IPv4-mapped — check octets 0..=9 are zero and 10..=11 are 0xff
+    // fec0::/10 deprecated site-local
+    if (segments[0] & 0xffc0) == 0xfec0 {
+        return false;
+    }
     let octets = ip.octets();
+    // ::ffff:0:0/96 IPv4-mapped — check octets 0..=9 are zero and 10..=11 are 0xff
     if octets[..10] == [0u8; 10] && octets[10] == 0xff && octets[11] == 0xff {
         // Recurse on the embedded v4 address.
         let v4 = Ipv4Addr::new(octets[12], octets[13], octets[14], octets[15]);
         return is_public_ipv4(v4);
+    }
+    // ::ffff:0:0:0/96 IPv4-translated (RFC 2765)
+    if octets[..8] == [0u8; 8]
+        && octets[8] == 0xff
+        && octets[9] == 0xff
+        && octets[10] == 0
+        && octets[11] == 0
+    {
+        let v4 = Ipv4Addr::new(octets[12], octets[13], octets[14], octets[15]);
+        return is_public_ipv4(v4);
+    }
+    // ::/96 deprecated IPv4-compatible addresses (::a.b.c.d, RFC 4291)
+    if octets[..12] == [0u8; 12] {
+        return false;
+    }
+    // 64:ff9b::/96 NAT64 well-known prefix (RFC 6052) and 64:ff9b:1::/48 local-use NAT64 (RFC 8215)
+    if segments[0] == 0x0064
+        && segments[1] == 0xff9b
+        && (segments[2] == 0x0001
+            || (segments[2] == 0 && segments[3] == 0 && segments[4] == 0 && segments[5] == 0))
+    {
+        return false;
+    }
+    // 2002::/16 6to4 (RFC 3056) embeds IPv4 in octets 2..=5
+    if segments[0] == 0x2002 {
+        let v4 = Ipv4Addr::new(octets[2], octets[3], octets[4], octets[5]);
+        return is_public_ipv4(v4);
+    }
+    // 2001::/32 Teredo (RFC 4380)
+    if segments[0] == 0x2001 && segments[1] == 0x0000 {
+        return false;
+    }
+    // 2001:2::/48 benchmarking (RFC 5180)
+    if segments[0] == 0x2001 && segments[1] == 0x0002 && segments[2] == 0x0000 {
+        return false;
     }
     // 2001:db8::/32 documentation
     if segments[0] == 0x2001 && segments[1] == 0x0db8 {
@@ -184,52 +232,98 @@ fn is_public_ipv6(ip: Ipv6Addr) -> bool {
     true
 }
 
+/// Validated remote module URL along with any DNS-resolved addresses that must
+/// be pinned on the outbound HTTP client to prevent DNS-rebinding TOCTOU.
+#[derive(Debug)]
+struct ValidatedUrl {
+    pinned_domain: Option<(String, Vec<std::net::SocketAddr>)>,
+}
+
 /// Resolves the URL's host to its IP addresses and rejects if ANY resolved
-/// address lives in a reserved range. We bias toward false-negatives (refuse
-/// the fetch) because the cost of a wrong allow is "talked to internal box";
-/// the cost of a wrong reject is "user must self-host the module".
-async fn enforce_url_safety(url: &str) -> Result<(), AppError> {
-    let parsed =
-        url::Url::parse(url).map_err(|e| AppError::BadRequest(format!("bad url: {e}")))?;
+/// address lives in a reserved range. Returns the validated addresses so the
+/// caller can pin them via `reqwest::ClientBuilder::resolve_to_addrs` and avoid
+/// a second DNS resolution. We bias toward false-negatives (refuse the fetch)
+/// because the cost of a wrong allow is "talked to internal box"; the cost of a
+/// wrong reject is "user must self-host the module".
+async fn enforce_url_safety(url: &str) -> Result<ValidatedUrl, AppError> {
+    let parsed = url::Url::parse(url).map_err(|e| AppError::BadRequest(format!("bad url: {e}")))?;
     let scheme = parsed.scheme();
     if scheme != "http" && scheme != "https" {
         return Err(AppError::BadRequest("url must be http(s)".into()));
     }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| AppError::BadRequest("url missing host".into()))?;
     let port = parsed
         .port_or_known_default()
         .ok_or_else(|| AppError::BadRequest("url missing port".into()))?;
 
-    // If the host is a literal IP, check it directly without DNS.
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        if !is_public_ip(ip) {
-            return Err(AppError::BadRequest(
-                "private/loopback/reserved address rejected".into(),
-            ));
+    match parsed.host() {
+        Some(url::Host::Ipv4(v4)) => {
+            if !is_public_ip(IpAddr::V4(v4)) {
+                return Err(AppError::BadRequest(
+                    "private/loopback/reserved address rejected".into(),
+                ));
+            }
+            Ok(ValidatedUrl {
+                pinned_domain: None,
+            })
         }
-        return Ok(());
+        Some(url::Host::Ipv6(v6)) => {
+            if !is_public_ip(IpAddr::V6(v6)) {
+                return Err(AppError::BadRequest(
+                    "private/loopback/reserved address rejected".into(),
+                ));
+            }
+            Ok(ValidatedUrl {
+                pinned_domain: None,
+            })
+        }
+        Some(url::Host::Domain(domain)) => {
+            let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((domain, port))
+                .await
+                .map_err(|e| AppError::BadRequest(format!("dns lookup failed: {e}")))?
+                .collect();
+            if addrs.is_empty() {
+                return Err(AppError::BadRequest("host resolved to no addresses".into()));
+            }
+            for sa in &addrs {
+                if !is_public_ip(sa.ip()) {
+                    return Err(AppError::BadRequest(
+                        "host resolves to private/reserved address".into(),
+                    ));
+                }
+            }
+            Ok(ValidatedUrl {
+                pinned_domain: Some((domain.to_string(), addrs)),
+            })
+        }
+        None => Err(AppError::BadRequest("url missing host".into())),
     }
+}
 
-    let addrs = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|e| AppError::BadRequest(format!("dns lookup failed: {e}")))?;
-    let mut any = false;
-    for sa in addrs {
-        any = true;
-        if !is_public_ip(sa.ip()) {
-            return Err(AppError::BadRequest(
-                "host resolves to private/reserved address".into(),
-            ));
-        }
+fn build_module_fetch_client_with_timeouts(
+    validated: &ValidatedUrl,
+    connect_timeout: std::time::Duration,
+    timeout: std::time::Duration,
+) -> Result<reqwest::Client, AppError> {
+    // Disable redirects: a 3xx Location could re-enter a private address
+    // after the initial public-IP check passed.
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(connect_timeout)
+        .timeout(timeout);
+    if let Some((domain, addrs)) = &validated.pinned_domain {
+        builder = builder.resolve_to_addrs(domain, addrs);
     }
-    if !any {
-        return Err(AppError::BadRequest(
-            "host resolved to no addresses".into(),
-        ));
-    }
-    Ok(())
+    builder
+        .build()
+        .map_err(|e| AppError::Internal(format!("http client: {e}")))
+}
+
+fn build_module_fetch_client(validated: &ValidatedUrl) -> Result<reqwest::Client, AppError> {
+    build_module_fetch_client_with_timeouts(
+        validated,
+        MODULE_FETCH_CONNECT_TIMEOUT,
+        MODULE_FETCH_TIMEOUT,
+    )
 }
 
 #[utoipa::path(
@@ -270,14 +364,8 @@ pub async fn install_widget_module(
     .to_string();
 
     let (bytes, from) = if let Some(url) = q.url {
-        enforce_url_safety(&url).await?;
-
-        // Disable redirects: a 3xx Location could re-enter a private address
-        // after the initial public-IP check passed.
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| AppError::Internal(format!("http client: {e}")))?;
+        let validated = enforce_url_safety(&url).await?;
+        let client = build_module_fetch_client(&validated)?;
         let resp = client
             .get(&url)
             .send()
@@ -329,8 +417,7 @@ pub async fn install_widget_module(
                 break;
             }
         }
-        let bytes =
-            bytes_opt.ok_or_else(|| AppError::BadRequest("missing 'file' part".into()))?;
+        let bytes = bytes_opt.ok_or_else(|| AppError::BadRequest("missing 'file' part".into()))?;
         (
             bytes,
             InstalledFrom::Upload(name_opt.unwrap_or_else(|| "upload.js".into())),
@@ -342,10 +429,9 @@ pub async fn install_widget_module(
     };
 
     if bytes.starts_with(b"PK\x03\x04") {
-        let rows = WidgetModuleService::install_collection_from_zip(
-            &state.db, bytes, from, user_id,
-        )
-        .await?;
+        let rows =
+            WidgetModuleService::install_collection_from_zip(&state.db, bytes, from, user_id)
+                .await?;
         let payload: Vec<serde_json::Value> = rows
             .iter()
             .map(|r| serde_json::json!({ "id": r.id, "version": r.version }))
@@ -372,8 +458,7 @@ pub async fn install_widget_module(
         }
         ok(serde_json::Value::Array(payload))
     } else {
-        let row =
-            WidgetModuleService::install_single_file(&state.db, bytes, from, user_id).await?;
+        let row = WidgetModuleService::install_single_file(&state.db, bytes, from, user_id).await?;
         let detail = serde_json::json!({
             "id": row.id,
             "version": row.version,
@@ -434,6 +519,115 @@ pub async fn uninstall_module(
 
 #[cfg(test)]
 mod tests {
-    
+    use super::*;
 
+    #[test]
+    fn ipv4_this_network_range_rejected() {
+        assert!(!is_public_ip("0.0.0.1".parse().unwrap()));
+        assert!(!is_public_ip("0.1.2.3".parse().unwrap()));
+        assert!(!is_public_ip("0.255.255.255".parse().unwrap()));
+    }
+
+    #[test]
+    fn ipv6_nat64_and_ipv4_compatible_rejected() {
+        // NAT64 well-known 64:ff9b::/96 and local-use 64:ff9b:1::/48
+        assert!(!is_public_ip("64:ff9b::127.0.0.1".parse().unwrap()));
+        assert!(!is_public_ip("64:ff9b::169.254.169.254".parse().unwrap()));
+        assert!(!is_public_ip("64:ff9b::8.8.8.8".parse().unwrap()));
+        assert!(!is_public_ip("64:ff9b:1::1".parse().unwrap()));
+        // IPv4-compatible ::a.b.c.d (deprecated ::/96)
+        assert!(!is_public_ip("::127.0.0.1".parse().unwrap()));
+        assert!(!is_public_ip("::169.254.169.254".parse().unwrap()));
+        assert!(!is_public_ip("::10.0.0.1".parse().unwrap()));
+        assert!(!is_public_ip("::8.8.8.8".parse().unwrap()));
+        // Deprecated site-local, Teredo, and 6to4 wrapping loopback
+        assert!(!is_public_ip("fec0::1".parse().unwrap()));
+        assert!(!is_public_ip("2001:0::1".parse().unwrap()));
+        assert!(!is_public_ip("2002:7f00:0001::1".parse().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn enforce_url_safety_rejects_reserved_ipv4_and_bracketed_ipv6_literals() {
+        for url in [
+            "http://0.1.2.3/widget.js",
+            "http://[::1]:8080/widget.js",
+            "http://[64:ff9b::127.0.0.1]/widget.js",
+            "http://[64:ff9b::169.254.169.254]/widget.js",
+            "http://[::127.0.0.1]/widget.js",
+            "http://[::ffff:0.1.2.3]/widget.js",
+        ] {
+            let err = enforce_url_safety(url)
+                .await
+                .expect_err(&format!("must reject {url}"));
+            assert!(
+                matches!(err, AppError::BadRequest(_)),
+                "expected BadRequest for {url}, got {err:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn build_module_fetch_client_pins_resolved_addrs_without_dns_relookup() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 512];
+            let _ = sock.read(&mut req_buf).await;
+            let body = b"pinned-ok";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+            sock.write_all(body).await.unwrap();
+        });
+
+        // `.invalid` is RFC 2606 reserved and cannot resolve via DNS; the fetch
+        // can only succeed if the client pins the pre-validated SocketAddr.
+        let validated = ValidatedUrl {
+            pinned_domain: Some(("rebinding-test.invalid".to_string(), vec![addr])),
+        };
+        let client = build_module_fetch_client(&validated).unwrap();
+        let resp = client
+            .get(format!(
+                "http://rebinding-test.invalid:{}/w.js",
+                addr.port()
+            ))
+            .send()
+            .await
+            .expect("pinned domain request should connect without DNS re-lookup");
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(resp.text().await.unwrap(), "pinned-ok");
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn build_module_fetch_client_enforces_request_timeout() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _stalling_server = tokio::spawn(async move {
+            // Accept connection and never respond to verify timeout fires.
+            let (_sock, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        });
+
+        let validated = ValidatedUrl {
+            pinned_domain: Some(("slow-host.invalid".to_string(), vec![addr])),
+        };
+        let client = build_module_fetch_client_with_timeouts(
+            &validated,
+            std::time::Duration::from_millis(200),
+            std::time::Duration::from_millis(200),
+        )
+        .unwrap();
+        let err = client
+            .get(format!("http://slow-host.invalid:{}/w.js", addr.port()))
+            .send()
+            .await
+            .expect_err("stalling server must time out");
+        assert!(err.is_timeout(), "expected timeout error, got {err}");
+    }
 }

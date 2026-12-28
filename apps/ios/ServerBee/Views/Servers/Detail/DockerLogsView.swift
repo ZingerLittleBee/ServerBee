@@ -28,7 +28,7 @@ struct DockerLogsView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
-                    viewModel.entries.removeAll()
+                    viewModel.clear()
                 } label: {
                     Label(String(localized: "Clear"), systemImage: "trash")
                 }
@@ -73,21 +73,25 @@ struct DockerLogsView: View {
                             .foregroundStyle(.secondary)
                             .padding()
                     }
-                    ForEach(Array(viewModel.entries.enumerated()), id: \.offset) { index, entry in
+                    ForEach(viewModel.entries) { entry in
                         Text(entry.message)
                             .font(.system(.caption2, design: .monospaced))
                             .foregroundStyle(entry.isError ? Color.serverOffline : Color.primary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .textSelection(.enabled)
-                            .id(index)
                     }
                     Color.clear.frame(height: 1).id(bottomAnchor)
                 }
                 .padding(8)
             }
             .background(Color(.systemBackground))
-            .onChange(of: viewModel.entries.count) { _, _ in
-                if follow {
+            .onChange(of: viewModel.latestEntryId) { _, latestId in
+                if follow, latestId != nil {
+                    withAnimation(.linear(duration: 0.1)) { proxy.scrollTo(bottomAnchor, anchor: .bottom) }
+                }
+            }
+            .onChange(of: follow) { _, isFollowing in
+                if isFollowing, viewModel.latestEntryId != nil {
                     withAnimation(.linear(duration: 0.1)) { proxy.scrollTo(bottomAnchor, anchor: .bottom) }
                 }
             }

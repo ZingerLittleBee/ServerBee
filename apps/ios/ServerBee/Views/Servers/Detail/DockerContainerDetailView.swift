@@ -17,19 +17,36 @@ struct DockerContainerDetailView: View {
     @State private var showRestartConfirm = false
     @State private var showRemoveConfirm = false
 
-    private var isPending: Bool { viewModel.pendingActions.contains(container.id) }
+    /// Live container from `viewModel.containers`, falling back to the initial
+    /// sheet snapshot when unavailable (e.g. before load or while dismissing).
+    var resolvedContainer: DockerContainer {
+        viewModel.containers.first { $0.id == container.id } ?? container
+    }
+
+    /// Live stats for the container from `viewModel.statsById`. Once `viewModel`
+    /// has loaded, a missing entry means the container no longer has stats
+    /// (e.g. after Stop), so stale snapshot stats are dropped.
+    var resolvedStats: DockerContainerStats? {
+        if let live = viewModel.stats(for: resolvedContainer) {
+            return live
+        }
+        return viewModel.hasLoaded ? nil : stats
+    }
+
+    private var isPending: Bool { viewModel.pendingActions.contains(resolvedContainer.id) }
 
     var body: some View {
+        let currentContainer = resolvedContainer
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
-                    metaCard
-                    if let stats, container.isRunning {
-                        statsCard(stats)
+                    metaCard(currentContainer)
+                    if let currentStats = resolvedStats, currentContainer.isRunning {
+                        statsCard(currentStats)
                     }
-                    logsCard
+                    logsCard(currentContainer)
                     if isAdmin {
-                        actionsCard
+                        actionsCard(currentContainer)
                     }
                     if let error = viewModel.actionError {
                         Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -37,17 +54,17 @@ struct DockerContainerDetailView: View {
                             .foregroundStyle(Color.serverOffline)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    if !container.ports.isEmpty {
-                        portsCard
+                    if !currentContainer.ports.isEmpty {
+                        portsCard(currentContainer)
                     }
-                    if !container.labels.isEmpty {
-                        labelsCard
+                    if !currentContainer.labels.isEmpty {
+                        labelsCard(currentContainer)
                     }
                 }
                 .padding()
             }
             .background(Color(.systemGroupedBackground))
-            .navigationTitle(container.displayName)
+            .navigationTitle(currentContainer.displayName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -59,7 +76,7 @@ struct DockerContainerDetailView: View {
 
     // MARK: - Meta
 
-    private var metaCard: some View {
+    private func metaCard(_ container: DockerContainer) -> some View {
         SectionCard {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
@@ -100,7 +117,7 @@ struct DockerContainerDetailView: View {
 
     // MARK: - Logs
 
-    private var logsCard: some View {
+    private func logsCard(_ container: DockerContainer) -> some View {
         SectionCard {
             if isAdmin {
                 NavigationLink {
@@ -125,7 +142,7 @@ struct DockerContainerDetailView: View {
 
     // MARK: - Actions
 
-    private var actionsCard: some View {
+    private func actionsCard(_ container: DockerContainer) -> some View {
         SectionCard(String(localized: "Actions"), systemImage: "bolt") {
             VStack(spacing: 0) {
                 if container.isRunning {
@@ -187,7 +204,7 @@ struct DockerContainerDetailView: View {
     }
 
     private func run(_ action: DockerAction) async {
-        let ok = await viewModel.perform(action, on: container.id, serverId: serverId, apiClient: apiClient)
+        let ok = await viewModel.perform(action, on: resolvedContainer.id, serverId: serverId, apiClient: apiClient)
         if ok, case .remove = action {
             dismiss()
         }
@@ -195,7 +212,7 @@ struct DockerContainerDetailView: View {
 
     // MARK: - Ports / labels
 
-    private var portsCard: some View {
+    private func portsCard(_ container: DockerContainer) -> some View {
         SectionCard(String(localized: "Ports"), systemImage: "point.3.connected.trianglepath.dotted") {
             FlexibleWrap(items: container.ports.map { $0.display.maskingIPs(privacyMode) }) { port in
                 Chip(text: port, color: .networkColor)
@@ -203,7 +220,7 @@ struct DockerContainerDetailView: View {
         }
     }
 
-    private var labelsCard: some View {
+    private func labelsCard(_ container: DockerContainer) -> some View {
         SectionCard(String(localized: "Labels"), systemImage: "tag") {
             VStack(spacing: 6) {
                 ForEach(container.labels.sorted(by: { $0.key < $1.key }), id: \.key) { key, value in

@@ -34,7 +34,6 @@ interface MaintenanceFormState {
 }
 
 type MaintenanceFormAction =
-  | { type: 'reset'; value: MaintenanceFormState }
   | { type: 'setActive'; value: boolean }
   | { type: 'setDescription'; value: string }
   | { type: 'setEndAt'; value: string }
@@ -70,8 +69,6 @@ function maintenanceFormFromItem(item: MaintenanceItem | null): MaintenanceFormS
 
 function maintenanceFormReducer(state: MaintenanceFormState, action: MaintenanceFormAction): MaintenanceFormState {
   switch (action.type) {
-    case 'reset':
-      return action.value
     case 'setActive':
       return { ...state, active: action.value }
     case 'setDescription':
@@ -111,17 +108,41 @@ export function StatusPageMaintenanceFormDialog({
   pending: boolean
   servers: ServerResponse[]
 }) {
-  const { t } = useTranslation('settings')
-  const [state, dispatch] = useReducer(maintenanceFormReducer, EMPTY_MAINTENANCE_FORM)
+  return (
+    <Dialog
+      onOpenChange={(isOpen) => {
+        if (!isOpen) {
+          onClose()
+        }
+      }}
+      open={open}
+    >
+      {open && (
+        <StatusPageMaintenanceFormDialogContent
+          editing={editing}
+          key={editing?.id ?? 'new-maintenance'}
+          onSubmit={onSubmit}
+          pending={pending}
+          servers={servers}
+        />
+      )}
+    </Dialog>
+  )
+}
 
-  const handleOpenChange = (isOpen: boolean) => {
-    if (isOpen) {
-      dispatch({ type: 'reset', value: maintenanceFormFromItem(editing) })
-    }
-    if (!isOpen) {
-      onClose()
-    }
-  }
+function StatusPageMaintenanceFormDialogContent({
+  editing,
+  onSubmit,
+  pending,
+  servers
+}: {
+  editing: MaintenanceItem | null
+  onSubmit: (data: CreateMaintenanceRequest | UpdateMaintenanceRequest, id?: string) => void
+  pending: boolean
+  servers: ServerResponse[]
+}) {
+  const { t } = useTranslation('settings')
+  const [state, dispatch] = useReducer(maintenanceFormReducer, editing, maintenanceFormFromItem)
 
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
@@ -141,97 +162,95 @@ export function StatusPageMaintenanceFormDialog({
   }
 
   return (
-    <Dialog onOpenChange={handleOpenChange} open={open}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle>{editing ? t('maintenance.edit') : t('maintenance.create')}</DialogTitle>
-          <DialogDescription>
-            {editing ? t('maintenance.edit_description') : t('maintenance.create_description')}
-          </DialogDescription>
-        </DialogHeader>
-        <form className="space-y-4" id="maintenance-form" onSubmit={handleSubmit}>
+    <DialogContent className="sm:max-w-lg">
+      <DialogHeader>
+        <DialogTitle>{editing ? t('maintenance.edit') : t('maintenance.create')}</DialogTitle>
+        <DialogDescription>
+          {editing ? t('maintenance.edit_description') : t('maintenance.create_description')}
+        </DialogDescription>
+      </DialogHeader>
+      <form className="space-y-4" id="maintenance-form" onSubmit={handleSubmit}>
+        <div className="space-y-1">
+          <Label htmlFor="mnt-title">{t('maintenance.field_title')}</Label>
+          <Input
+            id="mnt-title"
+            onChange={(e) => dispatch({ type: 'setTitle', value: e.target.value })}
+            placeholder={t('maintenance.placeholder_title')}
+            required
+            value={state.title}
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="mnt-desc">{t('maintenance.field_description')}</Label>
+          <Textarea
+            id="mnt-desc"
+            onChange={(e) => dispatch({ type: 'setDescription', value: e.target.value })}
+            placeholder={t('maintenance.placeholder_description')}
+            rows={2}
+            value={state.description}
+          />
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
           <div className="space-y-1">
-            <Label htmlFor="mnt-title">{t('maintenance.field_title')}</Label>
+            <Label htmlFor="mnt-start">{t('maintenance.field_start')}</Label>
             <Input
-              id="mnt-title"
-              onChange={(e) => dispatch({ type: 'setTitle', value: e.target.value })}
-              placeholder={t('maintenance.placeholder_title')}
+              id="mnt-start"
+              onChange={(e) => dispatch({ type: 'setStartAt', value: e.target.value })}
               required
-              value={state.title}
+              type="datetime-local"
+              value={state.startAt}
             />
           </div>
           <div className="space-y-1">
-            <Label htmlFor="mnt-desc">{t('maintenance.field_description')}</Label>
-            <Textarea
-              id="mnt-desc"
-              onChange={(e) => dispatch({ type: 'setDescription', value: e.target.value })}
-              placeholder={t('maintenance.placeholder_description')}
-              rows={2}
-              value={state.description}
+            <Label htmlFor="mnt-end">{t('maintenance.field_end')}</Label>
+            <Input
+              id="mnt-end"
+              onChange={(e) => dispatch({ type: 'setEndAt', value: e.target.value })}
+              required
+              type="datetime-local"
+              value={state.endAt}
             />
           </div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1">
-              <Label htmlFor="mnt-start">{t('maintenance.field_start')}</Label>
-              <Input
-                id="mnt-start"
-                onChange={(e) => dispatch({ type: 'setStartAt', value: e.target.value })}
-                required
-                type="datetime-local"
-                value={state.startAt}
-              />
+        </div>
+        <div className="flex items-center gap-2">
+          {/* biome-ignore lint/a11y/noLabelWithoutControl: Switch renders as a labelable button element */}
+          <label className="flex items-center gap-2 text-sm">
+            <Switch checked={state.active} onCheckedChange={(value) => dispatch({ type: 'setActive', value })} />
+            {t('maintenance.field_active')}
+          </label>
+        </div>
+        <div className="flex items-center justify-between gap-4 rounded-md border p-3">
+          <div className="space-y-0.5">
+            <Label htmlFor="mnt-public">{t('maintenance.field_is_public')}</Label>
+            <p className="text-muted-foreground text-xs">{t('maintenance.field_is_public_hint')}</p>
+          </div>
+          <Switch
+            checked={state.isPublic}
+            id="mnt-public"
+            onCheckedChange={(value) => dispatch({ type: 'setIsPublic', value })}
+          />
+        </div>
+        <div className="space-y-2">
+          <Label>{t('maintenance.field_servers')}</Label>
+          <ScrollArea className="h-32 rounded-md border">
+            <div className="space-y-1 p-2">
+              {servers.map((server) => (
+                <StatusPageServerCheckboxItem
+                  checked={state.selectedServers.includes(server.id)}
+                  key={server.id}
+                  name={server.name}
+                  onToggle={() => dispatch({ type: 'toggleServer', id: server.id })}
+                />
+              ))}
             </div>
-            <div className="space-y-1">
-              <Label htmlFor="mnt-end">{t('maintenance.field_end')}</Label>
-              <Input
-                id="mnt-end"
-                onChange={(e) => dispatch({ type: 'setEndAt', value: e.target.value })}
-                required
-                type="datetime-local"
-                value={state.endAt}
-              />
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            {/* biome-ignore lint/a11y/noLabelWithoutControl: Switch renders as a labelable button element */}
-            <label className="flex items-center gap-2 text-sm">
-              <Switch checked={state.active} onCheckedChange={(value) => dispatch({ type: 'setActive', value })} />
-              {t('maintenance.field_active')}
-            </label>
-          </div>
-          <div className="flex items-center justify-between gap-4 rounded-md border p-3">
-            <div className="space-y-0.5">
-              <Label htmlFor="mnt-public">{t('maintenance.field_is_public')}</Label>
-              <p className="text-muted-foreground text-xs">{t('maintenance.field_is_public_hint')}</p>
-            </div>
-            <Switch
-              checked={state.isPublic}
-              id="mnt-public"
-              onCheckedChange={(value) => dispatch({ type: 'setIsPublic', value })}
-            />
-          </div>
-          <div className="space-y-2">
-            <Label>{t('maintenance.field_servers')}</Label>
-            <ScrollArea className="h-32 rounded-md border">
-              <div className="space-y-1 p-2">
-                {servers.map((server) => (
-                  <StatusPageServerCheckboxItem
-                    checked={state.selectedServers.includes(server.id)}
-                    key={server.id}
-                    name={server.name}
-                    onToggle={() => dispatch({ type: 'toggleServer', id: server.id })}
-                  />
-                ))}
-              </div>
-            </ScrollArea>
-          </div>
-        </form>
-        <DialogFooter>
-          <Button disabled={pending} form="maintenance-form" type="submit">
-            {editing ? t('common:save') : t('common:create')}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+          </ScrollArea>
+        </div>
+      </form>
+      <DialogFooter>
+        <Button disabled={pending} form="maintenance-form" type="submit">
+          {editing ? t('common:save') : t('common:create')}
+        </Button>
+      </DialogFooter>
+    </DialogContent>
   )
 }

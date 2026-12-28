@@ -28,15 +28,11 @@ impl DockerViewerTracker {
 
     /// Remove a viewer. Returns true if this was the last viewer for this server.
     pub fn remove_viewer(&self, server_id: &str, connection_id: &str) -> bool {
-        if let Some(mut set) = self.viewers.get_mut(server_id) {
-            set.remove(connection_id);
-            if set.is_empty() {
-                drop(set);
-                self.viewers.remove(server_id);
-                return true;
-            }
-        }
-        false
+        self.viewers
+            .remove_if_mut(server_id, |_, set| {
+                set.remove(connection_id) && set.is_empty()
+            })
+            .is_some()
     }
 
     pub fn has_viewers(&self, server_id: &str) -> bool {
@@ -120,5 +116,52 @@ mod tests {
         assert!(tracker.remove_all_for_server("srv1"));
         assert!(!tracker.has_viewers("srv1"));
         assert!(!tracker.remove_all_for_server("srv1"));
+    }
+
+    #[test]
+    fn test_concurrent_add_and_remove_never_drops_active_viewer() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let tracker = Arc::new(DockerViewerTracker::new());
+        let first_transitions = Arc::new(AtomicUsize::new(0));
+        let last_transitions = Arc::new(AtomicUsize::new(0));
+        let iterations = 25_000;
+
+        let mut handles = Vec::new();
+        for worker in 0..4 {
+            let tracker = Arc::clone(&tracker);
+            let first_transitions = Arc::clone(&first_transitions);
+            let last_transitions = Arc::clone(&last_transitions);
+            handles.push(std::thread::spawn(move || {
+                let conn_id = format!("conn-{worker}");
+                for _ in 0..iterations {
+                    if tracker.add_viewer("srv1", &conn_id) {
+                        first_transitions.fetch_add(1, Ordering::Relaxed);
+                    }
+                    // While conn_id is registered, the server MUST report active viewers.
+                    assert!(
+                        tracker.has_viewers("srv1"),
+                        "active viewer {conn_id} was dropped by concurrent remove_viewer"
+                    );
+                    if tracker.remove_viewer("srv1", &conn_id) {
+                        last_transitions.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }));
+        }
+
+        for handle in handles {
+            handle.join().expect("worker thread panicked");
+        }
+
+        assert!(!tracker.has_viewers("srv1"));
+        assert_eq!(
+            first_transitions.load(Ordering::Relaxed),
+            last_transitions.load(Ordering::Relaxed),
+            "every first-viewer transition must match exactly one last-viewer transition"
+        );
     }
 }

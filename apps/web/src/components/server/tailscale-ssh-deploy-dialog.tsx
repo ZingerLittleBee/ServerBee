@@ -1528,8 +1528,7 @@ export function TailscaleSshDeployPanel({
       group_id: groupId || undefined,
       tags: parsedTags.length > 0 ? parsedTags : undefined,
       remark: remark.trim() || undefined,
-      capabilities:
-        !capabilitySelection.isDefault && capabilitySelection.keys.length > 0 ? capabilitySelection.keys : undefined
+      capabilities: capabilitySelection.isDefault ? undefined : capabilitySelection.keys
     }
     startMutation.mutate(payload)
   }

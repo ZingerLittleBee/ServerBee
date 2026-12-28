@@ -2,7 +2,16 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { type AlertEvent, type ServiceMonitor, useAlerts, useServiceMonitors, useUptime } from '../src/hooks/domain'
+import {
+  type AlertEvent,
+  type DailyTraffic,
+  type ServiceMonitor,
+  type TrafficResponse,
+  useAlerts,
+  useServiceMonitors,
+  useTraffic,
+  useUptime
+} from '../src/hooks/domain'
 
 describe('domain hooks', () => {
   let queryClient: QueryClient
@@ -159,5 +168,97 @@ describe('domain hooks', () => {
       [true, '2026-10-18T01:00:00Z', 'group-1', '["srv-1"]'],
       [false, '2026-10-18T01:00:00Z', null, null]
     ])
+  })
+
+  it('fetches per-server TrafficResponse with encoded serverId, no query params, and maps daily rows to TrafficPoint[]', async () => {
+    const response: TrafficResponse = {
+      cycle_start: '2026-10-01',
+      cycle_end: '2026-10-31',
+      bytes_in: 400,
+      bytes_out: 700,
+      bytes_total: 1100,
+      traffic_limit: 10_000,
+      traffic_limit_type: 'sum',
+      usage_percent: 11,
+      prediction: null,
+      daily: [
+        { date: '2026-10-17', bytes_in: 100, bytes_out: 250 },
+        { date: '2026-10-18', bytes_in: 300, bytes_out: 450 }
+      ],
+      hourly: [{ hour: '2026-10-18 00:00:00', bytes_in: 50, bytes_out: 60 }]
+    }
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({ data: response }))
+    vi.stubGlobal('fetch', fetch)
+
+    const { result, rerender } = renderHook(({ range }: { range?: string }) => useTraffic('srv/1?foo=bar', range), {
+      initialProps: { range: undefined as string | undefined },
+      wrapper
+    })
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      '/api/servers/srv%2F1%3Ffoo%3Dbar/traffic',
+      expect.objectContaining({ method: 'GET', credentials: 'include' })
+    )
+    expect(result.current.data).toEqual([
+      { ts: Date.parse('2026-10-17T00:00:00Z'), rx: 100, tx: 250 },
+      { ts: Date.parse('2026-10-18T00:00:00Z'), rx: 300, tx: 450 }
+    ])
+
+    rerender({ range: '1d' })
+    await waitFor(() => expect(result.current.data).toHaveLength(1))
+    expect(result.current.data).toEqual([{ ts: Date.parse('2026-10-18T00:00:00Z'), rx: 300, tx: 450 }])
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('fetches global overview daily traffic with ?days query param and maps DailyTraffic[] to TrafficPoint[]', async () => {
+    const daily: DailyTraffic[] = [
+      { date: '2026-10-17', bytes_in: 1024, bytes_out: 2048 },
+      { date: '2026-10-18', bytes_in: 4096, bytes_out: 8192 }
+    ]
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockImplementation(() => Promise.resolve(Response.json({ data: daily })))
+    vi.stubGlobal('fetch', fetch)
+
+    const { result, rerender } = renderHook(({ range }: { range?: string | number }) => useTraffic(null, range), {
+      initialProps: { range: undefined as string | number | undefined },
+      wrapper
+    })
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(fetch).toHaveBeenLastCalledWith(
+      '/api/traffic/overview/daily?days=30',
+      expect.objectContaining({ method: 'GET', credentials: 'include' })
+    )
+    expect(result.current.data).toEqual([
+      { ts: Date.parse('2026-10-17T00:00:00Z'), rx: 1024, tx: 2048 },
+      { ts: Date.parse('2026-10-18T00:00:00Z'), rx: 4096, tx: 8192 }
+    ])
+
+    rerender({ range: '7d' })
+    await waitFor(() =>
+      expect(fetch).toHaveBeenLastCalledWith(
+        '/api/traffic/overview/daily?days=7',
+        expect.objectContaining({ method: 'GET', credentials: 'include' })
+      )
+    )
+
+    rerender({ range: '48h' })
+    await waitFor(() =>
+      expect(fetch).toHaveBeenLastCalledWith(
+        '/api/traffic/overview/daily?days=2',
+        expect.objectContaining({ method: 'GET', credentials: 'include' })
+      )
+    )
+  })
+
+  it('disables useTraffic when given an invalid range', () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+    vi.stubGlobal('fetch', fetch)
+
+    const { result } = renderHook(() => useTraffic(null, 'invalid'), { wrapper })
+    expect(result.current.fetchStatus).toBe('idle')
+    expect(fetch).not.toHaveBeenCalled()
   })
 })

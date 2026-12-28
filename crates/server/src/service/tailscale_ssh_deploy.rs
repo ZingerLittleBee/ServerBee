@@ -534,7 +534,7 @@ impl TailscaleSshDeployService {
             None => validate_ssh_user(&effective.ssh_default_user)?,
         };
 
-        let capabilities = validate_capabilities(req.capabilities.as_deref())?;
+        let capabilities = validate_optional_capabilities(req.capabilities.as_deref())?;
         let tags = validate_tags(&req.tags)?;
 
         let script_url = resolve_install_script_url(&effective.ssh_install_script_url)?;
@@ -893,7 +893,7 @@ struct DeployWorkerContext {
     group_id: Option<String>,
     tags: Vec<String>,
     remark: Option<String>,
-    capabilities: Vec<String>,
+    capabilities: Option<Vec<String>>,
     server_url: String,
     script_url: String,
     allowed_host_keys: Arc<Vec<PublicKey>>,
@@ -1290,14 +1290,14 @@ async fn run_deploy_worker(mut ctx: DeployWorkerContext) {
         &ctx.script_url,
         &ctx.server_url,
         "[REDACTED]",
-        &ctx.capabilities,
+        ctx.capabilities.as_deref(),
     );
     let real_cmd = build_install_command(
         &ctx.ssh_user,
         &ctx.script_url,
         &ctx.server_url,
         &enrollment_code,
-        &ctx.capabilities,
+        ctx.capabilities.as_deref(),
     );
 
     ctx.job
@@ -1865,15 +1865,12 @@ pub fn build_install_command(
     script_url: &str,
     server_url: &str,
     enrollment_code: &str,
-    capabilities: &[String],
+    capabilities: Option<&[String]>,
 ) -> String {
-    let caps_flag = if capabilities.is_empty() {
-        String::new()
-    } else {
-        format!(
-            " --caps {}",
-            escape_posix_single_quoted(&capabilities.join(","))
-        )
+    let caps_flag = match capabilities {
+        None => String::new(),
+        Some([]) => " --caps none".to_string(),
+        Some(caps) => format!(" --caps {}", escape_posix_single_quoted(&caps.join(","))),
     };
     let sh_prefix = if ssh_user == "root" {
         "sh"
@@ -1890,9 +1887,11 @@ pub fn build_install_command(
     )
 }
 
-pub(crate) fn validate_capabilities(raw: Option<&[String]>) -> Result<Vec<String>, AppError> {
+pub(crate) fn validate_optional_capabilities(
+    raw: Option<&[String]>,
+) -> Result<Option<Vec<String>>, AppError> {
     let Some(items) = raw else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let mut set = BTreeSet::new();
     for item in items {
@@ -1905,7 +1904,11 @@ pub(crate) fn validate_capabilities(raw: Option<&[String]>) -> Result<Vec<String
             .map_err(|e: String| AppError::Validation(e))?;
         set.insert(parsed.as_str());
     }
-    Ok(set.into_iter().map(str::to_string).collect())
+    Ok(Some(set.into_iter().map(str::to_string).collect()))
+}
+
+pub(crate) fn validate_capabilities(raw: Option<&[String]>) -> Result<Vec<String>, AppError> {
+    Ok(validate_optional_capabilities(raw)?.unwrap_or_default())
 }
 
 pub(crate) fn resolve_install_script_url(configured: &str) -> Result<String, AppError> {
@@ -2226,4 +2229,78 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
         end -= 1;
     }
     s[..end].to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_optional_capabilities_distinguishes_none_from_empty() {
+        assert_eq!(validate_optional_capabilities(None).unwrap(), None);
+
+        let empty: Vec<String> = Vec::new();
+        assert_eq!(
+            validate_optional_capabilities(Some(&empty)).unwrap(),
+            Some(Vec::new())
+        );
+
+        let caps = vec!["terminal".to_string(), "file".to_string()];
+        assert_eq!(
+            validate_optional_capabilities(Some(&caps)).unwrap(),
+            Some(vec!["file".to_string(), "terminal".to_string()])
+        );
+    }
+
+    #[test]
+    fn build_install_command_omits_caps_for_none_and_emits_none_for_empty() {
+        let cmd_default = build_install_command(
+            "root",
+            "https://example.com/install.sh",
+            "https://server.ts.net",
+            "enroll-123",
+            None,
+        );
+        assert!(
+            !cmd_default.contains("--caps"),
+            "None should omit --caps so installer uses defaults: {cmd_default}"
+        );
+
+        let empty: Vec<String> = Vec::new();
+        let cmd_none = build_install_command(
+            "root",
+            "https://example.com/install.sh",
+            "https://server.ts.net",
+            "enroll-123",
+            Some(&empty),
+        );
+        assert!(
+            cmd_none.ends_with(" --caps none"),
+            "Some([]) must emit ` --caps none`: {cmd_none}"
+        );
+
+        let selected = vec!["file".to_string(), "terminal".to_string()];
+        let cmd_selected = build_install_command(
+            "ubuntu",
+            "https://example.com/install.sh",
+            "https://server.ts.net",
+            "enroll-123",
+            Some(&selected),
+        );
+        assert!(
+            cmd_selected.ends_with(" --caps 'file,terminal'"),
+            "Some(caps) must emit quoted --caps list: {cmd_selected}"
+        );
+    }
+
+    #[test]
+    fn start_deploy_request_preserves_explicit_empty_capabilities() {
+        let omitted: StartTailscaleSshDeployRequest =
+            serde_json::from_str(r#"{"device_id":"dev-1"}"#).unwrap();
+        assert_eq!(omitted.capabilities, None);
+
+        let explicit_empty: StartTailscaleSshDeployRequest =
+            serde_json::from_str(r#"{"device_id":"dev-1","capabilities":[]}"#).unwrap();
+        assert_eq!(explicit_empty.capabilities, Some(Vec::new()));
+    }
 }

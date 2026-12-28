@@ -552,11 +552,13 @@ impl AlertService {
         let existing = Self::get(db, id).await?;
         let existing_rules: Vec<AlertRuleItem> =
             serde_json::from_str(&existing.rules_json).unwrap_or_default();
+        let existing_actions_json = existing.actions_json.clone();
         let mut model: alert_rule::ActiveModel = existing.into();
 
         if let Some(name) = input.name {
             model.name = Set(name);
         }
+        let rules_updated = input.rules.is_some();
         let effective_rules: Vec<AlertRuleItem> = if let Some(rules) = input.rules {
             validate_alert_rule_items(&rules)?;
             let rules_json = serde_json::to_string(&rules)
@@ -595,6 +597,10 @@ impl AlertService {
                 )
             };
             model.actions_json = Set(actions_json);
+        } else if rules_updated && let Some(ref json) = existing_actions_json {
+            let existing_actions: Vec<AlertRuleAction> = serde_json::from_str(json)
+                .map_err(|e| AppError::Internal(format!("Invalid persisted alert actions: {e}")))?;
+            validate_actions(&effective_rules, &existing_actions)?;
         }
         model.updated_at = Set(Utc::now());
 
@@ -2322,6 +2328,126 @@ mod tests {
             .await
             .expect_err("should reject");
         assert!(matches!(err, AppError::Validation(_)));
+    }
+
+    #[tokio::test]
+    async fn test_update_rules_revalidates_existing_actions_when_actions_omitted() {
+        let (db, _tmp) = setup_test_db().await;
+        // Create a valid ssh_brute_force_detected rule with BlockSourceIp action.
+        let created = AlertService::create(
+            &db,
+            CreateAlertRule {
+                name: "SSH Brute Force".into(),
+                rules: vec![AlertRuleItem {
+                    rule_type: "ssh_brute_force_detected".into(),
+                    ..Default::default()
+                }],
+                trigger_mode: "always".into(),
+                notification_group_id: None,
+                cover_type: "all".into(),
+                server_ids: None,
+                enabled: true,
+                actions: vec![AlertRuleAction::BlockSourceIp {
+                    cover_type: "all".into(),
+                    server_ids_json: None,
+                    comment: None,
+                }],
+            },
+        )
+        .await
+        .expect("create rule");
+
+        // Mutating rules to a metric rule (`cpu`) without specifying actions must fail.
+        let cpu_err = AlertService::update(
+            &db,
+            &created.id,
+            UpdateAlertRule {
+                name: None,
+                rules: Some(vec![AlertRuleItem {
+                    rule_type: "cpu".into(),
+                    min: Some(90.0),
+                    ..Default::default()
+                }]),
+                trigger_mode: None,
+                notification_group_id: None,
+                cover_type: None,
+                server_ids: None,
+                enabled: None,
+                actions: None,
+            },
+        )
+        .await
+        .expect_err("cpu rule with existing block_source_ip action must be rejected");
+        assert!(matches!(cpu_err, AppError::Validation(_)));
+
+        // Mutating rules to `ssh_new_ip_login` without specifying actions must also fail.
+        let new_ip_err = AlertService::update(
+            &db,
+            &created.id,
+            UpdateAlertRule {
+                name: None,
+                rules: Some(vec![AlertRuleItem {
+                    rule_type: "ssh_new_ip_login".into(),
+                    ..Default::default()
+                }]),
+                trigger_mode: None,
+                notification_group_id: None,
+                cover_type: None,
+                server_ids: None,
+                enabled: None,
+                actions: None,
+            },
+        )
+        .await
+        .expect_err("ssh_new_ip_login rule with existing block_source_ip action must be rejected");
+        assert!(matches!(new_ip_err, AppError::Validation(_)));
+
+        // Mutating to another source-IP rule (`port_scan_detected`) while omitting actions succeeds.
+        let updated = AlertService::update(
+            &db,
+            &created.id,
+            UpdateAlertRule {
+                name: None,
+                rules: Some(vec![AlertRuleItem {
+                    rule_type: "port_scan_detected".into(),
+                    ..Default::default()
+                }]),
+                trigger_mode: None,
+                notification_group_id: None,
+                cover_type: None,
+                server_ids: None,
+                enabled: None,
+                actions: None,
+            },
+        )
+        .await
+        .expect("port_scan_detected remains compatible with existing block_source_ip");
+        assert!(updated.rules_json.contains("port_scan_detected"));
+        assert!(updated.actions_json.is_some());
+
+        // Mutating to `cpu` while explicitly clearing actions (`Some(vec![])`) succeeds.
+        let cleared = AlertService::update(
+            &db,
+            &created.id,
+            UpdateAlertRule {
+                name: None,
+                rules: Some(vec![AlertRuleItem {
+                    rule_type: "cpu".into(),
+                    min: Some(90.0),
+                    ..Default::default()
+                }]),
+                trigger_mode: None,
+                notification_group_id: None,
+                cover_type: None,
+                server_ids: None,
+                enabled: None,
+                actions: Some(vec![]),
+            },
+        )
+        .await
+        .expect("clearing actions allows switching to cpu");
+        assert!(cleared.rules_json.contains("cpu"));
+        assert!(cleared.actions_json.is_none());
     }
 
     #[tokio::test]

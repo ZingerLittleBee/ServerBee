@@ -476,7 +476,19 @@ pub async fn update_task(
             .update_job(&updated, state.clone())
             .await
     {
-        let rollback: task::ActiveModel = existing_backup.clone().into();
+        let rollback = task::ActiveModel {
+            id: Unchanged(existing_backup.id.clone()),
+            name: Set(existing_backup.name.clone()),
+            command: Set(existing_backup.command.clone()),
+            server_ids_json: Set(existing_backup.server_ids_json.clone()),
+            cron_expression: Set(existing_backup.cron_expression.clone()),
+            enabled: Set(existing_backup.enabled),
+            timeout: Set(existing_backup.timeout),
+            retry_count: Set(existing_backup.retry_count),
+            retry_interval: Set(existing_backup.retry_interval),
+            next_run_at: Set(existing_backup.next_run_at),
+            ..existing_backup.clone().into()
+        };
         match rollback.update(&state.db).await {
             Ok(restored) => {
                 if let Err(restore_error) = state
@@ -2291,5 +2303,67 @@ mod tests {
         assert_eq!(rows[0].exit_code, -3);
         assert_eq!(rows[0].output, "Agent disconnected");
         assert_eq!(rows[0].attempt, 1);
+    }
+
+    #[tokio::test]
+    async fn test_update_task_rolls_back_db_row_when_scheduler_update_fails() {
+        let (state, _db, _dir) = build_test_state().await;
+
+        // Seed a disabled scheduled task without a cron expression so enabling it
+        // without supplying a new cron expression succeeds at DB update time but
+        // fails inside `TaskScheduler::update_job` -> `add_job`.
+        let original = task::ActiveModel {
+            id: Set("task-rollback".to_string()),
+            command: Set("echo original".to_string()),
+            server_ids_json: Set(r#"["srv-1"]"#.to_string()),
+            created_by: Set("admin".to_string()),
+            task_type: Set("scheduled".to_string()),
+            name: Set(Some("Original Name".to_string())),
+            cron_expression: Set(None),
+            enabled: Set(false),
+            timeout: Set(Some(30)),
+            retry_count: Set(1),
+            retry_interval: Set(5),
+            last_run_at: Set(None),
+            next_run_at: Set(None),
+            created_at: Set(Utc::now()),
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+
+        let err = update_task(
+            &state,
+            "task-rollback",
+            UpdateTaskRequest {
+                name: Some("Mutated Name".to_string()),
+                command: Some("echo mutated".to_string()),
+                server_ids: Some(vec!["srv-2".to_string()]),
+                cron_expression: None,
+                enabled: Some(true),
+                timeout: Some(120),
+                retry_count: Some(4),
+                retry_interval: Some(15),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, AppError::BadRequest(_)), "unexpected error: {err:?}");
+
+        // Re-read from SQLite: every mutated column must have been rolled back.
+        let reloaded = task::Entity::find_by_id("task-rollback")
+            .one(&state.db)
+            .await
+            .unwrap()
+            .expect("task row should still exist");
+        assert_eq!(reloaded.name, original.name);
+        assert_eq!(reloaded.command, original.command);
+        assert_eq!(reloaded.server_ids_json, original.server_ids_json);
+        assert_eq!(reloaded.cron_expression, original.cron_expression);
+        assert_eq!(reloaded.enabled, original.enabled);
+        assert_eq!(reloaded.timeout, original.timeout);
+        assert_eq!(reloaded.retry_count, original.retry_count);
+        assert_eq!(reloaded.retry_interval, original.retry_interval);
+        assert_eq!(reloaded.next_run_at, original.next_run_at);
     }
 }

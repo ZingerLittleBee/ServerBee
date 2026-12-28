@@ -28,7 +28,6 @@ interface IncidentFormState {
 }
 
 type IncidentFormAction =
-  | { type: 'reset'; value: IncidentFormState }
   | { type: 'setIsPublic'; value: boolean }
   | { type: 'setSeverity'; value: string }
   | { type: 'setStatus'; value: string }
@@ -58,8 +57,6 @@ function incidentFormFromItem(item: IncidentItem | null): IncidentFormState {
 
 function incidentFormReducer(state: IncidentFormState, action: IncidentFormAction): IncidentFormState {
   switch (action.type) {
-    case 'reset':
-      return action.value
     case 'setIsPublic':
       return { ...state, isPublic: action.value }
     case 'setSeverity':
@@ -95,17 +92,41 @@ export function StatusPageIncidentFormDialog({
   pending: boolean
   servers: ServerResponse[]
 }) {
-  const { t } = useTranslation('settings')
-  const [state, dispatch] = useReducer(incidentFormReducer, EMPTY_INCIDENT_FORM)
+  return (
+    <Dialog
+      onOpenChange={(isOpen) => {
+        if (!isOpen) {
+          onClose()
+        }
+      }}
+      open={open}
+    >
+      {open && (
+        <StatusPageIncidentFormDialogContent
+          editing={editing}
+          key={editing?.id ?? 'new-incident'}
+          onSubmit={onSubmit}
+          pending={pending}
+          servers={servers}
+        />
+      )}
+    </Dialog>
+  )
+}
 
-  const handleOpenChange = (isOpen: boolean) => {
-    if (isOpen) {
-      dispatch({ type: 'reset', value: incidentFormFromItem(editing) })
-    }
-    if (!isOpen) {
-      onClose()
-    }
-  }
+function StatusPageIncidentFormDialogContent({
+  editing,
+  onSubmit,
+  pending,
+  servers
+}: {
+  editing: IncidentItem | null
+  onSubmit: (data: CreateIncidentRequest | UpdateIncidentRequest, id?: string) => void
+  pending: boolean
+  servers: ServerResponse[]
+}) {
+  const { t } = useTranslation('settings')
+  const [state, dispatch] = useReducer(incidentFormReducer, editing, incidentFormFromItem)
 
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
@@ -126,98 +147,96 @@ export function StatusPageIncidentFormDialog({
   const statusItems = Object.fromEntries(INCIDENT_STATUSES.map((v) => [v, t(`incidents.status_${v}`)]))
 
   return (
-    <Dialog onOpenChange={handleOpenChange} open={open}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle>{editing ? t('incidents.edit') : t('incidents.create')}</DialogTitle>
-          <DialogDescription>
-            {editing ? t('incidents.edit_description') : t('incidents.create_description')}
-          </DialogDescription>
-        </DialogHeader>
-        <form className="space-y-4" id="incident-form" onSubmit={handleSubmit}>
+    <DialogContent className="sm:max-w-lg">
+      <DialogHeader>
+        <DialogTitle>{editing ? t('incidents.edit') : t('incidents.create')}</DialogTitle>
+        <DialogDescription>
+          {editing ? t('incidents.edit_description') : t('incidents.create_description')}
+        </DialogDescription>
+      </DialogHeader>
+      <form className="space-y-4" id="incident-form" onSubmit={handleSubmit}>
+        <div className="space-y-1">
+          <Label htmlFor="inc-title">{t('incidents.field_title')}</Label>
+          <Input
+            id="inc-title"
+            onChange={(e) => dispatch({ type: 'setTitle', value: e.target.value })}
+            placeholder={t('incidents.placeholder_title')}
+            required
+            value={state.title}
+          />
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
           <div className="space-y-1">
-            <Label htmlFor="inc-title">{t('incidents.field_title')}</Label>
-            <Input
-              id="inc-title"
-              onChange={(e) => dispatch({ type: 'setTitle', value: e.target.value })}
-              placeholder={t('incidents.placeholder_title')}
-              required
-              value={state.title}
-            />
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1">
-              <Label htmlFor="inc-severity">{t('incidents.field_severity')}</Label>
-              <Select
-                items={severityItems}
-                onValueChange={(value) => value && dispatch({ type: 'setSeverity', value })}
-                value={state.severity}
-              >
-                <SelectTrigger id="inc-severity">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {INCIDENT_SEVERITIES.map((severityValue) => (
-                    <SelectItem key={severityValue} value={severityValue}>
-                      {t(`incidents.severity_${severityValue}`)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="inc-status">{t('incidents.field_status')}</Label>
-              <Select
-                items={statusItems}
-                onValueChange={(value) => value && dispatch({ type: 'setStatus', value })}
-                value={state.status}
-              >
-                <SelectTrigger id="inc-status">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {INCIDENT_STATUSES.map((statusValue) => (
-                    <SelectItem key={statusValue} value={statusValue}>
-                      {t(`incidents.status_${statusValue}`)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-          <div className="flex items-center justify-between gap-4 rounded-md border p-3">
-            <div className="space-y-0.5">
-              <Label htmlFor="inc-public">{t('incidents.field_is_public')}</Label>
-              <p className="text-muted-foreground text-xs">{t('incidents.field_is_public_hint')}</p>
-            </div>
-            <Switch
-              checked={state.isPublic}
-              id="inc-public"
-              onCheckedChange={(value) => dispatch({ type: 'setIsPublic', value })}
-            />
-          </div>
-          <div className="space-y-2">
-            <Label>{t('incidents.field_servers')}</Label>
-            <ScrollArea className="h-32 rounded-md border">
-              <div className="space-y-1 p-2">
-                {servers.map((server) => (
-                  <StatusPageServerCheckboxItem
-                    checked={state.selectedServers.includes(server.id)}
-                    key={server.id}
-                    name={server.name}
-                    onToggle={() => dispatch({ type: 'toggleServer', id: server.id })}
-                  />
+            <Label htmlFor="inc-severity">{t('incidents.field_severity')}</Label>
+            <Select
+              items={severityItems}
+              onValueChange={(value) => value && dispatch({ type: 'setSeverity', value })}
+              value={state.severity}
+            >
+              <SelectTrigger id="inc-severity">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {INCIDENT_SEVERITIES.map((severityValue) => (
+                  <SelectItem key={severityValue} value={severityValue}>
+                    {t(`incidents.severity_${severityValue}`)}
+                  </SelectItem>
                 ))}
-              </div>
-            </ScrollArea>
+              </SelectContent>
+            </Select>
           </div>
-        </form>
-        <DialogFooter>
-          <Button disabled={pending} form="incident-form" type="submit">
-            {editing ? t('common:save') : t('common:create')}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+          <div className="space-y-1">
+            <Label htmlFor="inc-status">{t('incidents.field_status')}</Label>
+            <Select
+              items={statusItems}
+              onValueChange={(value) => value && dispatch({ type: 'setStatus', value })}
+              value={state.status}
+            >
+              <SelectTrigger id="inc-status">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {INCIDENT_STATUSES.map((statusValue) => (
+                  <SelectItem key={statusValue} value={statusValue}>
+                    {t(`incidents.status_${statusValue}`)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+        <div className="flex items-center justify-between gap-4 rounded-md border p-3">
+          <div className="space-y-0.5">
+            <Label htmlFor="inc-public">{t('incidents.field_is_public')}</Label>
+            <p className="text-muted-foreground text-xs">{t('incidents.field_is_public_hint')}</p>
+          </div>
+          <Switch
+            checked={state.isPublic}
+            id="inc-public"
+            onCheckedChange={(value) => dispatch({ type: 'setIsPublic', value })}
+          />
+        </div>
+        <div className="space-y-2">
+          <Label>{t('incidents.field_servers')}</Label>
+          <ScrollArea className="h-32 rounded-md border">
+            <div className="space-y-1 p-2">
+              {servers.map((server) => (
+                <StatusPageServerCheckboxItem
+                  checked={state.selectedServers.includes(server.id)}
+                  key={server.id}
+                  name={server.name}
+                  onToggle={() => dispatch({ type: 'toggleServer', id: server.id })}
+                />
+              ))}
+            </div>
+          </ScrollArea>
+        </div>
+      </form>
+      <DialogFooter>
+        <Button disabled={pending} form="incident-form" type="submit">
+          {editing ? t('common:save') : t('common:create')}
+        </Button>
+      </DialogFooter>
+    </DialogContent>
   )
 }

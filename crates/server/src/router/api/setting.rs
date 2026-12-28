@@ -215,29 +215,13 @@ pub async fn restore_backup(
 
     let db_path = resolve_db_path(&state.config);
 
-    // Write the uploaded file to a staging path first
-    let staging_path = format!("{db_path}.restore");
+    // Write the uploaded file to a unique staging path first
+    let staging_path = format!("{db_path}.restore.{}", uuid::Uuid::new_v4());
     tokio::fs::write(&staging_path, &body)
         .await
         .map_err(|e| AppError::Internal(format!("Failed to write restore file: {e}")))?;
 
-    // Replace current database
-    let backup_path = format!("{db_path}.pre-restore");
-    if std::path::Path::new(&backup_path).exists() {
-        let _ = tokio::fs::remove_file(&backup_path).await;
-    }
-
-    // Backup current DB
-    if std::path::Path::new(&db_path).exists() {
-        tokio::fs::rename(&db_path, &backup_path)
-            .await
-            .map_err(|e| AppError::Internal(format!("Failed to backup current DB: {e}")))?;
-    }
-
-    // Move staged file to DB path
-    tokio::fs::rename(&staging_path, &db_path)
-        .await
-        .map_err(|e| AppError::Internal(format!("Failed to restore DB: {e}")))?;
+    replace_database_files(&db_path, &staging_path).await?;
 
     // Audit: replacing the live DB with an uploaded file can backdoor the whole
     // instance — record it before the operator restarts.
@@ -285,6 +269,92 @@ pub async fn restore_backup(
     ok("Database restored. Please restart the server.")
 }
 
+const SQLITE_SIDECAR_SUFFIXES: &[&str] = &["-wal", "-shm", "-journal"];
+
+async fn remove_file_if_exists(path: &str) -> Result<(), std::io::Error> {
+    match tokio::fs::remove_file(path).await {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+async fn move_if_exists(src: &str, dst: &str) -> Result<bool, std::io::Error> {
+    match tokio::fs::rename(src, dst).await {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+async fn rollback_moved_files(moved: &[(String, String)]) {
+    for (orig, backup) in moved.iter().rev() {
+        if let Err(rollback_err) = tokio::fs::rename(backup, orig).await {
+            tracing::error!(
+                backup = %backup,
+                orig = %orig,
+                error = %rollback_err,
+                "Failed to roll back database file after restore failure"
+            );
+        }
+    }
+}
+
+/// Replace `db_path` with `staging_path`, moving the previous database and any
+/// SQLite WAL/SHM/journal sidecars to `.pre-restore*` so reopening `db_path`
+/// cannot replay stale pre-restore WAL frames onto the restored database.
+/// Rolls back every moved file if moving `staging_path` into place fails.
+async fn replace_database_files(db_path: &str, staging_path: &str) -> Result<(), AppError> {
+    let backup_path = format!("{db_path}.pre-restore");
+
+    let _ = remove_file_if_exists(&backup_path).await;
+    for suffix in SQLITE_SIDECAR_SUFFIXES {
+        let _ = remove_file_if_exists(&format!("{backup_path}{suffix}")).await;
+    }
+
+    let mut moved: Vec<(String, String)> = Vec::with_capacity(1 + SQLITE_SIDECAR_SUFFIXES.len());
+
+    // Backup current DB
+    match move_if_exists(db_path, &backup_path).await {
+        Ok(true) => moved.push((db_path.to_string(), backup_path.clone())),
+        Ok(false) => {}
+        Err(e) => {
+            let _ = remove_file_if_exists(staging_path).await;
+            return Err(AppError::Internal(format!(
+                "Failed to backup current DB: {e}"
+            )));
+        }
+    }
+
+    // Move SQLite sidecars (-wal, -shm, -journal) away before putting the
+    // restored DB in place so SQLite does not recover pre-restore WAL frames
+    // against the newly restored database file.
+    for suffix in SQLITE_SIDECAR_SUFFIXES {
+        let sidecar = format!("{db_path}{suffix}");
+        let sidecar_backup = format!("{backup_path}{suffix}");
+        match move_if_exists(&sidecar, &sidecar_backup).await {
+            Ok(true) => moved.push((sidecar, sidecar_backup)),
+            Ok(false) => {}
+            Err(e) => {
+                rollback_moved_files(&moved).await;
+                let _ = remove_file_if_exists(staging_path).await;
+                return Err(AppError::Internal(format!(
+                    "Failed to move SQLite sidecar {sidecar}: {e}"
+                )));
+            }
+        }
+    }
+
+    // Move staged file to DB path; roll back previous DB and sidecars on failure.
+    if let Err(e) = tokio::fs::rename(staging_path, db_path).await {
+        rollback_moved_files(&moved).await;
+        let _ = remove_file_if_exists(staging_path).await;
+        return Err(AppError::Internal(format!("Failed to restore DB: {e}")));
+    }
+
+    Ok(())
+}
+
 fn resolve_db_path(config: &crate::config::AppConfig) -> String {
     let data_dir = &config.server.data_dir;
     let db_path = &config.database.path;
@@ -292,5 +362,145 @@ fn resolve_db_path(config: &crate::config::AppConfig) -> String {
         db_path.clone()
     } else {
         format!("{}/{}", data_dir.trim_end_matches('/'), db_path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqliteJournalMode;
+    use sqlx::{Executor, Row};
+
+    #[tokio::test]
+    async fn replace_database_files_clears_wal_and_shm_so_reopen_preserves_restored_db() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db_path = tmp.path().join("live.db").to_str().unwrap().to_string();
+        let backup_path = tmp.path().join("snapshot.db").to_str().unwrap().to_string();
+        let staging_path = format!("{db_path}.restore.test");
+
+        let opts = SqliteConnectOptions::new()
+            .filename(&db_path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(2)
+            .connect_with(opts)
+            .await
+            .unwrap();
+
+        sqlx::query("CREATE TABLE items (name TEXT NOT NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO items (name) VALUES ('before_backup')")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // Take a consistent snapshot via VACUUM INTO (same as create_backup).
+        sqlx::query(&format!("VACUUM INTO '{backup_path}'"))
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // Hold an open read transaction on one pooled connection so subsequent
+        // mutations stay uncheckpointed in the -wal file.
+        let mut reader = pool.acquire().await.unwrap();
+        reader.execute("BEGIN DEFERRED").await.unwrap();
+        let _: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM items")
+            .fetch_one(&mut *reader)
+            .await
+            .unwrap();
+
+        sqlx::query("DELETE FROM items")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO items (name) VALUES ('post_backup_in_wal')")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let wal_path = format!("{db_path}-wal");
+        let shm_path = format!("{db_path}-shm");
+        assert!(
+            std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0) > 0,
+            "WAL file should contain uncheckpointed post-backup frames"
+        );
+        assert!(std::path::Path::new(&shm_path).exists());
+
+        // Stage the backup and swap it into place while `pool` is still open.
+        tokio::fs::copy(&backup_path, &staging_path).await.unwrap();
+        replace_database_files(&db_path, &staging_path)
+            .await
+            .expect("replace_database_files should succeed");
+
+        assert!(
+            !std::path::Path::new(&wal_path).exists(),
+            "stale -wal sidecar must be removed from restored DB path"
+        );
+        assert!(
+            !std::path::Path::new(&shm_path).exists(),
+            "stale -shm sidecar must be removed from restored DB path"
+        );
+
+        // Immediately reopen a fresh connection to db_path (just like restore_backup's
+        // audit log connection) and verify integrity and restored contents.
+        let reopened = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().filename(&db_path))
+            .await
+            .unwrap();
+
+        let integrity: (String,) = sqlx::query_as("PRAGMA integrity_check")
+            .fetch_one(&reopened)
+            .await
+            .unwrap();
+        assert_eq!(integrity.0, "ok");
+
+        sqlx::query("INSERT INTO items (name) VALUES ('audit_after_restore')")
+            .execute(&reopened)
+            .await
+            .unwrap();
+
+        let rows: Vec<String> = sqlx::query("SELECT name FROM items ORDER BY name")
+            .fetch_all(&reopened)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.get::<String, _>(0))
+            .collect();
+        assert_eq!(rows, vec!["audit_after_restore", "before_backup"]);
+
+        reopened.close().await;
+        drop(reader);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn replace_database_files_rolls_back_db_and_sidecars_on_staging_rename_failure() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db_path = tmp.path().join("live.db").to_str().unwrap().to_string();
+        let wal_path = format!("{db_path}-wal");
+        let shm_path = format!("{db_path}-shm");
+        let missing_staging = tmp
+            .path()
+            .join("does-not-exist.restore")
+            .to_str()
+            .unwrap()
+            .to_string();
+
+        tokio::fs::write(&db_path, b"orig-db").await.unwrap();
+        tokio::fs::write(&wal_path, b"orig-wal").await.unwrap();
+        tokio::fs::write(&shm_path, b"orig-shm").await.unwrap();
+
+        let err = replace_database_files(&db_path, &missing_staging)
+            .await
+            .expect_err("missing staging file must fail restore");
+        assert!(matches!(err, AppError::Internal(_)));
+
+        assert_eq!(tokio::fs::read(&db_path).await.unwrap(), b"orig-db");
+        assert_eq!(tokio::fs::read(&wal_path).await.unwrap(), b"orig-wal");
+        assert_eq!(tokio::fs::read(&shm_path).await.unwrap(), b"orig-shm");
     }
 }

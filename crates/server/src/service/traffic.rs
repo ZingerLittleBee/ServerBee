@@ -414,7 +414,12 @@ impl TrafficService {
             let (cycle_in, cycle_out) = totals.get(&s.id).copied().unwrap_or((0, 0));
             let percent_used = s.traffic_limit.and_then(|limit| {
                 if limit > 0 {
-                    Some((cycle_in + cycle_out) as f64 / limit as f64 * 100.0)
+                    let relevant = match s.traffic_limit_type.as_deref() {
+                        Some("up") => cycle_out,
+                        Some("down") => cycle_in,
+                        _ => cycle_in + cycle_out,
+                    };
+                    Some(relevant as f64 / limit as f64 * 100.0)
                 } else {
                     None
                 }
@@ -1195,6 +1200,59 @@ mod tests {
         assert!(entry.percent_used.is_none());
     }
 
+    #[tokio::test]
+    async fn test_overview_respects_traffic_limit_type() {
+        let (db, _tmp) = crate::test_utils::setup_test_db().await;
+        let today = Utc::now().date_naive();
+        let cycle_start = NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap();
+
+        for (id, limit_type) in [
+            ("srv-up", Some("up")),
+            ("srv-down", Some("down")),
+            ("srv-sum", Some("sum")),
+            ("srv-default", None),
+        ] {
+            let now = Utc::now();
+            server::ActiveModel {
+                id: Set(id.to_string()),
+                name: Set(id.to_string()),
+                weight: Set(0),
+                hidden: Set(false),
+                capabilities: Set(0),
+                protocol_version: Set(1),
+                billing_cycle: Set(Some("monthly".to_string())),
+                billing_start_day: Set(Some(1)),
+                traffic_limit: Set(Some(1_000)),
+                traffic_limit_type: Set(limit_type.map(str::to_string)),
+                created_at: Set(now),
+                updated_at: Set(now),
+                ..Default::default()
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+            insert_daily(&db, id, cycle_start, 200, 700).await;
+        }
+
+        let result = TrafficService::overview(&db).await.unwrap();
+        let pct = |id: &str| {
+            result
+                .iter()
+                .find(|o| o.server_id == id)
+                .expect("server present")
+                .percent_used
+                .expect("percent_used present")
+        };
+
+        // "up" uses cycle_out (700 / 1000 = 70%)
+        assert!((pct("srv-up") - 70.0).abs() < 1e-9);
+        // "down" uses cycle_in (200 / 1000 = 20%)
+        assert!((pct("srv-down") - 20.0).abs() < 1e-9);
+        // "sum" uses cycle_in + cycle_out (900 / 1000 = 90%)
+        assert!((pct("srv-sum") - 90.0).abs() < 1e-9);
+        // None defaults to sum (900 / 1000 = 90%)
+        assert!((pct("srv-default") - 90.0).abs() < 1e-9);
+    }
     // --- overview_daily: global aggregation across servers ---
 
     #[tokio::test]
