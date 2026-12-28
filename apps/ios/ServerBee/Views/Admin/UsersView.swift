@@ -143,7 +143,7 @@ private struct CreateUserSheet: View {
 
 // MARK: - Edit
 
-private struct EditUserSheet: View {
+struct EditUserSheet: View {
     @Bindable var viewModel: UsersViewModel
     let user: AdminUser
     let isSelf: Bool
@@ -151,6 +151,7 @@ private struct EditUserSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var role: String
+    @State private var savedRole: String
     @State private var newPassword = ""
     @State private var error: String?
     @State private var working = false
@@ -161,6 +162,22 @@ private struct EditUserSheet: View {
         self.user = user
         self.isSelf = isSelf
         _role = State(initialValue: user.role)
+        _savedRole = State(initialValue: user.role)
+    }
+
+    /// Live user record from the view model, falling back to the initial snapshot.
+    var resolvedUser: AdminUser {
+        viewModel.users.first { $0.id == user.id } ?? user
+    }
+
+    /// Persisted role baseline: prefers the live VM record updated by `setRole`,
+    /// falling back to `savedRole` when the user is absent from `viewModel.users`.
+    var persistedRole: String {
+        viewModel.users.first { $0.id == user.id }?.role ?? savedRole
+    }
+
+    func hasUnsavedRoleChange(selectedRole: String) -> Bool {
+        selectedRole != persistedRole
     }
 
     var body: some View {
@@ -172,7 +189,7 @@ private struct EditUserSheet: View {
                         Text(String(localized: "Admin")).tag("admin")
                     }
                     .pickerStyle(.segmented)
-                    if role != user.role {
+                    if hasUnsavedRoleChange(selectedRole: role) {
                         Button(String(localized: "Save Role")) { Task { await saveRole() } }
                             .disabled(working)
                     }
@@ -200,13 +217,13 @@ private struct EditUserSheet: View {
                     Section { Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Color.serverOffline) }
                 }
             }
-            .navigationTitle(user.username)
+            .navigationTitle(resolvedUser.username)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button(String(localized: "Done")) { dismiss() } }
             }
             .confirmationDialog(
-                String(localized: "Delete \(user.username)?"),
+                String(localized: "Delete \(resolvedUser.username)?"),
                 isPresented: $showDelete,
                 titleVisibility: .visible
             ) {
@@ -220,9 +237,14 @@ private struct EditUserSheet: View {
 
     private func saveRole() async {
         working = true; error = nil
-        let failure = await viewModel.setRole(id: user.id, role: role, apiClient: apiClient)
+        let targetRole = role
+        let failure = await viewModel.setRole(id: user.id, role: targetRole, apiClient: apiClient)
         working = false
-        if let failure { error = failure }
+        if let failure {
+            error = failure
+        } else {
+            savedRole = targetRole
+        }
     }
 
     private func resetPassword() async {

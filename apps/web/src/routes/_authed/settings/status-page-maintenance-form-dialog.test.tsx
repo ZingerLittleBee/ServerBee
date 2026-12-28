@@ -76,7 +76,7 @@ vi.mock('./status-page-server-checkbox-item', () => ({
   )
 }))
 
-const { StatusPageMaintenanceFormDialog } = await import('./status-page-maintenance-form-dialog')
+const { StatusPageMaintenanceFormDialog, isoToDatetimeLocal } = await import('./status-page-maintenance-form-dialog')
 
 const SERVERS = [
   { id: 'srv-1', name: 'Tokyo-01' },
@@ -129,8 +129,8 @@ describe('StatusPageMaintenanceFormDialog', () => {
 
     expect(screen.getByLabelText('maintenance.field_title')).toHaveValue('May Patch Window')
     expect(screen.getByLabelText('maintenance.field_description')).toHaveValue('Kernel security patching')
-    expect(screen.getByLabelText('maintenance.field_start')).toHaveValue('2026-05-01T02:00')
-    expect(screen.getByLabelText('maintenance.field_end')).toHaveValue('2026-05-01T04:00')
+    expect(screen.getByLabelText('maintenance.field_start')).toHaveValue(isoToDatetimeLocal(MAINTENANCE_A.start_at))
+    expect(screen.getByLabelText('maintenance.field_end')).toHaveValue(isoToDatetimeLocal(MAINTENANCE_A.end_at))
     expect(screen.getByLabelText('maintenance.field_active')).not.toBeChecked()
     expect(screen.getByLabelText('maintenance.field_is_public')).toBeChecked()
     expect(screen.getByLabelText('Tokyo-01')).toBeChecked()
@@ -142,14 +142,15 @@ describe('StatusPageMaintenanceFormDialog', () => {
     }
     fireEvent.submit(form)
 
+    // Saving without changing the timestamps must preserve the exact UTC instants in any timezone.
     expect(onSubmit).toHaveBeenCalledWith(
       {
         active: false,
         description: 'Kernel security patching',
-        end_at: new Date('2026-05-01T04:00').toISOString(),
+        end_at: '2026-05-01T04:00:00.000Z',
         is_public: true,
         server_ids_json: ['srv-1'],
-        start_at: new Date('2026-05-01T02:00').toISOString(),
+        start_at: '2026-05-01T02:00:00.000Z',
         title: 'May Patch Window'
       },
       'mnt-1'
@@ -182,5 +183,57 @@ describe('StatusPageMaintenanceFormDialog', () => {
     expect(screen.getByLabelText('maintenance.field_active')).toBeChecked()
     expect(screen.getByLabelText('maintenance.field_is_public')).not.toBeChecked()
     expect(screen.getByLabelText('Tokyo-01')).not.toBeChecked()
+  })
+
+  it('preserves exact UTC instants for RFC3339 timestamps with non-zero timezone offsets', () => {
+    const onSubmit = vi.fn()
+    const offsetItem: MaintenanceItem = {
+      ...MAINTENANCE_A,
+      // 11:00+09:00 === 02:00:00.000Z, 13:00+09:00 === 04:00:00.000Z
+      start_at: '2026-05-01T11:00:00+09:00',
+      end_at: '2026-05-01T13:00:00+09:00'
+    }
+
+    render(
+      <StatusPageMaintenanceFormDialog
+        editing={offsetItem}
+        onClose={vi.fn()}
+        onSubmit={onSubmit}
+        open={true}
+        pending={false}
+        servers={SERVERS}
+      />
+    )
+
+    const form = document.getElementById('maintenance-form')
+    if (!(form instanceof HTMLFormElement)) {
+      throw new Error('maintenance form not found')
+    }
+    fireEvent.submit(form)
+
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        start_at: '2026-05-01T02:00:00.000Z',
+        end_at: '2026-05-01T04:00:00.000Z'
+      }),
+      'mnt-1'
+    )
+  })
+
+  it('formats isoToDatetimeLocal using local calendar components instead of slicing the UTC string', () => {
+    const getFullYearSpy = vi.spyOn(Date.prototype, 'getFullYear').mockReturnValue(2026)
+    const getMonthSpy = vi.spyOn(Date.prototype, 'getMonth').mockReturnValue(3) // April (0-indexed)
+    const getDateSpy = vi.spyOn(Date.prototype, 'getDate').mockReturnValue(30)
+    const getHoursSpy = vi.spyOn(Date.prototype, 'getHours').mockReturnValue(19)
+    const getMinutesSpy = vi.spyOn(Date.prototype, 'getMinutes').mockReturnValue(5)
+    try {
+      expect(isoToDatetimeLocal('2026-05-01T02:05:00Z')).toBe('2026-04-30T19:05')
+    } finally {
+      getFullYearSpy.mockRestore()
+      getMonthSpy.mockRestore()
+      getDateSpy.mockRestore()
+      getHoursSpy.mockRestore()
+      getMinutesSpy.mockRestore()
+    }
   })
 })

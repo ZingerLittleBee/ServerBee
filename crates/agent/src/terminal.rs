@@ -153,34 +153,23 @@ impl TerminalManager {
                 return;
             }
         };
+        drop(pair.slave);
 
-        let writer = match pair.master.take_writer() {
-            Ok(w) => w,
-            Err(e) => {
+        let PtyIoHandles {
+            writer,
+            reader,
+            child,
+        } = match setup_pty_io_or_cleanup(&*pair.master, child, &session_id) {
+            Ok(handles) => handles,
+            Err(error) => {
+                drop(pair.master);
                 let tx = self.event_tx.clone();
-                let sid = session_id.clone();
+                let sid = session_id;
                 tokio::spawn(async move {
                     let _ = tx
                         .send(TerminalEvent::Error {
                             session_id: sid,
-                            error: format!("Failed to take PTY writer: {e}"),
-                        })
-                        .await;
-                });
-                return;
-            }
-        };
-
-        let reader = match pair.master.try_clone_reader() {
-            Ok(r) => r,
-            Err(e) => {
-                let tx = self.event_tx.clone();
-                let sid = session_id.clone();
-                tokio::spawn(async move {
-                    let _ = tx
-                        .send(TerminalEvent::Error {
-                            session_id: sid,
-                            error: format!("Failed to clone PTY reader: {e}"),
+                            error,
                         })
                         .await;
                 });
@@ -284,16 +273,11 @@ impl TerminalManager {
     }
 
     pub fn close(&mut self, session_id: &str) {
-        if let Some(mut session) = self.sessions.remove(session_id) {
+        if let Some(session) = self.sessions.remove(session_id) {
             session.reader_handle.abort();
             drop(session.input_tx);
             drop(session.master);
-            if let Err(e) = session.child.kill() {
-                tracing::debug!("Failed to kill terminal child {session_id}: {e}");
-            }
-            if let Err(e) = session.child.wait() {
-                tracing::debug!("Failed to reap terminal child {session_id}: {e}");
-            }
+            kill_and_reap_child(session.child, session_id.to_string());
             tracing::debug!("Closed terminal session {session_id}");
         }
     }
@@ -310,6 +294,69 @@ impl TerminalManager {
 impl Drop for TerminalManager {
     fn drop(&mut self) {
         self.close_all();
+    }
+}
+
+struct PtyIoHandles {
+    writer: Box<dyn Write + Send>,
+    reader: Box<dyn Read + Send>,
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+}
+
+/// Obtain PTY writer and reader handles, killing and reaping `child` if either
+/// setup step fails so an orphaned shell process is never leaked.
+fn setup_pty_io_or_cleanup(
+    master: &dyn portable_pty::MasterPty,
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    session_id: &str,
+) -> Result<PtyIoHandles, String> {
+    let writer = match master.take_writer() {
+        Ok(w) => w,
+        Err(e) => {
+            kill_and_reap_child(child, session_id.to_string());
+            return Err(format!("Failed to take PTY writer: {e}"));
+        }
+    };
+    let reader = match master.try_clone_reader() {
+        Ok(r) => r,
+        Err(e) => {
+            drop(writer);
+            kill_and_reap_child(child, session_id.to_string());
+            return Err(format!("Failed to clone PTY reader: {e}"));
+        }
+    };
+    Ok(PtyIoHandles {
+        writer,
+        reader,
+        child,
+    })
+}
+
+/// Signal and reap a PTY child without running blocking `child.wait()` on a
+/// Tokio async worker thread.
+fn kill_and_reap_child(mut child: Box<dyn portable_pty::Child + Send + Sync>, session_id: String) {
+    if let Err(e) = child.kill() {
+        tracing::debug!("Failed to kill terminal child {session_id}: {e}");
+    }
+    match child.try_wait() {
+        Ok(Some(_)) => return,
+        Ok(None) => {}
+        Err(e) => {
+            tracing::debug!("Failed to poll terminal child {session_id}: {e}");
+        }
+    }
+    let reap = move || {
+        if let Err(e) = child.wait() {
+            tracing::debug!("Failed to reap terminal child {session_id}: {e}");
+        }
+    };
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn_blocking(reap);
+    } else if let Err(e) = std::thread::Builder::new()
+        .name("pty-reap".into())
+        .spawn(reap)
+    {
+        tracing::debug!("Failed to spawn reaper thread: {e}");
     }
 }
 
@@ -698,5 +745,212 @@ mod tests {
             let reader = std::io::Cursor::new(b"hi".to_vec());
             read_pty_output(Box::new(reader), "closed-session", &tx);
         });
+    }
+
+    // ── Wave C regression tests (RCA3-BUG-005 & RCA3-BUG-006) ────────────────
+
+    struct FailingMasterPty {
+        fail_writer: bool,
+        fail_reader: bool,
+    }
+
+    impl portable_pty::MasterPty for FailingMasterPty {
+        fn resize(&self, _size: PtySize) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn get_size(&self) -> anyhow::Result<PtySize> {
+            Ok(PtySize::default())
+        }
+
+        fn try_clone_reader(&self) -> anyhow::Result<Box<dyn Read + Send>> {
+            if self.fail_reader {
+                anyhow::bail!("simulated reader failure")
+            } else {
+                Ok(Box::new(std::io::empty()))
+            }
+        }
+
+        fn take_writer(&self) -> anyhow::Result<Box<dyn Write + Send>> {
+            if self.fail_writer {
+                anyhow::bail!("simulated writer failure")
+            } else {
+                Ok(Box::new(std::io::sink()))
+            }
+        }
+
+        #[cfg(unix)]
+        fn process_group_leader(&self) -> Option<libc::pid_t> {
+            None
+        }
+
+        #[cfg(unix)]
+        fn as_raw_fd(&self) -> Option<std::os::unix::io::RawFd> {
+            None
+        }
+    }
+
+    #[derive(Debug)]
+    struct BlockingWaitChild {
+        killed: Arc<std::sync::atomic::AtomicBool>,
+        reaped: Arc<std::sync::atomic::AtomicBool>,
+        unblock_rx: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    }
+
+    #[derive(Debug)]
+    struct MockChildKiller {
+        killed: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl portable_pty::ChildKiller for MockChildKiller {
+        fn kill(&mut self) -> std::io::Result<()> {
+            self.killed.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
+            Box::new(Self {
+                killed: Arc::clone(&self.killed),
+            })
+        }
+    }
+
+    impl portable_pty::ChildKiller for BlockingWaitChild {
+        fn kill(&mut self) -> std::io::Result<()> {
+            self.killed.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
+            Box::new(MockChildKiller {
+                killed: Arc::clone(&self.killed),
+            })
+        }
+    }
+
+    impl portable_pty::Child for BlockingWaitChild {
+        fn try_wait(&mut self) -> std::io::Result<Option<portable_pty::ExitStatus>> {
+            Ok(None)
+        }
+
+        fn wait(&mut self) -> std::io::Result<portable_pty::ExitStatus> {
+            if let Some(rx) = self.unblock_rx.lock().unwrap().take() {
+                let _ = rx.recv();
+            }
+            self.reaped.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(portable_pty::ExitStatus::with_exit_code(0))
+        }
+
+        fn process_id(&self) -> Option<u32> {
+            None
+        }
+    }
+
+    /// RCA3-BUG-005: Failing `take_writer()` or `try_clone_reader()` after
+    /// spawning the shell must kill and reap the child rather than leaking it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn setup_pty_io_failure_kills_and_reaps_spawned_child() {
+        for (fail_writer, fail_reader, expected_err) in [
+            (true, false, "Failed to take PTY writer"),
+            (false, true, "Failed to clone PTY reader"),
+        ] {
+            let pty_system = NativePtySystem::default();
+            let pair = pty_system
+                .openpty(PtySize {
+                    rows: 24,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .unwrap();
+            let mut cmd = CommandBuilder::new("/bin/sh");
+            cmd.args(["-c", "sleep 60"]);
+            let child = pair.slave.spawn_command(cmd).unwrap();
+            let pid = child.process_id().expect("spawned child has pid");
+            drop(pair.slave);
+            drop(pair.master);
+
+            assert!(pid_alive(pid), "child {pid} must be alive before failure");
+
+            let failing_master = FailingMasterPty {
+                fail_writer,
+                fail_reader,
+            };
+            let err = match setup_pty_io_or_cleanup(&failing_master, child, "fail-io") {
+                Ok(_) => panic!("expected setup failure"),
+                Err(e) => e,
+            };
+            assert!(
+                err.contains(expected_err),
+                "expected '{expected_err}', got: {err}"
+            );
+
+            let mut reaped = false;
+            for _ in 0..50 {
+                if !pid_alive(pid) {
+                    reaped = true;
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            assert!(
+                reaped,
+                "child {pid} must be killed and reaped when PTY I/O setup fails"
+            );
+        }
+    }
+
+    /// RCA3-BUG-006: `TerminalManager::close()` must not execute blocking
+    /// `child.wait()` synchronously on the Tokio async executor thread.
+    #[tokio::test(flavor = "current_thread")]
+    async fn close_does_not_block_tokio_event_loop_on_child_wait() {
+        let (tx, _rx) = mpsc::channel(8);
+        let caps = CapabilityAuthority::fixed(CAP_TERMINAL);
+        let mut mgr = TerminalManager::new(tx, caps);
+
+        let killed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reaped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (unblock_tx, unblock_rx) = std::sync::mpsc::channel();
+
+        let (input_tx, _input_rx) = mpsc::channel(1);
+        let reader_handle = tokio::spawn(async {});
+        mgr.sessions.insert(
+            "slow-reap".to_string(),
+            PtySession {
+                input_tx,
+                master: Box::new(FailingMasterPty {
+                    fail_writer: false,
+                    fail_reader: false,
+                }),
+                reader_handle,
+                child: Box::new(BlockingWaitChild {
+                    killed: Arc::clone(&killed),
+                    reaped: Arc::clone(&reaped),
+                    unblock_rx: std::sync::Mutex::new(Some(unblock_rx)),
+                }),
+            },
+        );
+
+        // If close() called child.wait() synchronously, this call would
+        // deadlock because unblock_tx is only sent AFTER close() returns.
+        mgr.close("slow-reap");
+        assert!(
+            killed.load(std::sync::atomic::Ordering::SeqCst),
+            "child.kill() must be called immediately on close()"
+        );
+        assert!(
+            !reaped.load(std::sync::atomic::Ordering::SeqCst),
+            "blocking wait() must run asynchronously off the event loop"
+        );
+
+        // Release the blocking wait() and confirm the background reaper completes.
+        unblock_tx.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !reaped.load(std::sync::atomic::Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("background reaper must finish child.wait()");
     }
 }

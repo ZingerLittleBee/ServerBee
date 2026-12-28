@@ -52,6 +52,15 @@ const EMPTY_MAINTENANCE_FORM: MaintenanceFormState = {
   title: ''
 }
 
+export function isoToDatetimeLocal(iso: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) {
+    return iso.slice(0, 16)
+  }
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
 function maintenanceFormFromItem(item: MaintenanceItem | null): MaintenanceFormState {
   if (!item) {
     return EMPTY_MAINTENANCE_FORM
@@ -59,10 +68,10 @@ function maintenanceFormFromItem(item: MaintenanceItem | null): MaintenanceFormS
   return {
     active: item.active,
     description: item.description ?? '',
-    endAt: item.end_at.slice(0, 16),
+    endAt: isoToDatetimeLocal(item.end_at),
     isPublic: item.is_public,
     selectedServers: parseServerIds(item.server_ids_json),
-    startAt: item.start_at.slice(0, 16),
+    startAt: isoToDatetimeLocal(item.start_at),
     title: item.title
   }
 }

@@ -240,11 +240,14 @@ fn decode_chunked_body(mut input: &[u8]) -> anyhow::Result<Vec<u8>> {
         if chunk_size == 0 {
             break;
         }
-        if input.len() < chunk_size + 2 || &input[chunk_size..chunk_size + 2] != b"\r\n" {
+        let needed = chunk_size
+            .checked_add(2)
+            .ok_or_else(|| anyhow::anyhow!("chunk size overflow in tailscaled response"))?;
+        if input.len() < needed || &input[chunk_size..needed] != b"\r\n" {
             anyhow::bail!("truncated chunk payload in tailscaled response");
         }
         out.extend_from_slice(&input[..chunk_size]);
-        input = &input[chunk_size + 2..];
+        input = &input[needed..];
     }
     Ok(out)
 }

@@ -22,15 +22,27 @@ export function StatusPageConfigForm({ servers }: { servers: ServerResponse[] })
   const { t } = useTranslation(['settings', 'common'])
   const queryClient = useQueryClient()
 
-  const { data: config, isLoading } = useQuery<StatusPageItem>({
+  const {
+    data: config,
+    error,
+    isError,
+    isFetching,
+    isLoading,
+    refetch
+  } = useQuery<StatusPageItem>({
     queryKey: ['status-page-config'],
     queryFn: () => api.get<StatusPageItem>('/api/status-page')
   })
 
   const [state, setState] = useState<ConfigFormState | null>(null)
+  const [yellowInput, setYellowInput] = useState('')
+  const [redInput, setRedInput] = useState('')
 
   if (config && state === null) {
-    setState(configFromItem(config))
+    const initial = configFromItem(config)
+    setState(initial)
+    setYellowInput(String(initial.yellowThreshold))
+    setRedInput(String(initial.redThreshold))
   }
 
   const mutation = useMutation({
@@ -42,6 +54,30 @@ export function StatusPageConfigForm({ servers }: { servers: ServerResponse[] })
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : t('common:errors.failed'))
   })
+
+  if (isError && !state) {
+    return (
+      <Card>
+        <CardContent className="flex flex-col items-start gap-3 py-6" role="alert">
+          <div className="flex items-start gap-2 text-destructive text-sm">
+            <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+            <p>{error instanceof Error ? error.message : t('common:errors.data_load_failed')}</p>
+          </div>
+          <Button
+            disabled={isFetching}
+            onClick={() => {
+              refetch().catch(() => undefined)
+            }}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            {t('common:retry', { defaultValue: 'Retry' })}
+          </Button>
+        </CardContent>
+      </Card>
+    )
+  }
 
   if (isLoading || !state) {
     return (
@@ -244,10 +280,24 @@ export function StatusPageConfigForm({ servers }: { servers: ServerResponse[] })
                 id="sp-yellow"
                 max={100}
                 min={0}
-                onChange={(e) => update('yellowThreshold', Number(e.target.value) || 100)}
+                onBlur={() => {
+                  if (yellowInput.trim() === '') {
+                    setYellowInput(String(state.yellowThreshold))
+                  }
+                }}
+                onChange={(e) => {
+                  const raw = e.target.value
+                  setYellowInput(raw)
+                  if (raw !== '') {
+                    const parsed = Number(raw)
+                    if (Number.isFinite(parsed)) {
+                      update('yellowThreshold', parsed)
+                    }
+                  }
+                }}
                 step={0.1}
                 type="number"
-                value={state.yellowThreshold}
+                value={yellowInput}
               />
               <p className="text-muted-foreground text-xs">{t('status_pages.uptime_yellow_hint')}</p>
             </div>
@@ -257,10 +307,24 @@ export function StatusPageConfigForm({ servers }: { servers: ServerResponse[] })
                 id="sp-red"
                 max={100}
                 min={0}
-                onChange={(e) => update('redThreshold', Number(e.target.value) || 95)}
+                onBlur={() => {
+                  if (redInput.trim() === '') {
+                    setRedInput(String(state.redThreshold))
+                  }
+                }}
+                onChange={(e) => {
+                  const raw = e.target.value
+                  setRedInput(raw)
+                  if (raw !== '') {
+                    const parsed = Number(raw)
+                    if (Number.isFinite(parsed)) {
+                      update('redThreshold', parsed)
+                    }
+                  }
+                }}
                 step={0.1}
                 type="number"
-                value={state.redThreshold}
+                value={redInput}
               />
               <p className="text-muted-foreground text-xs">{t('status_pages.uptime_red_hint')}</p>
             </div>

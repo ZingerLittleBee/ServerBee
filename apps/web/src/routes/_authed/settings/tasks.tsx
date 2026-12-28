@@ -42,7 +42,7 @@ function TasksPage() {
   )
 }
 
-function OneshotTaskPanel() {
+export function OneshotTaskPanel() {
   const { t } = useTranslation(['settings', 'common'])
   const queryClient = useQueryClient()
   const [command, setCommand] = useState('')
@@ -98,16 +98,19 @@ function OneshotTaskPanel() {
     setSelectedServerIds((prev) => (prev.includes(id) ? prev.filter((s) => s !== id) : [...prev, id]))
   }
 
+  const execEnabledServers = servers
+    ? servers.filter((server) =>
+        getEffectiveCapabilityEnabled(server.effective_capabilities, server.capabilities, CAP_EXEC)
+      )
+    : []
+  const allEligibleSelected =
+    execEnabledServers.length > 0 && execEnabledServers.every((server) => selectedServerIds.includes(server.id))
+
   const selectAll = () => {
-    if (!servers) {
+    if (execEnabledServers.length === 0) {
       return
     }
-    const execEnabledServers = servers.filter((server) =>
-      getEffectiveCapabilityEnabled(server.effective_capabilities, server.capabilities, CAP_EXEC)
-    )
-    setSelectedServerIds(
-      selectedServerIds.length === execEnabledServers.length ? [] : execEnabledServers.map((server) => server.id)
-    )
+    setSelectedServerIds(allEligibleSelected ? [] : execEnabledServers.map((server) => server.id))
   }
 
   return (
@@ -151,10 +154,14 @@ function OneshotTaskPanel() {
           <div>
             <div className="mb-2 flex items-center justify-between">
               <span className="font-medium text-sm">{t('tasks.target_servers')}</span>
-              <Button onClick={selectAll} size="sm" type="button" variant="ghost">
-                {servers && selectedServerIds.length === servers.length
-                  ? t('tasks.deselect_all')
-                  : t('tasks.select_all')}
+              <Button
+                disabled={execEnabledServers.length === 0}
+                onClick={selectAll}
+                size="sm"
+                type="button"
+                variant="ghost"
+              >
+                {allEligibleSelected ? t('tasks.deselect_all') : t('tasks.select_all')}
               </Button>
             </div>
             {!servers || servers.length === 0 ? (

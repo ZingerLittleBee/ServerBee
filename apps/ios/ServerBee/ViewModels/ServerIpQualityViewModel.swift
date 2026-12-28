@@ -15,6 +15,11 @@ final class ServerIpQualityViewModel {
     var checkError: String?
 
     private var hasLoaded = false
+    private let pollInterval: Duration
+
+    init(pollInterval: Duration = .seconds(2)) {
+        self.pollInterval = pollInterval
+    }
 
     func loadIfNeeded(serverId: String, apiClient: APIClient) async {
         guard !hasLoaded else { return }
@@ -51,6 +56,7 @@ final class ServerIpQualityViewModel {
             // Endpoint returns a bare "ok" string.
             let _: String = try await apiClient.post("/api/ip-quality/servers/\(serverId)/check")
         } catch {
+            if Task.isCancelled || error is CancellationError { return }
             checkError = friendlyMessage(for: error)
             return
         }
@@ -58,8 +64,14 @@ final class ServerIpQualityViewModel {
         // Poll for an updated snapshot (the agent runs the check asynchronously).
         let before = data?.ipQuality?.checkedAt
         for _ in 0..<6 {
-            try? await Task.sleep(for: .seconds(2))
+            do {
+                try await Task.sleep(for: pollInterval)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
             if let fresh = await fetchData(serverId: serverId, apiClient: apiClient) {
+                guard !Task.isCancelled else { return }
                 data = fresh
                 if fresh.ipQuality?.checkedAt != before { return }
             }
@@ -70,6 +82,7 @@ final class ServerIpQualityViewModel {
         do {
             return try await apiClient.get("/api/ip-quality/servers/\(serverId)")
         } catch {
+            if Task.isCancelled || error is CancellationError { return nil }
             AppLog.viewModel.error("IP quality fetch failed: \(String(describing: error), privacy: .public)")
             return nil
         }

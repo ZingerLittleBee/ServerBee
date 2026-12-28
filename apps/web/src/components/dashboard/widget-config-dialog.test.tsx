@@ -254,6 +254,66 @@ describe('WidgetConfigDialog', () => {
     expect(onSubmit).toHaveBeenCalledWith('', JSON.stringify({ monitor_ids: ['mon-1'] }))
   })
 
+  it('toggles once when clicking the checkbox directly and does not nest Checkbox inside a button', () => {
+    const onSubmit = vi.fn()
+    render(
+      <WidgetConfigDialog
+        onOpenChange={noop}
+        onSubmit={onSubmit}
+        open
+        servers={mockServers as never}
+        widgetType="service-status"
+      />
+    )
+
+    const checkboxes = screen.getAllByTestId('checkbox') as HTMLInputElement[]
+    expect(checkboxes[0].closest('button')).toBeNull()
+    expect(checkboxes[0].checked).toBe(false)
+
+    fireEvent.click(checkboxes[0])
+    expect(checkboxes[0].checked).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    expect(onSubmit).toHaveBeenCalledWith('', JSON.stringify({ monitor_ids: ['mon-1'] }))
+  })
+
+  it('drops cleared optional label from metric-card submitted config instead of persisting empty string', () => {
+    const onSubmit = vi.fn()
+    render(
+      <WidgetConfigDialog
+        onOpenChange={noop}
+        onSubmit={onSubmit}
+        open
+        servers={mockServers as never}
+        widget={{
+          id: 'w-metric',
+          dashboard_id: 'dash-1',
+          widget_type: 'metric-card',
+          title: null,
+          config_json: JSON.stringify({ server_id: 'srv-1', metric: 'cpu', label: 'Custom CPU' }),
+          grid_x: 0,
+          grid_y: 0,
+          grid_w: 3,
+          grid_h: 2,
+          sort_order: 0,
+          created_at: '2026-03-20T00:00:00Z'
+        }}
+        widgetType="metric-card"
+      />
+    )
+
+    const labelInput = screen.getByDisplayValue('Custom CPU')
+    fireEvent.change(labelInput, { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    const [, configJson] = onSubmit.mock.calls[0]
+    const parsed = JSON.parse(configJson) as Record<string, unknown>
+    expect(parsed.label).toBeUndefined()
+    expect('label' in parsed).toBe(false)
+    expect(parsed).toEqual({ server_id: 'srv-1', metric: 'cpu' })
+  })
+
   it('renders a server multi-select for server-map widget', () => {
     render(
       <WidgetConfigDialog

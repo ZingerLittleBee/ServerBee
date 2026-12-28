@@ -309,4 +309,41 @@ describe('ServerCard', () => {
     const { container } = renderCard(makeServer({ online: false }))
     expect((container.firstElementChild as HTMLElement).className).toContain('h-full')
   })
+
+  it('rerenders live metric updates even when last_active timestamp is unchanged', () => {
+    const sameSecond = 1_735_000_000
+    const initial = makeServer({
+      cpu: 12,
+      load1: 0.25,
+      load5: 0.3,
+      load15: 0.4,
+      process_count: 100,
+      tcp_conn: 10,
+      udp_conn: 2,
+      last_active: sameSecond
+    })
+    const { rerender } = renderCard(initial)
+    expect(screen.getByText('0.25')).toBeDefined()
+    expect(screen.getByText('100 / 10 / 2')).toBeDefined()
+
+    const updated = {
+      ...initial,
+      cpu: 88,
+      load1: 3.45,
+      load5: 2.1,
+      load15: 1.5,
+      process_count: 256,
+      tcp_conn: 44,
+      udp_conn: 9,
+      last_active: sameSecond
+    }
+    rerender(
+      <TooltipProvider>
+        <ServerCard server={updated} />
+      </TooltipProvider>
+    )
+
+    expect(screen.getByText('3.45')).toBeDefined()
+    expect(screen.getByText('256 / 44 / 9')).toBeDefined()
+  })
 })

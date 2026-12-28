@@ -151,19 +151,8 @@ impl OAuthService {
         info: &OAuthUserInfo,
         allow_registration: bool,
     ) -> Result<user::Model, AppError> {
-        // Check if OAuth account already exists
-        let existing = oauth_account::Entity::find()
-            .filter(oauth_account::Column::Provider.eq(provider))
-            .filter(oauth_account::Column::ProviderUserId.eq(&info.provider_user_id))
-            .one(db)
-            .await?;
-
-        if let Some(account) = existing {
-            // Return the linked user
-            let user = user::Entity::find_by_id(&account.user_id)
-                .one(db)
-                .await?
-                .ok_or_else(|| AppError::Internal("OAuth-linked user not found".to_string()))?;
+        // Fast path: check if OAuth account already exists
+        if let Some(user) = find_linked_user(db, provider, &info.provider_user_id).await? {
             return Ok(user);
         }
 
@@ -174,13 +163,37 @@ impl OAuthService {
             ));
         }
 
-        // Create a new user
-        let username = generate_oauth_username(db, provider, info).await;
+        // Hash the generated password outside the transaction so we never hold
+        // a database write lock across Argon2 work.
         let random_password = AuthService::generate_session_token();
-        let user = AuthService::create_user(db, &username, &random_password, "member").await?;
+        let password_hash = AuthService::hash_password_async(&random_password).await?;
 
-        // Link OAuth account
+        let txn = db.begin().await?;
+
+        // Re-check inside the transaction in case a concurrent login already
+        // linked this provider identity while we were hashing the password.
+        if let Some(user) = find_linked_user(&txn, provider, &info.provider_user_id).await? {
+            txn.commit().await?;
+            return Ok(user);
+        }
+
+        let username = generate_oauth_username(&txn, provider, info).await?;
         let now = Utc::now();
+        let new_user = user::ActiveModel {
+            id: Set(Uuid::new_v4().to_string()),
+            username: Set(username),
+            password_hash: Set(password_hash),
+            role: Set("member".to_string()),
+            totp_secret: Set(None),
+            must_change_password: Set(false),
+            password_changed_at: Set(None),
+            created_at: Set(now),
+            updated_at: Set(now),
+        };
+        let user = new_user.insert(&txn).await?;
+
+        // Link OAuth account atomically in the same transaction so a failure
+        // rolls back the newly inserted user instead of leaving an orphan row.
         let account = oauth_account::ActiveModel {
             id: Set(Uuid::new_v4().to_string()),
             user_id: Set(user.id.clone()),
@@ -190,8 +203,19 @@ impl OAuthService {
             display_name: Set(info.display_name.clone()),
             created_at: Set(now),
         };
-        account.insert(db).await?;
+        if let Err(err) = account.insert(&txn).await {
+            let is_unique = matches!(err.sql_err(), Some(SqlErr::UniqueConstraintViolation(_)));
+            drop(txn);
+            if is_unique
+                && let Some(existing_user) =
+                    find_linked_user(db, provider, &info.provider_user_id).await?
+            {
+                return Ok(existing_user);
+            }
+            return Err(err.into());
+        }
 
+        txn.commit().await?;
         Ok(user)
     }
 
@@ -222,6 +246,28 @@ impl OAuthService {
         }
         Ok(())
     }
+}
+
+async fn find_linked_user<C: ConnectionTrait>(
+    db: &C,
+    provider: &str,
+    provider_user_id: &str,
+) -> Result<Option<user::Model>, AppError> {
+    let existing = oauth_account::Entity::find()
+        .filter(oauth_account::Column::Provider.eq(provider))
+        .filter(oauth_account::Column::ProviderUserId.eq(provider_user_id))
+        .one(db)
+        .await?;
+
+    let Some(account) = existing else {
+        return Ok(None);
+    };
+
+    let user = user::Entity::find_by_id(&account.user_id)
+        .one(db)
+        .await?
+        .ok_or_else(|| AppError::Internal("OAuth-linked user not found".to_string()))?;
+    Ok(Some(user))
 }
 
 fn parse_github_user_info(resp: &serde_json::Value) -> Result<OAuthUserInfo, AppError> {
@@ -279,12 +325,12 @@ fn build_basic_client_raw(
 }
 
 /// Generate a unique username for an OAuth user.
-async fn generate_oauth_username(
-    db: &DatabaseConnection,
+async fn generate_oauth_username<C: ConnectionTrait>(
+    db: &C,
     provider: &str,
     info: &OAuthUserInfo,
-) -> String {
-    // Try display_name first, then email prefix, then provider_user_id
+) -> Result<String, AppError> {
+    // Try display_name first, then email prefix, then fallback "user"
     let base = info
         .display_name
         .as_deref()
@@ -296,20 +342,29 @@ async fn generate_oauth_username(
 
     let candidate = format!("{provider}_{base}");
 
-    // Check if exists, append random suffix if needed
+    // Check if exists, propagating DB errors instead of silently ignoring them
     let exists = user::Entity::find()
         .filter(user::Column::Username.eq(&candidate))
         .one(db)
-        .await
-        .ok()
-        .flatten();
+        .await?;
 
     if exists.is_none() {
-        return candidate;
+        return Ok(candidate);
     }
 
-    // Append random suffix
-    format!("{candidate}_{}", &Uuid::new_v4().to_string()[..6])
+    // Append random suffix and verify uniqueness
+    for _ in 0..8 {
+        let suffixed = format!("{candidate}_{}", &Uuid::new_v4().to_string()[..6]);
+        let taken = user::Entity::find()
+            .filter(user::Column::Username.eq(&suffixed))
+            .one(db)
+            .await?;
+        if taken.is_none() {
+            return Ok(suffixed);
+        }
+    }
+
+    Ok(format!("{candidate}_{}", Uuid::new_v4().simple()))
 }
 
 #[cfg(test)]
@@ -723,5 +778,69 @@ mod tests {
             AppError::NotFound(msg) => assert!(msg.contains("OAuth account not found")),
             other => panic!("expected NotFound, got {other:?}"),
         }
+    }
+
+    // find_or_create_user rolls back the newly inserted user if linking oauth_accounts fails.
+    #[tokio::test]
+    async fn find_or_create_user_rolls_back_user_on_oauth_link_failure() {
+        use sea_orm::ConnectionTrait;
+
+        let (db, _tmp) = setup_test_db().await;
+        db.execute_unprepared(
+            "CREATE TRIGGER fail_oauth_link BEFORE INSERT ON oauth_accounts \
+             BEGIN SELECT RAISE(ABORT, 'simulated link failure'); END;",
+        )
+        .await
+        .unwrap();
+
+        let info = user_info("fail-1", Some("orphan@example.com"), Some("Orphan"));
+        let err = OAuthService::find_or_create_user(&db, PROVIDER_GITHUB, &info, true)
+            .await
+            .expect_err("oauth link failure must return error");
+        assert!(matches!(err, AppError::Internal(_)));
+
+        // Transaction rollback must leave zero orphan users.
+        assert_eq!(
+            user::Entity::find().count(&db).await.unwrap(),
+            0,
+            "failed OAuth link must not leave an orphan user row"
+        );
+        assert_eq!(oauth_account::Entity::find().count(&db).await.unwrap(), 0);
+    }
+
+    // generate_oauth_username propagates DB errors instead of swallowing them.
+    #[tokio::test]
+    async fn generate_oauth_username_propagates_db_errors() {
+        use sea_orm::ConnectionTrait;
+
+        let (db, _tmp) = setup_test_db().await;
+        db.execute_unprepared("DROP TABLE oauth_accounts; DROP TABLE users;")
+            .await
+            .unwrap();
+
+        let info = user_info("err-1", None, Some("Alice"));
+        let err = generate_oauth_username(&db, PROVIDER_GITHUB, &info)
+            .await
+            .expect_err("DB error must be propagated rather than swallowed");
+        assert!(matches!(err, AppError::Internal(_)));
+    }
+
+    // Concurrent find_or_create_user calls for the same provider identity create one user.
+    #[tokio::test]
+    async fn find_or_create_user_concurrent_same_identity_creates_single_user() {
+        let (db, _tmp) = setup_test_db().await;
+        let info_a = user_info("race-42", Some("race@example.com"), Some("Racer"));
+        let info_b = user_info("race-42", Some("race@example.com"), Some("Racer"));
+
+        let (res_a, res_b) = tokio::join!(
+            OAuthService::find_or_create_user(&db, PROVIDER_GITHUB, &info_a, true),
+            OAuthService::find_or_create_user(&db, PROVIDER_GITHUB, &info_b, true),
+        );
+        let user_a = res_a.expect("first concurrent OAuth login should succeed");
+        let user_b = res_b.expect("second concurrent OAuth login should resolve to same user");
+
+        assert_eq!(user_a.id, user_b.id);
+        assert_eq!(user::Entity::find().count(&db).await.unwrap(), 1);
+        assert_eq!(oauth_account::Entity::find().count(&db).await.unwrap(), 1);
     }
 }

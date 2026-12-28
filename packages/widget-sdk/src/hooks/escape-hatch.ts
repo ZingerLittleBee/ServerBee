@@ -8,16 +8,24 @@ import {
 } from '@tanstack/react-query'
 
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const hasBody = body !== undefined
   const res = await fetch(path, {
     method,
     credentials: 'include',
-    headers: body ? { 'content-type': 'application/json' } : undefined,
-    body: body ? JSON.stringify(body) : undefined
+    headers: hasBody ? { 'content-type': 'application/json' } : undefined,
+    body: hasBody ? JSON.stringify(body) : undefined
   })
   if (!res.ok) {
     throw new Error(`${method} ${path}: ${res.status}`)
   }
-  const json = await res.json()
+  if (res.status === 204 || res.status === 205) {
+    return undefined as T
+  }
+  const text = await res.text()
+  if (text.trim().length === 0) {
+    return undefined as T
+  }
+  const json: unknown = JSON.parse(text)
   return json && typeof json === 'object' && 'data' in json ? (json as { data: T }).data : (json as T)
 }
 

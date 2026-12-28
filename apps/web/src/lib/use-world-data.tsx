@@ -39,6 +39,9 @@ function fetchWorldData(): Promise<FeatureCollection<Geometry, CountryProperties
   globalFetchPromise = (async () => {
     try {
       const response = await fetch(WORLD_DATA_URL)
+      if (!response.ok) {
+        throw new Error(`Failed to fetch world data: HTTP ${response.status}`)
+      }
       const topology = (await response.json()) as WorldTopology
       const objectKey = Object.keys(topology.objects)[0]
       if (!objectKey) {
@@ -54,6 +57,8 @@ function fetchWorldData(): Promise<FeatureCollection<Geometry, CountryProperties
     } catch (error) {
       console.error('Failed to fetch world data:', error)
       return null
+    } finally {
+      globalFetchPromise = null
     }
   })()
 
@@ -74,10 +79,16 @@ export function useWorldDataStandalone() {
       return
     }
 
+    let cancelled = false
     fetchWorldData().then((data) => {
-      setWorldData(data)
-      setIsLoading(false)
+      if (!cancelled) {
+        setWorldData(data)
+        setIsLoading(false)
+      }
     })
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   return { worldData, isLoading }

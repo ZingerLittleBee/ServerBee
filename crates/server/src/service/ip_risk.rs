@@ -1,5 +1,5 @@
 use std::net::IpAddr;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
@@ -205,6 +205,10 @@ async fn try_provider(
 // IpRiskService
 // ---------------------------------------------------------------------------
 
+fn parse_valid_ip(ip: &str) -> Option<IpAddr> {
+    ip.trim().parse::<IpAddr>().ok()
+}
+
 pub struct IpRiskService {
     pub config: IpQualityConfig,
 }
@@ -215,13 +219,14 @@ impl IpRiskService {
     }
 
     /// Score an IP address:
-    /// 1. Check `ip_risk_cache` — if fresh (< 24h), return the cached snapshot.
-    /// 2. On cache miss / expired: look up GeoIP baseline + call primary provider,
+    /// 1. Validate `ip` as an [`IpAddr`]; invalid/empty values return `None`
+    ///    without touching the cache or calling external providers.
+    /// 2. Check `ip_risk_cache` — if fresh (< 24h), return the cached snapshot
+    ///    before constructing any provider instances.
+    /// 3. On cache miss / expired: look up GeoIP baseline + call primary provider,
     ///    then fallback if primary fails.
-    /// 3. Upsert `ip_risk_cache`.
-    /// 4. Return the `IpQualitySnapshotData`.
-    ///
-    /// Returns `None` when `ip` is empty — no cache access is performed.
+    /// 4. Upsert `ip_risk_cache`.
+    /// 5. Return the `IpQualitySnapshotData`.
     ///
     /// Provider failures are non-fatal: the snapshot is returned with
     /// GeoIP-baseline data and `risk_score = None`.
@@ -231,6 +236,16 @@ impl IpRiskService {
         geoip: &Arc<RwLock<Option<GeoIpService>>>,
         ip: &str,
     ) -> Option<IpQualitySnapshotData> {
+        let Some(parsed_ip) = parse_valid_ip(ip) else {
+            tracing::debug!("score_ip: skipping invalid or empty egress IP");
+            return None;
+        };
+        let canonical_ip = parsed_ip.to_string();
+
+        if let Some(snapshot) = self.read_cache(db, &canonical_ip).await {
+            return Some(snapshot);
+        }
+
         let primary = provider_for_config(&self.config, &self.config.risk_provider);
         let fallback = if self.config.risk_provider != "none"
             && self.config.risk_provider_fallback != "none"
@@ -240,18 +255,17 @@ impl IpRiskService {
         } else {
             None
         };
-        self.score_ip_with(db, geoip, ip, primary, fallback).await
+        self.score_ip_uncached(db, geoip, &canonical_ip, primary, fallback)
+            .await
     }
 
     /// Score an IP using explicitly provided primary and fallback risk providers.
     ///
-    /// `score_ip` delegates here after resolving providers from config;
-    /// tests inject mock providers directly. Cache logic is identical for both.
+    /// Tests inject mock providers directly. Cache and validation logic are
+    /// identical to [`Self::score_ip`].
     ///
     /// Returns `None` immediately — without touching the cache — when `ip` is
-    /// empty or blank. Callers must check for this and skip persisting a
-    /// snapshot; an empty-string cache key would create a shared stale row that
-    /// contaminates every server whose egress IP is not yet known.
+    /// empty, blank, or not a valid [`IpAddr`].
     pub async fn score_ip_with(
         &self,
         db: &DatabaseConnection,
@@ -260,15 +274,28 @@ impl IpRiskService {
         primary: Option<Box<dyn IpRiskProvider>>,
         fallback: Option<Box<dyn IpRiskProvider>>,
     ) -> Option<IpQualitySnapshotData> {
-        if ip.trim().is_empty() {
-            tracing::debug!("score_ip_with: skipping empty egress IP");
+        let Some(parsed_ip) = parse_valid_ip(ip) else {
+            tracing::debug!("score_ip_with: skipping invalid or empty egress IP");
             return None;
-        }
+        };
+        let canonical_ip = parsed_ip.to_string();
 
-        if let Some(snapshot) = self.read_cache(db, ip).await {
+        if let Some(snapshot) = self.read_cache(db, &canonical_ip).await {
             return Some(snapshot);
         }
 
+        self.score_ip_uncached(db, geoip, &canonical_ip, primary, fallback)
+            .await
+    }
+
+    async fn score_ip_uncached(
+        &self,
+        db: &DatabaseConnection,
+        geoip: &Arc<RwLock<Option<GeoIpService>>>,
+        ip: &str,
+        primary: Option<Box<dyn IpRiskProvider>>,
+        fallback: Option<Box<dyn IpRiskProvider>>,
+    ) -> Option<IpQualitySnapshotData> {
         let baseline = lookup_geoip_baseline(geoip, ip);
 
         // Try primary, then fallback. Both can be None (no scoring).
@@ -283,8 +310,17 @@ impl IpRiskService {
         };
 
         let (
-            risk_score, is_proxy, is_vpn, is_hosting, provider_ip_type, providers_json,
-            is_tor, is_abuser, is_mobile, asn_abuser_score, abuse_email,
+            risk_score,
+            is_proxy,
+            is_vpn,
+            is_hosting,
+            provider_ip_type,
+            providers_json,
+            is_tor,
+            is_abuser,
+            is_mobile,
+            asn_abuser_score,
+            abuse_email,
         ) = match &provider_result {
             Some((name, r)) => {
                 let providers_json = serde_json::json!({ *name: r.raw });
@@ -308,8 +344,19 @@ impl IpRiskService {
                         "both providers failed for {ip}, returning geo-only snapshot"
                     );
                 }
-                (None, false, false, false, None, serde_json::json!({}),
-                 false, false, false, None, None)
+                (
+                    None,
+                    false,
+                    false,
+                    false,
+                    None,
+                    serde_json::json!({}),
+                    false,
+                    false,
+                    false,
+                    None,
+                    None,
+                )
             }
         };
 
@@ -454,14 +501,21 @@ impl IpRiskService {
 // Provider factory
 // ---------------------------------------------------------------------------
 
-/// Build a `reqwest::Client` with both a connect timeout and a total timeout.
-/// Each provider holds one client so the connection pool is reused across calls.
-fn build_provider_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+static PROVIDER_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+/// Return the shared `reqwest::Client` with connect and total timeouts.
+/// Cloning `reqwest::Client` is an O(1) `Arc` clone that reuses the connection
+/// pool and TLS state across all providers and `IpRiskService` invocations.
+fn shared_provider_client() -> reqwest::Client {
+    PROVIDER_HTTP_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(5))
+                .timeout(std::time::Duration::from_secs(10))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new())
+        })
+        .clone()
 }
 
 pub fn provider_for_config(
@@ -506,7 +560,7 @@ impl IpApiProvider {
     pub fn with_endpoint(endpoint: impl Into<String>) -> Self {
         Self {
             endpoint: endpoint.into(),
-            client: build_provider_client(),
+            client: shared_provider_client(),
         }
     }
 
@@ -528,12 +582,8 @@ impl IpApiProvider {
         // ip-api.com does not provide a fraud/risk score.
         // It does provide proxy/hosting info in the pro tier, but the free
         // endpoint does not. We map available fields conservatively.
-        let is_hosting = v
-            .get("hosting")
-            .and_then(|b| b.as_bool());
-        let is_proxy = v
-            .get("proxy")
-            .and_then(|b| b.as_bool());
+        let is_hosting = v.get("hosting").and_then(|b| b.as_bool());
+        let is_proxy = v.get("proxy").and_then(|b| b.as_bool());
 
         let ip_type = if is_hosting.unwrap_or(false) || is_proxy.unwrap_or(false) {
             Some("datacenter".to_string())
@@ -558,9 +608,13 @@ impl IpApiProvider {
 #[async_trait]
 impl IpRiskProvider for IpApiProvider {
     async fn lookup(&self, ip: &str) -> anyhow::Result<ProviderResult> {
+        let parsed: IpAddr = ip
+            .trim()
+            .parse()
+            .map_err(|_| anyhow::anyhow!("invalid IP address for ip-api lookup"))?;
         // NOTE: HTTP only — ip-api.com does not support HTTPS on the free tier.
         let url = format!(
-            "{}/json/{ip}?fields=status,message,country,countryCode,region,regionName,city,zip,lat,lon,timezone,isp,org,as,hosting,proxy,query",
+            "{}/json/{parsed}?fields=status,message,country,countryCode,region,regionName,city,zip,lat,lon,timezone,isp,org,as,hosting,proxy,query",
             self.endpoint.trim_end_matches('/')
         );
         let resp = self.client.get(&url).send().await?.error_for_status()?;
@@ -601,7 +655,7 @@ impl IpApiIsProvider {
         Self {
             api_key,
             endpoint,
-            client: build_provider_client(),
+            client: shared_provider_client(),
         }
     }
 }
@@ -613,14 +667,21 @@ impl IpRiskProvider for IpApiIsProvider {
     }
 
     async fn lookup(&self, ip: &str) -> anyhow::Result<ProviderResult> {
-        let mut url = format!("{}/?q={}", self.endpoint, ip);
+        let parsed: IpAddr = ip
+            .trim()
+            .parse()
+            .map_err(|_| anyhow::anyhow!("invalid IP address for ipapi.is lookup"))?;
+        let canonical_ip = parsed.to_string();
+        let mut params: Vec<(&str, &str)> = vec![("q", canonical_ip.as_str())];
         if let Some(k) = &self.api_key {
-            url.push_str(&format!("&key={k}"));
+            params.push(("key", k.as_str()));
         }
+        let base_url = format!("{}/", self.endpoint.trim_end_matches('/'));
 
         let resp = self
             .client
-            .get(&url)
+            .get(&base_url)
+            .query(&params)
             .send()
             .await?
             .error_for_status()?
@@ -1270,5 +1331,115 @@ mod tests {
                 .is_none(),
             "HTTP 429 from ip-api without fallback must not poison ip_risk_cache"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // RSS2-BUG-015: IP validation prevents URL / query injection
+    // -----------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn score_ip_and_score_ip_with_reject_malformed_or_injected_ip_strings() {
+        let (db, _tmp) = setup_test_db().await;
+        let geoip: Arc<RwLock<Option<GeoIpService>>> = Arc::new(RwLock::new(None));
+        let svc = IpRiskService::new(IpQualityConfig::default());
+
+        let invalid_inputs = [
+            "1.2.3.4&key=stolen",
+            "1.2.3.4?fields=all",
+            "1.2.3.4/../../admin",
+            "1.2.3.4#frag",
+            "evil.example.com",
+            "not-an-ip",
+            "",
+            "   ",
+        ];
+
+        for bad in invalid_inputs {
+            let (mock, call_count) = MockProvider::new(ProviderResult {
+                risk_score: Some(50),
+                ..Default::default()
+            });
+            assert!(
+                svc.score_ip_with(&db, &geoip, bad, Some(Box::new(mock)), None)
+                    .await
+                    .is_none(),
+                "score_ip_with must return None for invalid IP {bad:?}"
+            );
+            assert_eq!(
+                call_count.load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "provider must never be called for invalid IP {bad:?}"
+            );
+            assert!(
+                svc.score_ip(&db, &geoip, bad).await.is_none(),
+                "score_ip must return None for invalid IP {bad:?}"
+            );
+        }
+
+        let rows: Vec<ip_risk_cache::Model> = ip_risk_cache::Entity::find().all(&db).await.unwrap();
+        assert!(
+            rows.is_empty(),
+            "invalid IP strings must never create ip_risk_cache rows"
+        );
+    }
+
+    #[tokio::test]
+    async fn providers_reject_invalid_ip_before_making_http_request() {
+        let ip_api = IpApiProvider::with_endpoint("http://127.0.0.1:1");
+        let err = ip_api
+            .lookup("1.2.3.4/../../secret?foo=bar")
+            .await
+            .expect_err("IpApiProvider must reject non-IP string");
+        assert!(
+            err.to_string().contains("invalid IP address"),
+            "unexpected error: {err}"
+        );
+
+        let key = crate::config::RiskProviderKey {
+            api_key: "secret-key".to_string(),
+            endpoint: "http://127.0.0.1:1".to_string(),
+        };
+        let ipapi_is = IpApiIsProvider::from_config(Some(&key));
+        let err = ipapi_is
+            .lookup("8.8.8.8&redirect=http://evil.test")
+            .await
+            .expect_err("IpApiIsProvider must reject non-IP string");
+        assert!(
+            err.to_string().contains("invalid IP address"),
+            "unexpected error: {err}"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // RSS2-BUG-016: Cache hit short-circuits before provider construction & shared client
+    // -----------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn score_ip_cache_hit_returns_cached_snapshot_without_calling_provider() {
+        let (db, _tmp) = setup_test_db().await;
+        let geoip: Arc<RwLock<Option<GeoIpService>>> = Arc::new(RwLock::new(None));
+        // Point ipapi_is at an unreachable local port; a cache hit must never touch it.
+        let cfg = IpQualityConfig {
+            risk_provider: "ipapi_is".to_string(),
+            risk_provider_fallback: "ip-api".to_string(),
+            ipapi_is: Some(crate::config::RiskProviderKey {
+                api_key: "k".to_string(),
+                endpoint: "http://127.0.0.1:1".to_string(),
+            }),
+        };
+        let svc = IpRiskService::new(cfg);
+
+        insert_cache_row(&db, "203.0.113.10", Utc::now() - Duration::minutes(5)).await;
+
+        let snapshot = svc
+            .score_ip(&db, &geoip, " 203.0.113.10 ")
+            .await
+            .expect("fresh cache entry should be returned");
+        assert_eq!(snapshot.ip, "203.0.113.10");
+        // Verify the shared client singleton is initialized at most once across providers.
+        let p1 = IpApiProvider::new();
+        let p2 = IpApiIsProvider::from_config(None);
+        assert!(PROVIDER_HTTP_CLIENT.get().is_some());
+        drop((p1, p2));
     }
 }

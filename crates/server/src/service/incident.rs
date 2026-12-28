@@ -136,6 +136,8 @@ impl IncidentService {
             }
             if status == "resolved" && existing.resolved_at.is_none() {
                 model.resolved_at = Set(Some(Utc::now()));
+            } else if status != "resolved" && existing.resolved_at.is_some() {
+                model.resolved_at = Set(None);
             }
             model.status = Set(status);
         }
@@ -183,15 +185,20 @@ impl IncidentService {
         incident_id: &str,
         input: CreateIncidentUpdate,
     ) -> Result<incident_update::Model, AppError> {
-        // Verify incident exists
-        let existing = Self::get(db, incident_id).await?;
-
         if !VALID_STATUSES.contains(&input.status.as_str()) {
             return Err(AppError::Validation(format!(
                 "status must be one of: {}",
                 VALID_STATUSES.join(", ")
             )));
         }
+
+        let txn = db.begin().await?;
+
+        // Verify incident exists inside the transaction
+        let existing = incident::Entity::find_by_id(incident_id)
+            .one(&txn)
+            .await?
+            .ok_or_else(|| AppError::NotFound(format!("Incident {incident_id} not found")))?;
 
         let now = Utc::now();
         let update_model = incident_update::ActiveModel {
@@ -202,16 +209,21 @@ impl IncidentService {
             created_at: Set(now),
         };
 
-        let result = update_model.insert(db).await?;
+        let result = update_model.insert(&txn).await?;
 
-        // Also update the incident's status
+        // Sync parent incident status and resolved_at atomically
+        let existing_resolved_at = existing.resolved_at;
         let mut incident_model: incident::ActiveModel = existing.into();
-        if input.status == "resolved" {
+        if input.status == "resolved" && existing_resolved_at.is_none() {
             incident_model.resolved_at = Set(Some(now));
+        } else if input.status != "resolved" && existing_resolved_at.is_some() {
+            incident_model.resolved_at = Set(None);
         }
         incident_model.status = Set(input.status);
         incident_model.updated_at = Set(now);
-        incident_model.update(db).await?;
+        incident_model.update(&txn).await?;
+
+        txn.commit().await?;
 
         Ok(result)
     }
@@ -519,5 +531,146 @@ mod tests {
         let refreshed = IncidentService::get(&db, &created.id).await.unwrap();
         assert_eq!(refreshed.status, "resolved");
         assert!(refreshed.resolved_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn add_update_resolved_preserves_existing_resolved_at() {
+        let (db, _tmp) = setup_test_db().await;
+
+        let created = IncidentService::create(&db, make_input("preserve-ts"))
+            .await
+            .unwrap();
+
+        // Backdate resolved_at so any overwrite with Utc::now() is unmistakably detected.
+        let original_resolved = Utc.with_ymd_and_hms(2025, 1, 1, 0, 0, 0).unwrap();
+        let mut active: incident::ActiveModel = created.clone().into();
+        active.status = Set("resolved".to_string());
+        active.resolved_at = Set(Some(original_resolved));
+        active.update(&db).await.unwrap();
+
+        IncidentService::add_update(
+            &db,
+            &created.id,
+            CreateIncidentUpdate {
+                status: "resolved".to_string(),
+                message: "postmortem posted".to_string(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let refreshed = IncidentService::get(&db, &created.id).await.unwrap();
+        assert_eq!(refreshed.status, "resolved");
+        assert_eq!(
+            refreshed.resolved_at,
+            Some(original_resolved),
+            "repeated resolved update must not overwrite original resolved_at"
+        );
+    }
+
+    #[tokio::test]
+    async fn reopening_resolved_incident_clears_resolved_at_in_update_and_add_update() {
+        let (db, _tmp) = setup_test_db().await;
+
+        let mut input = make_input("reopen-me");
+        input.status = "resolved".to_string();
+        let created = IncidentService::create(&db, input).await.unwrap();
+        assert!(created.resolved_at.is_some());
+
+        // Reopen via IncidentService::update clears resolved_at.
+        let reopened = IncidentService::update(
+            &db,
+            &created.id,
+            UpdateIncident {
+                title: None,
+                status: Some("investigating".to_string()),
+                severity: None,
+                server_ids_json: None,
+                is_public: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(reopened.status, "investigating");
+        assert!(
+            reopened.resolved_at.is_none(),
+            "reopening via update() must clear resolved_at"
+        );
+
+        // Resolve via add_update, then reopen via add_update.
+        IncidentService::add_update(
+            &db,
+            &created.id,
+            CreateIncidentUpdate {
+                status: "resolved".to_string(),
+                message: "mitigated".to_string(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            IncidentService::get(&db, &created.id)
+                .await
+                .unwrap()
+                .resolved_at
+                .is_some()
+        );
+
+        IncidentService::add_update(
+            &db,
+            &created.id,
+            CreateIncidentUpdate {
+                status: "monitoring".to_string(),
+                message: "regression detected, reopening".to_string(),
+            },
+        )
+        .await
+        .unwrap();
+        let reopened_again = IncidentService::get(&db, &created.id).await.unwrap();
+        assert_eq!(reopened_again.status, "monitoring");
+        assert!(
+            reopened_again.resolved_at.is_none(),
+            "reopening via add_update() must clear resolved_at"
+        );
+    }
+
+    #[tokio::test]
+    async fn add_update_rolls_back_update_row_when_incident_sync_fails() {
+        let (db, _tmp) = setup_test_db().await;
+
+        let created = IncidentService::create(&db, make_input("atomic-check"))
+            .await
+            .unwrap();
+
+        // Force the parent incident UPDATE inside add_update to fail.
+        db.execute_unprepared(
+            "CREATE TRIGGER fail_incident_update BEFORE UPDATE ON incident \
+             BEGIN SELECT RAISE(ABORT, 'simulated failure'); END;",
+        )
+        .await
+        .unwrap();
+
+        let err = IncidentService::add_update(
+            &db,
+            &created.id,
+            CreateIncidentUpdate {
+                status: "identified".to_string(),
+                message: "must be rolled back".to_string(),
+            },
+        )
+        .await
+        .expect_err("add_update must fail when parent incident update fails");
+        assert!(matches!(err, AppError::Internal(_)));
+
+        // Transaction rollback must prevent an orphaned incident_update row.
+        let updates = incident_update::Entity::find()
+            .filter(incident_update::Column::IncidentId.eq(&created.id))
+            .all(&db)
+            .await
+            .unwrap();
+        assert!(
+            updates.is_empty(),
+            "incident_update insert must be rolled back when parent update fails"
+        );
     }
 }

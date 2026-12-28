@@ -85,3 +85,26 @@ describe('areWidgetServerDependenciesEqual for uptime-timeline', () => {
     expect(areWidgetServerDependenciesEqual(widget, [s1, s2], [{ ...s1, name: 'Edge 1 Renamed' }, s2])).toBe(false)
   })
 })
+
+describe('areWidgetServerDependenciesEqual for metric-card and module', () => {
+  it('scopes metric-card to its configured single server live metrics', () => {
+    const widget = makeWidget('metric-card', { metric: 'cpu', server_id: 's1' })
+    const s1 = makeServer({ id: 's1', cpu: 20 })
+    const s2 = makeServer({ id: 's2', cpu: 30 })
+
+    // Unrelated server live updates must not invalidate metric-card memoization.
+    expect(areWidgetServerDependenciesEqual(widget, [s1, s2], [s1, { ...s2, cpu: 95, last_active: 10 }])).toBe(true)
+
+    // Configured server live metric update must invalidate memoization.
+    expect(areWidgetServerDependenciesEqual(widget, [s1, s2], [{ ...s1, cpu: 80 }, s2])).toBe(false)
+  })
+
+  it('treats module widgets as independent of WidgetRenderer server updates', () => {
+    const widget = makeWidget('module', {})
+    const s1 = makeServer({ id: 's1', cpu: 20 })
+    const s2 = makeServer({ id: 's2', cpu: 50 })
+
+    expect(areWidgetServerDependenciesEqual(widget, [s1], [{ ...s1, cpu: 99, last_active: 10 }])).toBe(true)
+    expect(areWidgetServerDependenciesEqual(widget, [s1], [s1, s2])).toBe(true)
+  })
+})

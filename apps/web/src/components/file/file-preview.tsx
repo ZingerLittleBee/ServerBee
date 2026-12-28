@@ -75,11 +75,13 @@ function TextPreview({
         {
           onSuccess: () => {
             toast.success(t('save_success'))
-            refetchStat().then(({ data: stat }) => {
-              if (stat) {
-                loadedModifiedRef.current = stat.modified
-              }
-            })
+            refetchStat()
+              .then(({ data: stat, isError: isStatError }) => {
+                if (!isStatError && stat) {
+                  loadedModifiedRef.current = stat.modified
+                }
+              })
+              .catch(() => undefined)
           },
           onError: (err) => {
             toast.error(err instanceof Error ? err.message : t('save_failed'))
@@ -93,15 +95,24 @@ function TextPreview({
   const handleSave = useCallback(
     (value: string) => {
       pendingContentRef.current = value
-      refetchStat().then(({ data: stat }) => {
-        if (stat && stat.modified !== loadedModifiedRef.current) {
-          setConflictOpen(true)
-        } else {
-          doSave(value)
+      refetchStat().then(
+        ({ data: stat, isError: isStatError, error: statError }) => {
+          if (isStatError || !stat) {
+            toast.error(statError instanceof Error ? statError.message : t('save_failed'))
+            return
+          }
+          if (stat.modified !== loadedModifiedRef.current) {
+            setConflictOpen(true)
+          } else {
+            doSave(value)
+          }
+        },
+        (err) => {
+          toast.error(err instanceof Error ? err.message : t('save_failed'))
         }
-      })
+      )
     },
-    [refetchStat, doSave]
+    [refetchStat, doSave, t]
   )
 
   if (isLoading) {

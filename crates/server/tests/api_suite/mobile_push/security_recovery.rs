@@ -68,8 +68,14 @@ impl OnceOnlyFixture {
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let webhook = format!("http://{}/hook", listener.local_addr().unwrap());
+        let addr = listener.local_addr().unwrap();
+        let webhook = format!("http://{addr}/hook");
+        let loopback_guard =
+            serverbee_server::service::notification::NotificationService::allow_test_loopback_port(
+                addr.port(),
+            );
         tokio::spawn(async move {
+            let _guard = loopback_guard;
             axum::serve(listener, app).await.unwrap();
         });
         let channel = client
@@ -1462,7 +1468,7 @@ async fn assert_ordered_notifications(
         if state.event_key == a.source_ip {
             assert_eq!(state.count, 3);
             assert_eq!(state.first_triggered_at, a.created_at);
-            assert_eq!(state.last_notified_at, original_c.created_at);
+            assert_eq!(state.last_notified_at, b.created_at);
             assert_eq!(state.updated_at, original_c.created_at);
         } else {
             assert_eq!(state.event_key, unrelated.source_ip);

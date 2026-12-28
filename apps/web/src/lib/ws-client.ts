@@ -51,13 +51,19 @@ export class WsClient {
     }
 
     this.ws.onmessage = (event: MessageEvent) => {
+      let data: unknown
       try {
-        const data: unknown = JSON.parse(event.data as string)
-        for (const handler of this.handlers) {
-          handler(data)
-        }
+        data = JSON.parse(event.data as string)
       } catch {
         // Ignore malformed messages
+        return
+      }
+      for (const handler of [...this.handlers]) {
+        try {
+          handler(data)
+        } catch (err) {
+          console.error('WebSocket message handler failed:', err)
+        }
       }
     }
 

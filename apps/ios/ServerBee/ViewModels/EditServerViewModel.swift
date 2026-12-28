@@ -85,7 +85,7 @@ final class EditServerViewModel {
 
     func loadTags(serverId: String, apiClient: APIClient) async {
         if let tags: [String] = try? await apiClient.get("/api/servers/\(serverId)/tags") {
-            originalTags = tags
+            originalTags = Array(Set(tags)).sorted()
             tagsText = tags.joined(separator: ", ")
         }
     }
@@ -157,7 +157,9 @@ extension EditServerViewModel {
         request.currency = currency.isEmpty ? .clear : .set(currency)
         request.billingCycle = billingCycle.isEmpty ? .clear : .set(billingCycle)
         request.trafficLimitType = trafficLimitType.isEmpty ? .clear : .set(trafficLimitType)
-        request.price = tri(from: priceText, Double.init)
+        request.price = tri(from: priceText) { text in
+            Double(text).flatMap { $0.isFinite ? $0 : nil }
+        }
         request.billingStartDay = tri(from: billingStartDayText, Int.init)
         let selectedDate = hasExpiry ? BillingDate.string(from: expiryDate, timezone: billingTimezone) : nil
         let dateChanged = selectedDate != originalExpiryDate
@@ -172,17 +174,18 @@ extension EditServerViewModel {
             if timezoneChanged { renewal.billingTimezone = .set(billingTimezone) }
             request.renewal = renewal
         }
-        if trafficLimitGiBText.trimmingCharacters(in: .whitespaces).isEmpty {
-            request.trafficLimit = .clear
-        } else if let gib = Double(trafficLimitGiBText) {
-            request.trafficLimit = .set(Int64((gib * Self.gibibyte).rounded()))
+        request.trafficLimit = tri(from: trafficLimitGiBText) { text in
+            guard let gib = Double(text), gib.isFinite, gib >= 0 else { return nil }
+            let bytes = (gib * Self.gibibyte).rounded()
+            guard bytes.isFinite else { return nil }
+            return Int64(exactly: bytes)
         }
         return request
     }
 
     /// Empty text => clear; parseable => set; unparseable => leave unchanged.
     private func tri<T>(from text: String, _ parse: (String) -> T?) -> Tri<T> {
-        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return .clear }
         if let value = parse(trimmed) { return .set(value) }
         return .unchanged
@@ -214,6 +217,7 @@ extension EditServerViewModel {
             let _: ServerConfig = try await apiClient.put("/api/servers/\(serverId)", body: buildRequest())
             if tags != originalTags {
                 let _: [String] = try await apiClient.put("/api/servers/\(serverId)/tags", body: SetTagsRequest(tags: tags))
+                originalTags = tags
             }
             return true
         } catch {

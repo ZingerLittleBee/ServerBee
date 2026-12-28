@@ -339,6 +339,28 @@ function tagsEqual(a: readonly string[] | undefined, b: readonly string[] | unde
   return true
 }
 
+function areServerLiveMetricsEqual(a: ServerMetrics, b: ServerMetrics): boolean {
+  return (
+    a.cpu === b.cpu &&
+    a.load1 === b.load1 &&
+    a.load5 === b.load5 &&
+    a.load15 === b.load15 &&
+    a.mem_used === b.mem_used &&
+    a.disk_used === b.disk_used &&
+    a.swap_used === b.swap_used &&
+    a.disk_read_bytes_per_sec === b.disk_read_bytes_per_sec &&
+    a.disk_write_bytes_per_sec === b.disk_write_bytes_per_sec &&
+    a.net_in_speed === b.net_in_speed &&
+    a.net_out_speed === b.net_out_speed &&
+    a.net_in_transfer === b.net_in_transfer &&
+    a.net_out_transfer === b.net_out_transfer &&
+    a.uptime === b.uptime &&
+    a.process_count === b.process_count &&
+    a.tcp_conn === b.tcp_conn &&
+    a.udp_conn === b.udp_conn
+  )
+}
+
 export const ServerCard = memo(ServerCardInner, (prev, next) => {
   if (
     prev.className !== next.className ||
@@ -351,9 +373,13 @@ export const ServerCard = memo(ServerCardInner, (prev, next) => {
   }
   const a = prev.server
   const b = next.server
+  if (a === b) {
+    return true
+  }
   return (
     a.id === b.id &&
     a.online === b.online &&
+    a.has_token === b.has_token &&
     a.last_active === b.last_active &&
     a.name === b.name &&
     a.country_code === b.country_code &&
@@ -363,7 +389,9 @@ export const ServerCard = memo(ServerCardInner, (prev, next) => {
     a.swap_total === b.swap_total &&
     a.agent_authority?.status === b.agent_authority?.status &&
     a.agent_authority?.outstanding_offer?.id === b.agent_authority?.outstanding_offer?.id &&
+    a.agent_authority?.outstanding_offer?.code_prefix === b.agent_authority?.outstanding_offer?.code_prefix &&
     a.agent_authority?.outstanding_offer?.expires_at === b.agent_authority?.outstanding_offer?.expires_at &&
+    areServerLiveMetricsEqual(a, b) &&
     tagsEqual(a.tags, b.tags)
   )
 })

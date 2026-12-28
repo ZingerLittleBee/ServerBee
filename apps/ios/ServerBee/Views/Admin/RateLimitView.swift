@@ -9,7 +9,7 @@ struct RateLimitView: View {
 
     var body: some View {
         List {
-            if let error = viewModel.loadError {
+            if let error = Self.displayedError(actionError: viewModel.actionError, loadError: viewModel.loadError) {
                 Section { Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Color.serverOffline) }
             }
             if let status = viewModel.status {
@@ -55,6 +55,10 @@ struct RateLimitView: View {
         } message: {
             Text(String(localized: "Clears every active login, register and public bucket."))
         }
+    }
+
+    static func displayedError(actionError: String?, loadError: String?) -> String? {
+        actionError ?? loadError
     }
 }
 

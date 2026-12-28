@@ -1725,6 +1725,8 @@ mod tests {
             .await
             .expect("bind webhook sink");
         let port = listener.local_addr().unwrap().port();
+        let _allow_loopback =
+            crate::service::notification::NotificationService::allow_test_loopback_port(port);
         let (tx, rx) = tokio::sync::oneshot::channel::<String>();
         tokio::spawn(async move {
             if let Ok((mut socket, _)) = listener.accept().await {

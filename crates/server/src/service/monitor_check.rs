@@ -74,7 +74,7 @@ impl MonitorCheckRunner {
         let consecutive_failures = if result.success {
             0
         } else {
-            monitor.consecutive_failures + 1
+            monitor.consecutive_failures.saturating_add(1)
         };
 
         // The record and the monitor state describe the same transition —
@@ -137,9 +137,11 @@ impl MonitorCheckRunner {
             return;
         };
 
-        let failure_crossed_threshold =
-            !result.success && consecutive_failures > monitor.retry_count;
-        let recovered = result.success && monitor.last_status == Some(false);
+        let threshold = monitor.retry_count.max(0).saturating_add(1);
+        let failure_crossed_threshold = !result.success && consecutive_failures == threshold;
+        let recovered = result.success
+            && monitor.last_status == Some(false)
+            && monitor.consecutive_failures >= threshold;
         if !failure_crossed_threshold && !recovered {
             return;
         }
@@ -375,4 +377,189 @@ mod tests {
         assert!(matches!(outcome, CheckOutcome::Completed(_)));
     }
 
+    // ── RS3-BUG-004: failure threshold crossing & recovery gating ──
+
+    async fn start_recording_webhook(
+        db: &DatabaseConnection,
+    ) -> (
+        String,
+        std::sync::Arc<tokio::sync::Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use axum::{Router, routing::post};
+        let events = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+        let sink = events.clone();
+        let app = Router::new().route(
+            "/hook",
+            post(move |body: String| {
+                let sink = sink.clone();
+                async move {
+                    sink.lock().await.push(body);
+                    "ok"
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let loopback_guard = NotificationService::allow_test_loopback_port(addr.port());
+        let handle = tokio::spawn(async move {
+            let _guard = loopback_guard;
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let now = Utc::now();
+        crate::entity::notification::ActiveModel {
+            id: Set("notif-mon".to_string()),
+            name: Set("Monitor Hook".to_string()),
+            notify_type: Set("webhook".to_string()),
+            config_json: Set(format!(
+                r#"{{"url":"http://{addr}/hook","method":"POST","body_template":"{{{{event}}}}"}}"#
+            )),
+            enabled: Set(true),
+            created_at: Set(now),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        crate::entity::notification_group::ActiveModel {
+            id: Set("grp-mon".to_string()),
+            name: Set("Monitor Group".to_string()),
+            notification_ids_json: Set(r#"["notif-mon"]"#.to_string()),
+            created_at: Set(now),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        ("grp-mon".to_string(), events, handle)
+    }
+
+    fn failed_check_result() -> CheckResult {
+        CheckResult {
+            success: false,
+            latency: Some(1.0),
+            detail: serde_json::Value::Null,
+            error: Some("connection refused".to_string()),
+        }
+    }
+
+    fn ok_check_result() -> CheckResult {
+        CheckResult {
+            success: true,
+            latency: Some(1.0),
+            detail: serde_json::Value::Null,
+            error: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn notify_suppresses_spurious_recovery_below_retry_count_and_repeated_failure_spam() {
+        let (db, _tmp) = setup_test_db().await;
+        let (group_id, events, server) = start_recording_webhook(&db).await;
+        let runner = MonitorCheckRunner::new();
+        let cfg = AppConfig::default();
+
+        // retry_count = 2 => threshold = 3 consecutive failures.
+        let mut monitor =
+            insert_monitor(&db, "mon-retry", "tcp", "example.com:80", 2, None, 0).await;
+        monitor.notification_group_id = Some(group_id);
+
+        // Failure #1 (1 <= 2): no alert.
+        runner
+            .notify(&db, &cfg, &monitor, &failed_check_result(), 1)
+            .await;
+        assert!(events.lock().await.is_empty());
+
+        // Failure #2 (2 <= 2): still below threshold, no alert.
+        monitor.last_status = Some(false);
+        monitor.consecutive_failures = 1;
+        runner
+            .notify(&db, &cfg, &monitor, &failed_check_result(), 2)
+            .await;
+        assert!(events.lock().await.is_empty());
+
+        // Transient recovery after only 2 failures (never alerted): MUST NOT send "recovered".
+        monitor.last_status = Some(false);
+        monitor.consecutive_failures = 2;
+        runner
+            .notify(&db, &cfg, &monitor, &ok_check_result(), 0)
+            .await;
+        assert!(
+            events.lock().await.is_empty(),
+            "recovery after sub-threshold failures must not send a spurious recovered alert"
+        );
+
+        // Failure #3 (3 == retry_count + 1): crosses threshold -> sends "triggered" ONCE.
+        monitor.last_status = Some(false);
+        monitor.consecutive_failures = 2;
+        runner
+            .notify(&db, &cfg, &monitor, &failed_check_result(), 3)
+            .await;
+        assert_eq!(*events.lock().await, vec!["triggered"]);
+
+        // Failure #4 & #5 (4, 5 > retry_count + 1): MUST NOT spam additional "triggered" alerts.
+        monitor.consecutive_failures = 3;
+        runner
+            .notify(&db, &cfg, &monitor, &failed_check_result(), 4)
+            .await;
+        monitor.consecutive_failures = 4;
+        runner
+            .notify(&db, &cfg, &monitor, &failed_check_result(), 5)
+            .await;
+        assert_eq!(
+            *events.lock().await,
+            vec!["triggered"],
+            "subsequent failures beyond threshold must not repeat triggered alerts"
+        );
+
+        // Recovery after crossing threshold (consecutive_failures == 5 >= 3): sends "recovered" ONCE.
+        monitor.consecutive_failures = 5;
+        runner
+            .notify(&db, &cfg, &monitor, &ok_check_result(), 0)
+            .await;
+        assert_eq!(*events.lock().await, vec!["triggered", "recovered"]);
+
+        // Subsequent healthy check: no alert.
+        monitor.last_status = Some(true);
+        monitor.consecutive_failures = 0;
+        runner
+            .notify(&db, &cfg, &monitor, &ok_check_result(), 0)
+            .await;
+        assert_eq!(*events.lock().await, vec!["triggered", "recovered"]);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn notify_with_zero_retry_count_alerts_once_and_recovers_once() {
+        let (db, _tmp) = setup_test_db().await;
+        let (group_id, events, server) = start_recording_webhook(&db).await;
+        let runner = MonitorCheckRunner::new();
+        let cfg = AppConfig::default();
+
+        let mut monitor = insert_monitor(&db, "mon-r0", "tcp", "example.com:80", 0, None, 0).await;
+        monitor.notification_group_id = Some(group_id);
+
+        // Failure #1 (1 == 0 + 1): alerts immediately.
+        runner
+            .notify(&db, &cfg, &monitor, &failed_check_result(), 1)
+            .await;
+        assert_eq!(*events.lock().await, vec!["triggered"]);
+
+        // Failure #2: does not spam.
+        monitor.last_status = Some(false);
+        monitor.consecutive_failures = 1;
+        runner
+            .notify(&db, &cfg, &monitor, &failed_check_result(), 2)
+            .await;
+        assert_eq!(*events.lock().await, vec!["triggered"]);
+
+        // Recovery after 2 failures: sends recovered.
+        monitor.consecutive_failures = 2;
+        runner
+            .notify(&db, &cfg, &monitor, &ok_check_result(), 0)
+            .await;
+        assert_eq!(*events.lock().await, vec!["triggered", "recovered"]);
+
+        server.abort();
+    }
 }

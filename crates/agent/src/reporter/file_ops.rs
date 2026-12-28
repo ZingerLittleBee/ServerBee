@@ -36,6 +36,11 @@ where
     }
 
     if !capabilities.has(CAP_FILE) || !file_manager.is_enabled() {
+        if let ServerMessage::FileUploadChunk { transfer_id, .. }
+        | ServerMessage::FileUploadEnd { transfer_id } = &msg
+        {
+            file_manager.abort_upload(transfer_id).await;
+        }
         if let Some(reply) = capability_disabled_reply(msg) {
             send_msg(write, &reply).await?;
         }
@@ -237,5 +242,166 @@ fn op_result(msg_id: String, result: anyhow::Result<()>) -> AgentMessage {
             success: false,
             error: Some(e.to_string()),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::FileConfig;
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD as BASE64;
+    use futures_util::Sink;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tempfile::TempDir;
+
+    #[derive(Default)]
+    struct VecSink {
+        sent: Vec<AgentMessage>,
+    }
+
+    impl Sink<Message> for VecSink {
+        type Error = tokio_tungstenite::tungstenite::Error;
+
+        fn poll_ready(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn start_send(mut self: Pin<&mut Self>, item: Message) -> Result<(), Self::Error> {
+            if let Message::Text(text) = item {
+                let parsed: AgentMessage = serde_json::from_str(&text).expect("valid AgentMessage");
+                self.sent.push(parsed);
+            }
+            Ok(())
+        }
+
+        fn poll_flush(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_close(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    fn count_part_files(dir: &std::path::Path) -> usize {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".sb-part"))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn revoking_cap_file_mid_upload_aborts_temp_file_and_releases_target() {
+        let tmp = TempDir::new().unwrap();
+        let file_cfg = FileConfig {
+            enabled: true,
+            root_paths: vec![tmp.path().to_string_lossy().to_string()],
+            ..FileConfig::default()
+        };
+        let fm = FileManager::new(file_cfg);
+        let (file_tx, _file_rx) = mpsc::channel(8);
+        let caps = CapabilityAuthority::fixed(CAP_FILE);
+        let mut sink = VecSink::default();
+
+        let target = tmp.path().join("upload.bin").to_string_lossy().to_string();
+
+        // Start upload while CAP_FILE is granted.
+        handle_file_message(
+            ServerMessage::FileUploadStart {
+                transfer_id: "tx-chunk".into(),
+                path: target.clone(),
+                size: 8,
+            },
+            &mut sink,
+            &fm,
+            &file_tx,
+            &caps,
+        )
+        .await
+        .unwrap();
+        assert_eq!(count_part_files(tmp.path()), 1);
+
+        // Revoke CAP_FILE before next chunk arrives.
+        caps.set_effective_for_test(0);
+        handle_file_message(
+            ServerMessage::FileUploadChunk {
+                transfer_id: "tx-chunk".into(),
+                offset: 0,
+                data: BASE64.encode(b"abcd"),
+            },
+            &mut sink,
+            &fm,
+            &file_tx,
+            &caps,
+        )
+        .await
+        .unwrap();
+
+        // Temp file must be removed and error sent.
+        assert_eq!(
+            count_part_files(tmp.path()),
+            0,
+            "mid-upload revocation on chunk must remove .sb-part temp file"
+        );
+        assert!(matches!(
+            sink.sent.last(),
+            Some(AgentMessage::FileUploadError { transfer_id, .. }) if transfer_id == "tx-chunk"
+        ));
+
+        // Re-grant CAP_FILE: the same target path must no longer be locked by the aborted upload.
+        caps.set_effective_for_test(CAP_FILE);
+        handle_file_message(
+            ServerMessage::FileUploadStart {
+                transfer_id: "tx-end".into(),
+                path: target.clone(),
+                size: 4,
+            },
+            &mut sink,
+            &fm,
+            &file_tx,
+            &caps,
+        )
+        .await
+        .unwrap();
+        assert_eq!(count_part_files(tmp.path()), 1);
+        assert!(matches!(
+            sink.sent.last(),
+            Some(AgentMessage::FileUploadAck { transfer_id, offset: 0 }) if transfer_id == "tx-end"
+        ));
+
+        // Now revoke before FileUploadEnd and verify it also aborts and removes the temp file.
+        caps.set_effective_for_test(0);
+        handle_file_message(
+            ServerMessage::FileUploadEnd {
+                transfer_id: "tx-end".into(),
+            },
+            &mut sink,
+            &fm,
+            &file_tx,
+            &caps,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            count_part_files(tmp.path()),
+            0,
+            "mid-upload revocation on end must remove .sb-part temp file"
+        );
+        assert!(matches!(
+            sink.sent.last(),
+            Some(AgentMessage::FileUploadError { transfer_id, .. }) if transfer_id == "tx-end"
+        ));
     }
 }

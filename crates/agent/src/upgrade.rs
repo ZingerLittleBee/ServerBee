@@ -51,11 +51,15 @@ pub fn current_asset_name() -> &'static str {
 }
 
 /// 由 release base + 版本号推导 (binary_url, checksums_url)。
-/// base 必须 https://。version 不带前导 v。
+/// base 必须 https://。version 可带或不带前导 v。
 pub fn derive_urls(base: &str, version: &str) -> anyhow::Result<(String, String)> {
     let base = base.trim_end_matches('/');
     if !base.starts_with("https://") {
         anyhow::bail!("release_repo_url must be https://, got: {base}");
+    }
+    let version = version.trim().trim_start_matches('v');
+    if version.is_empty() {
+        anyhow::bail!("version must not be empty");
     }
     let asset = current_asset_name();
     let binary = format!("{base}/download/v{version}/{asset}");
@@ -492,5 +496,24 @@ mod tests {
         assert!(!is_group_or_world_writable(0o1755)); // sticky + rwxr-xr-x (no g/o write)
         // A high mode that DOES include group write is still detected.
         assert!(is_group_or_world_writable(0o4775)); // setuid + group write present
+    }
+
+    #[test]
+    fn derive_urls_strips_leading_v_and_rejects_empty_version() {
+        let base = "https://github.com/ZingerLittleBee/ServerBee/releases";
+        let (bin_plain, sums_plain) = derive_urls(base, "1.2.3").unwrap();
+        let (bin_v, sums_v) = derive_urls(base, "v1.2.3").unwrap();
+        let (bin_trimmed, sums_trimmed) = derive_urls(base, "  v1.2.3  ").unwrap();
+
+        assert_eq!(bin_v, bin_plain);
+        assert_eq!(sums_v, sums_plain);
+        assert_eq!(bin_trimmed, bin_plain);
+        assert_eq!(sums_trimmed, sums_plain);
+        assert!(!bin_v.contains("/download/vv"));
+        assert!(bin_v.contains("/download/v1.2.3/"));
+
+        assert!(derive_urls(base, "").is_err());
+        assert!(derive_urls(base, "v").is_err());
+        assert!(derive_urls(base, "   ").is_err());
     }
 }

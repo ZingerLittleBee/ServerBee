@@ -101,21 +101,9 @@ impl TrafficService {
         date: NaiveDate,
         tz: &chrono_tz::Tz,
     ) -> Result<u64, AppError> {
-        use chrono::TimeZone;
-        // Convert local date boundaries to UTC
-        let start_local = date.and_hms_opt(0, 0, 0).unwrap();
-        let end_local = date.and_hms_opt(23, 59, 59).unwrap();
-
-        let start_utc = tz
-            .from_local_datetime(&start_local)
-            .earliest()
-            .unwrap_or_else(|| tz.from_local_datetime(&start_local).latest().unwrap())
-            .with_timezone(&Utc);
-        let end_utc = tz
-            .from_local_datetime(&end_local)
-            .latest()
-            .unwrap_or_else(|| tz.from_local_datetime(&end_local).earliest().unwrap())
-            .with_timezone(&Utc);
+        let Some((start_utc, end_utc)) = local_date_utc_bounds(date, tz) else {
+            return Ok(0);
+        };
 
         let start_str = start_utc.format("%Y-%m-%d %H:%M:%S").to_string();
         let end_str = end_utc.format("%Y-%m-%d %H:%M:%S").to_string();
@@ -617,6 +605,38 @@ pub struct CycleTraffic {
     pub end: String,
     pub bytes_in: i64,
     pub bytes_out: i64,
+}
+
+/// Resolve a local calendar date's `[start, end]` boundaries in UTC without
+/// panicking on midnight DST spring-forward gaps (e.g. `America/Havana`,
+/// `America/Santiago`, `America/Sao_Paulo`) or skipped calendar days.
+fn local_date_utc_bounds(
+    date: NaiveDate,
+    tz: &chrono_tz::Tz,
+) -> Option<(chrono::DateTime<Utc>, chrono::DateTime<Utc>)> {
+    use chrono::TimeZone;
+
+    let start_local = date.and_hms_opt(0, 0, 0)?;
+    let end_local = date.and_hms_opt(23, 59, 59)?;
+
+    let start_dt = tz
+        .from_local_datetime(&start_local)
+        .earliest()
+        .or_else(|| {
+            (1..1440).find_map(|mins| {
+                tz.from_local_datetime(&(start_local + Duration::minutes(mins)))
+                    .earliest()
+            })
+        })?;
+
+    let end_dt = tz.from_local_datetime(&end_local).latest().or_else(|| {
+        (1..1440).find_map(|mins| {
+            tz.from_local_datetime(&(end_local - Duration::minutes(mins)))
+                .latest()
+        })
+    })?;
+
+    Some((start_dt.with_timezone(&Utc), end_dt.with_timezone(&Utc)))
 }
 
 /// Compute per-direction independent delta.
@@ -1399,4 +1419,54 @@ mod tests {
         assert_eq!(remaining[0].output, "recent");
     }
 
+    #[tokio::test]
+    async fn test_aggregate_daily_for_date_handles_midnight_dst_spring_forward() {
+        use crate::entity::traffic_daily;
+        use chrono::TimeZone;
+
+        let (db, _tmp) = crate::test_utils::setup_test_db().await;
+        insert_test_server(&db, "srv-dst").await;
+
+        // America/Havana springs forward at 2024-03-10 00:00:00 -> 01:00:00 CDT (05:00:00 UTC).
+        // 2024-03-10 04:00:00 UTC is still 2024-03-09 23:00:00 CST (previous local day).
+        // 2024-03-10 05:00:00 UTC is 2024-03-10 01:00:00 CDT (first valid hour of 2024-03-10).
+        let prev_day_utc = Utc.with_ymd_and_hms(2024, 3, 10, 4, 0, 0).unwrap();
+        let spring_day_utc = Utc.with_ymd_and_hms(2024, 3, 10, 5, 0, 0).unwrap();
+        TrafficService::upsert_hourly(&db, "srv-dst", prev_day_utc, 111, 222)
+            .await
+            .unwrap();
+        TrafficService::upsert_hourly(&db, "srv-dst", spring_day_utc, 500, 700)
+            .await
+            .unwrap();
+
+        let havana: chrono_tz::Tz = "America/Havana".parse().unwrap();
+        let spring_date = NaiveDate::from_ymd_opt(2024, 3, 10).unwrap();
+        let affected = TrafficService::aggregate_daily_for_date(&db, spring_date, &havana)
+            .await
+            .expect("midnight DST spring-forward must not panic");
+        assert_eq!(affected, 1);
+
+        let daily = traffic_daily::Entity::find()
+            .filter(traffic_daily::Column::ServerId.eq("srv-dst"))
+            .filter(traffic_daily::Column::Date.eq(spring_date))
+            .one(&db)
+            .await
+            .unwrap()
+            .expect("daily row should be aggregated for spring-forward date");
+        assert_eq!(daily.bytes_in, 500);
+        assert_eq!(daily.bytes_out, 700);
+
+        // Verify other midnight spring-forward zones and a completely skipped day do not panic.
+        for (tz_name, y, m, d) in [
+            ("America/Santiago", 2024, 9, 8),
+            ("America/Sao_Paulo", 2018, 11, 4),
+            ("Pacific/Apia", 2011, 12, 30),
+        ] {
+            let tz: chrono_tz::Tz = tz_name.parse().unwrap();
+            let date = NaiveDate::from_ymd_opt(y, m, d).unwrap();
+            TrafficService::aggregate_daily_for_date(&db, date, &tz)
+                .await
+                .unwrap_or_else(|e| panic!("{tz_name} {date} failed: {e}"));
+        }
+    }
 }

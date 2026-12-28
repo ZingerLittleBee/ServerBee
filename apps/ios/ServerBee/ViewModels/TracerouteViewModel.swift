@@ -18,9 +18,16 @@ final class TracerouteViewModel {
     var errorMessage: String?
 
     private var pollTask: Task<Void, Never>?
+    private var pollGeneration: UInt64 = 0
 
     /// Max polls before giving up (2s interval → ~60s ceiling).
-    private let maxPolls = 30
+    private let maxPolls: Int
+    private let pollInterval: Duration
+
+    init(maxPolls: Int = 30, pollInterval: Duration = .seconds(2)) {
+        self.maxPolls = max(1, maxPolls)
+        self.pollInterval = pollInterval
+    }
 
     func loadHistory(serverId: String, apiClient: APIClient) async {
         isLoadingHistory = true
@@ -37,7 +44,7 @@ final class TracerouteViewModel {
         let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        pollTask?.cancel()
+        let generation = beginNewSession()
         errorMessage = nil
         snapshot = nil
         isRunning = true
@@ -47,8 +54,10 @@ final class TracerouteViewModel {
                 "/api/servers/\(serverId)/traceroute",
                 body: TriggerTracerouteRequest(target: trimmed, protocolValue: protocolValue)
             )
-            startPolling(serverId: serverId, requestId: response.requestId, apiClient: apiClient)
+            guard !Task.isCancelled, pollGeneration == generation else { return }
+            startPolling(serverId: serverId, requestId: response.requestId, generation: generation, apiClient: apiClient)
         } catch {
+            guard !Task.isCancelled, pollGeneration == generation else { return }
             isRunning = false
             errorMessage = friendlyMessage(for: error)
         }
@@ -56,15 +65,15 @@ final class TracerouteViewModel {
 
     /// Open a completed/in-progress run from history.
     func open(serverId: String, requestId: String, apiClient: APIClient) async {
-        pollTask?.cancel()
+        let generation = beginNewSession()
         errorMessage = nil
         snapshot = nil
         isRunning = true
-        startPolling(serverId: serverId, requestId: requestId, apiClient: apiClient)
+        startPolling(serverId: serverId, requestId: requestId, generation: generation, apiClient: apiClient)
     }
 
     func cancel() {
-        pollTask?.cancel()
+        _ = beginNewSession()
         isRunning = false
     }
 
@@ -90,38 +99,55 @@ final class TracerouteViewModel {
         }
     }
 
-    private func startPolling(serverId: String, requestId: String, apiClient: APIClient) {
+    private func beginNewSession() -> UInt64 {
+        pollTask?.cancel()
+        pollTask = nil
+        pollGeneration &+= 1
+        return pollGeneration
+    }
+
+    private func startPolling(serverId: String, requestId: String, generation: UInt64, apiClient: APIClient) {
         pollTask = Task { [weak self] in
             guard let self else { return }
             var attempts = 0
-            while !Task.isCancelled {
+            while !Task.isCancelled && self.pollGeneration == generation {
                 attempts += 1
                 do {
                     let snap: TracerouteSnapshot = try await apiClient.get(
                         "/api/servers/\(serverId)/traceroute/\(requestId)"
                     )
+                    guard !Task.isCancelled, self.pollGeneration == generation else { return }
                     self.snapshot = snap
                     if snap.completed || snap.error != nil {
                         self.isRunning = false
+                        self.pollTask = nil
                         await self.loadHistory(serverId: serverId, apiClient: apiClient)
                         return
                     }
                 } catch {
+                    guard !Task.isCancelled, self.pollGeneration == generation else { return }
                     // Snapshot may 404 briefly before the agent reports; keep trying.
                     if attempts >= self.maxPolls {
                         self.isRunning = false
+                        self.pollTask = nil
                         self.errorMessage = self.friendlyMessage(for: error)
                         return
                     }
                 }
+                guard !Task.isCancelled, self.pollGeneration == generation else { return }
                 if attempts >= self.maxPolls {
                     self.isRunning = false
+                    self.pollTask = nil
                     if self.snapshot?.completed != true {
                         self.errorMessage = String(localized: "Traceroute timed out")
                     }
                     return
                 }
-                try? await Task.sleep(for: .seconds(2))
+                do {
+                    try await Task.sleep(for: self.pollInterval)
+                } catch {
+                    return
+                }
             }
         }
     }

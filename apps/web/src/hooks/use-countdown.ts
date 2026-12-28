@@ -3,18 +3,26 @@ import { useEffect, useState } from 'react'
 // Live seconds remaining until `expiresAtSecs` (Unix epoch seconds). Ticks every
 // second; returns 0 once elapsed. `null` expiry → null (no countdown).
 export function useCountdown(expiresAtSecs: number | null | undefined): number | null {
-  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
+  const [, setTick] = useState(0)
+  const nowSecs = Math.floor(Date.now() / 1000)
+  const remaining = expiresAtSecs == null ? null : Math.max(0, expiresAtSecs - nowSecs)
+  const isActive = remaining !== null && remaining > 0
+
   useEffect(() => {
-    if (expiresAtSecs == null) {
+    if (!isActive || expiresAtSecs == null) {
       return
     }
-    const id = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000)
+    const id = setInterval(() => {
+      const current = Math.floor(Date.now() / 1000)
+      setTick((tick) => tick + 1)
+      if (current >= expiresAtSecs) {
+        clearInterval(id)
+      }
+    }, 1000)
     return () => clearInterval(id)
-  }, [expiresAtSecs])
-  if (expiresAtSecs == null) {
-    return null
-  }
-  return Math.max(0, expiresAtSecs - now)
+  }, [expiresAtSecs, isActive])
+
+  return remaining
 }
 
 export function formatCountdown(secs: number): string {

@@ -32,7 +32,10 @@ final class IncidentActionsViewModel {
             )
             return true
         } catch {
-            errorMessage = DockerViewModel.unavailableText(for: error)
+            errorMessage = APIError.actionMessage(
+                for: error,
+                fallback: String(localized: "Couldn't create incident.")
+            )
             return false
         }
     }
@@ -49,7 +52,11 @@ final class IncidentActionsViewModel {
             )
             return true
         } catch {
-            errorMessage = DockerViewModel.unavailableText(for: error)
+            errorMessage = APIError.actionMessage(
+                for: error,
+                notFoundMessage: String(localized: "Incident not found."),
+                fallback: String(localized: "Couldn't post incident update.")
+            )
             return false
         }
     }
@@ -63,7 +70,11 @@ final class IncidentActionsViewModel {
             let _: String = try await apiClient.delete("/api/incidents/\(incidentId)")
             return true
         } catch {
-            errorMessage = DockerViewModel.unavailableText(for: error)
+            errorMessage = APIError.actionMessage(
+                for: error,
+                notFoundMessage: String(localized: "Incident not found."),
+                fallback: String(localized: "Couldn't delete incident.")
+            )
             return false
         }
     }

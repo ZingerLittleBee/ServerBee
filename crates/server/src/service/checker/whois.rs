@@ -1,5 +1,6 @@
+use std::process::Stdio;
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use reqwest::Url;
@@ -44,6 +45,13 @@ pub async fn check(target: &str, config: &Value) -> CheckResult {
         .get("critical_days")
         .and_then(|v| v.as_i64())
         .unwrap_or(7);
+    let timeout = Duration::from_secs(
+        config
+            .get("timeout")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(DEFAULT_WHOIS_TIMEOUT_SECS)
+            .clamp(1, 60),
+    );
 
     let lookup_target = match normalize_lookup_target(target) {
         Ok(target) => target,
@@ -69,11 +77,11 @@ pub async fn check(target: &str, config: &Value) -> CheckResult {
     }
 
     // Try whois-rust crate first
-    let whois_text = match query_whois(&lookup_target).await {
+    let whois_text = match query_whois(&lookup_target, timeout).await {
         Ok(text) => text,
         Err(crate_err) => {
             // Fall back to system `whois` command
-            match query_whois_system(&lookup_target).await {
+            match query_whois_system(&lookup_target, timeout).await {
                 Ok(text) => text,
                 Err(sys_err) => {
                     let latency = start.elapsed().as_secs_f64() * 1000.0;
@@ -166,6 +174,9 @@ fn normalize_lookup_target(target: &str) -> Result<String, String> {
     if normalized.is_empty() {
         return Err("WHOIS target must include a host name.".to_string());
     }
+    if normalized.starts_with('-') {
+        return Err("WHOIS target host must not start with '-'.".to_string());
+    }
 
     Ok(normalized)
 }
@@ -182,11 +193,13 @@ fn unsupported_tld_error(target: &str) -> Option<String> {
     None
 }
 
+const DEFAULT_WHOIS_TIMEOUT_SECS: u64 = 15;
+
 static WHOIS_CLIENT: OnceLock<Result<whois_rust::WhoIs, String>> = OnceLock::new();
 
-async fn query_whois(target: &str) -> Result<String, String> {
+async fn query_whois(target: &str, timeout: Duration) -> Result<String, String> {
     let target = target.to_string();
-    tokio::task::spawn_blocking(move || {
+    let handle = tokio::task::spawn_blocking(move || {
         let whois = WHOIS_CLIENT
             .get_or_init(|| {
                 whois_rust::WhoIs::from_string(include_str!("whois_servers.json"))
@@ -194,22 +207,39 @@ async fn query_whois(target: &str) -> Result<String, String> {
             })
             .as_ref()
             .map_err(Clone::clone)?;
+        let mut options =
+            whois_rust::WhoIsLookupOptions::from_string(&target).map_err(|e| e.to_string())?;
+        options.timeout = Some(timeout);
         whois
-            .lookup(
-                whois_rust::WhoIsLookupOptions::from_string(&target).map_err(|e| e.to_string())?,
-            )
+            .lookup(options)
             .map_err(|e| format!("WHOIS lookup error: {e}"))
-    })
-    .await
-    .map_err(|e| format!("Task join error: {e}"))?
+    });
+    tokio::time::timeout(timeout, handle)
+        .await
+        .map_err(|_| format!("WHOIS lookup timed out after {}s", timeout.as_secs()))?
+        .map_err(|e| format!("Task join error: {e}"))?
 }
 
-/// Fallback: query using the system `whois` command.
-async fn query_whois_system(target: &str) -> Result<String, String> {
-    let output = tokio::process::Command::new("whois")
+fn build_whois_system_command(program: &str, target: &str) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.arg("--")
         .arg(target)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    cmd
+}
+
+async fn run_whois_command_with_timeout(
+    program: &str,
+    target: &str,
+    timeout: Duration,
+) -> Result<String, String> {
+    let mut cmd = build_whois_system_command(program, target);
+    let output = tokio::time::timeout(timeout, cmd.output())
         .await
+        .map_err(|_| format!("whois command timed out after {}s", timeout.as_secs()))?
         .map_err(|e| format!("Failed to execute whois command: {e}"))?;
 
     if !output.status.success() {
@@ -218,6 +248,11 @@ async fn query_whois_system(target: &str) -> Result<String, String> {
     }
 
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+/// Fallback: query using the system `whois` command.
+async fn query_whois_system(target: &str, timeout: Duration) -> Result<String, String> {
+    run_whois_command_with_timeout("whois", target, timeout).await
 }
 
 /// Parse an expiry date from WHOIS response text.
@@ -575,7 +610,59 @@ mod tests {
         assert!(unsupported_tld_error("foo.apple").is_none());
     }
 
-    // ---- parse_expiry_date: case-insensitive path with valid date value ----
+    // ---- RSS2-BUG-004: leading-hyphen rejection, '--' terminator, timeout ----
 
-    // ---- normalize_lookup_target: host:port with explicit scheme ----
+    #[test]
+    fn test_normalize_lookup_target_rejects_leading_hyphen_hosts() {
+        for bad in ["-h", "-H", "https://-h/path", "-v.example.com"] {
+            let err = normalize_lookup_target(bad)
+                .expect_err(&format!("leading-hyphen target {bad:?} must be rejected"));
+            assert!(
+                err.contains("must not start with '-'"),
+                "unexpected error for {bad:?}: {err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_check_rejects_leading_hyphen_target_without_network() {
+        let result = check("-h", &json!({})).await;
+        assert!(!result.success);
+        assert!(
+            result
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("must not start with '-'")
+        );
+    }
+
+    #[test]
+    fn test_build_whois_system_command_includes_option_terminator() {
+        let cmd = build_whois_system_command("whois", "example.com");
+        let args: Vec<_> = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, vec!["--", "example.com"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_run_whois_command_with_timeout_aborts_hung_process() {
+        let start = Instant::now();
+        let err = run_whois_command_with_timeout("sleep", "10", Duration::from_millis(100))
+            .await
+            .expect_err("hung subprocess must time out");
+        assert!(
+            err.contains("timed out"),
+            "expected timeout error, got: {err}"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "subprocess timeout took too long: {:?}",
+            start.elapsed()
+        );
+    }
 }

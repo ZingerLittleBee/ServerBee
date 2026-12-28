@@ -57,12 +57,25 @@ struct TaskDetailView: View {
         }
         .confirmationDialog(String(localized: "Delete this task?"), isPresented: $showDeleteConfirm, titleVisibility: .visible) {
             Button(String(localized: "Delete"), role: .destructive) {
-                Task { await viewModel.delete(id: current.id, apiClient: apiClient); dismiss() }
+                Task {
+                    if await performDelete(apiClient: apiClient) {
+                        dismiss()
+                    }
+                }
             }
             Button(String(localized: "Cancel"), role: .cancel) {}
         } message: {
             Text(String(localized: "Removes the task and its result history. This cannot be undone."))
         }
+    }
+
+    /// Deletes the current task and returns `true` only when the request
+    /// succeeds (`viewModel.actionError == nil`), so failed deletions keep
+    /// the detail screen visible to display the error.
+    @discardableResult
+    func performDelete(apiClient: APIClient) async -> Bool {
+        await viewModel.delete(id: current.id, apiClient: apiClient)
+        return viewModel.actionError == nil
     }
 }
 
