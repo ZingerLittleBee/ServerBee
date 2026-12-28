@@ -1,7 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import { RefreshCw, ShieldOff, Trash2 } from 'lucide-react'
-import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { PageBody } from '@/components/layout/page-body'
@@ -25,7 +24,6 @@ import type { components } from '@/lib/api-types'
 import { formatDateTime } from '@/lib/format'
 
 type RateLimitScope = components['schemas']['RateLimitScope']
-type RateLimitEntry = components['schemas']['RateLimitEntryDto']
 type RateLimitListResponse = components['schemas']['RateLimitListResponse']
 type RateLimitResetRequest = components['schemas']['RateLimitResetRequest']
 type RateLimitResetResponse = components['schemas']['RateLimitResetResponse']
@@ -100,25 +98,9 @@ export function RateLimitsPage() {
     }
   })
 
-  const summary = useMemo(() => {
-    if (!data) {
-      return { total: 0, blocked: 0 }
-    }
-    return {
-      total: data.entries.length,
-      blocked: data.entries.filter((e) => e.blocked).length
-    }
-  }, [data])
-
+  const totalCount = data?.entries.length ?? 0
+  const blockedCount = data ? data.entries.filter((e) => e.blocked).length : 0
   const authWindowMinutes = data ? secondsToMinutes(data.auth_window_seconds) : 15
-
-  const handleResetOne = (entry: RateLimitEntry) => {
-    resetMutation.mutate({ scope: entry.scope, ip: entry.ip })
-  }
-
-  const handleClearAll = () => {
-    resetMutation.mutate({})
-  }
 
   return (
     <PageBody>
@@ -172,7 +154,9 @@ export function RateLimitsPage() {
                 </AlertDialogHeader>
                 <AlertDialogFooter>
                   <AlertDialogCancel>{t('common:cancel')}</AlertDialogCancel>
-                  <AlertDialogAction onClick={handleClearAll}>{t('rate_limit.clear_all')}</AlertDialogAction>
+                  <AlertDialogAction onClick={() => resetMutation.mutate({})}>
+                    {t('rate_limit.clear_all')}
+                  </AlertDialogAction>
                 </AlertDialogFooter>
               </AlertDialogContent>
             </AlertDialog>
@@ -181,9 +165,9 @@ export function RateLimitsPage() {
 
         {data && data.entries.length > 0 && (
           <div className="mb-3 flex flex-wrap gap-2 text-sm">
-            <Badge variant="secondary">{t('rate_limit.summary_total', { count: summary.total })}</Badge>
-            {summary.blocked > 0 && (
-              <Badge variant="destructive">{t('rate_limit.summary_blocked', { count: summary.blocked })}</Badge>
+            <Badge variant="secondary">{t('rate_limit.summary_total', { count: totalCount })}</Badge>
+            {blockedCount > 0 && (
+              <Badge variant="destructive">{t('rate_limit.summary_blocked', { count: blockedCount })}</Badge>
             )}
           </div>
         )}
@@ -243,7 +227,7 @@ export function RateLimitsPage() {
                     <TableCell className="text-right">
                       <Button
                         disabled={resetMutation.isPending}
-                        onClick={() => handleResetOne(entry)}
+                        onClick={() => resetMutation.mutate({ scope: entry.scope, ip: entry.ip })}
                         size="sm"
                         variant="outline"
                       >

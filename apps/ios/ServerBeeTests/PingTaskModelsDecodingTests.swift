@@ -57,17 +57,4 @@ final class PingTaskModelsDecodingTests: XCTestCase {
         XCTAssertEqual(obj?["interval"] as? Int, 300)
         XCTAssertNil(obj?["server_ids_json"], "request uses server_ids array, not the json-string column")
     }
-
-    func test_encode_updateRequest_enabledOnlyOmitsOtherKeys() throws {
-        let request = UpdatePingTaskRequest(enabled: false)
-        let data = try JSONEncoder.snakeCase.encode(request)
-        let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        XCTAssertEqual(obj?["enabled"] as? Bool, false)
-        // Synthesized Encodable omits nil optionals → toggle PUT sends only enabled.
-        XCTAssertNil(obj?["name"])
-        XCTAssertNil(obj?["probe_type"])
-        XCTAssertNil(obj?["target"])
-        XCTAssertNil(obj?["interval"])
-        XCTAssertNil(obj?["server_ids"])
-    }
 }

@@ -12,9 +12,6 @@ final class FleetNetworkProbeViewModel {
 
     private var hasLoaded = false
 
-    /// Servers with at least one anomaly in the last 24h.
-    var anomalyServerCount: Int { servers.filter { $0.anomalyCount > 0 }.count }
-
     func loadIfNeeded(apiClient: APIClient) async {
         guard !hasLoaded else { return }
         await reload(apiClient: apiClient)

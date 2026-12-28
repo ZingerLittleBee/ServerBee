@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::service::network_probe::NetworkProbeService;
 use crate::state::AppState;
-use serverbee_common::protocol::{AgentMessage, BrowserMessage};
+use serverbee_common::protocol::BrowserMessage;
 use serverbee_common::types::NetworkProbeResultData;
 
 pub(super) async fn on_ping_result(
@@ -39,7 +39,6 @@ pub(super) async fn on_traceroute_result(
     state: &Arc<AppState>,
     server_id: &str,
     request_id: String,
-    target: String,
     hops: Vec<serverbee_common::types::TracerouteHop>,
     completed: bool,
     error: Option<String>,
@@ -53,36 +52,20 @@ pub(super) async fn on_traceroute_result(
         serverbee_common::protocol::RecordedProtocol::Legacy,
     );
     // Re-dispatch into the new pipeline as a single-round update.
-    let synthetic = AgentMessage::TracerouteRoundUpdate {
-        request_id,
-        target,
-        round: 1,
-        total_rounds: 1,
-        hops,
-        completed,
-        error,
-    };
-    on_traceroute_round_update(state, server_id, synthetic).await;
+    on_traceroute_round_update(state, server_id, request_id, 1, 1, hops, completed, error).await;
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn on_traceroute_round_update(
     state: &Arc<AppState>,
     server_id: &str,
-    msg: AgentMessage,
+    request_id: String,
+    round: u32,
+    total_rounds: u32,
+    mut hops: Vec<serverbee_common::types::TracerouteHop>,
+    completed: bool,
+    error: Option<String>,
 ) {
-    let AgentMessage::TracerouteRoundUpdate {
-        request_id,
-        target: _,
-        round,
-        total_rounds,
-        mut hops,
-        completed,
-        error,
-    } = msg
-    else {
-        unreachable!("on_traceroute_round_update called with non-TracerouteRoundUpdate msg");
-    };
-
     // Defense-in-depth: reject updates whose request_id was registered for a
     // different server. The placeholder is keyed by request_id only, so a
     // compromised agent that learned another server's request_id could

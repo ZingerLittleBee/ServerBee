@@ -8,27 +8,24 @@ import { memo, type ReactElement, type ReactNode, useCallback, useEffect, useMem
 import { cn } from '@/lib/utils'
 import { DEFAULT_ANIMATION_EASING } from './animation'
 import type { BarProps } from './bar'
-import { topSquareCenterY } from './bar-squares-layout'
 import {
   forEachChartChild,
-  isChartClipPassthrough,
   isClipExcludedComponent,
-  isPostOverlayComponent,
   isUnderlayComponent,
-  renderKeyedChartLayers,
-  resolveChartChildElement
+  renderKeyedChartLayers
 } from './chart-child-passthrough'
 import { ChartProvider, type LineConfig, type Margin, type TooltipData } from './chart-context'
 import { isGradientDefComponent, isPatternDefComponent } from './chart-defs'
 import { shortDateFmt } from './chart-formatters'
 import { type ChartPhase, type ChartStatus, DEFAULT_CHART_LIFECYCLE, resolveRestingChartPhase } from './chart-phase'
 import { BarLoadingSkeleton } from './loading-sweep'
-import { extractReferenceAreaConfigs } from './reference-area-config'
+import type { ReferenceAreaConfig } from './reference-area-config'
 import { useScheduledTooltip } from './use-scheduled-tooltip'
-import { buildYScalesForLines, getPrimaryYScale, normalizeYAxisId, wrapSingleYScale } from './y-axis-scales'
+import { buildYScalesForLines, DEFAULT_Y_AXIS_ID, getPrimaryYScale, normalizeYAxisId } from './y-axis-scales'
 
 /** Skeleton bars to show when `status="loading"` and `data` is empty. */
 const FALLBACK_LOADING_BARS = 12
+const EMPTY_REFERENCE_AREAS: ReferenceAreaConfig[] = []
 
 export type BarOrientation = 'vertical' | 'horizontal'
 
@@ -62,8 +59,6 @@ export interface BarChartProps {
   orientation?: BarOrientation
   /** Signature of motion URL state — triggers enter replay when it changes. */
   revealSignature?: string
-  /** When set, tooltip Y positions snap to the top square center (shape variant). */
-  squareSnap?: { squareGap: number; groupGap?: number; fit?: boolean }
   /** Whether to stack bars instead of grouping them. Default: false */
   stacked?: boolean
   /** Gap between stacked bar segments in pixels. Default: 0 */
@@ -164,7 +159,6 @@ interface ChartInnerProps {
   onPhaseChange?: (phase: ChartPhase) => void
   orientation: BarOrientation
   revealSignature?: string
-  squareSnap?: { squareGap: number; groupGap?: number; fit?: boolean }
   stacked: boolean
   stackGap: number
   status: ChartStatus
@@ -197,7 +191,6 @@ const ChartCore = memo(function ChartCore({
   orientation,
   stacked,
   stackGap,
-  squareSnap,
   valueDomain,
   children,
   containerRef,
@@ -313,11 +306,10 @@ const ChartCore = memo(function ChartCore({
 
   const yScales = useMemo(() => {
     if (isHorizontal) {
-      return wrapSingleYScale(valueScale)
+      return { [DEFAULT_Y_AXIS_ID]: valueScale }
     }
     return buildYScalesForLines({
       lines,
-      data,
       innerHeight,
       resolveDomain: (dataKeys) => valueDomain ?? [0, (resolveAxisMax(data, dataKeys, stacked) || 100) * 1.1]
     })
@@ -476,22 +468,7 @@ const ChartCore = memo(function ChartCore({
           const value = d[line.dataKey]
           if (typeof value === 'number') {
             const axisScale = yScales[normalizeYAxisId(line.yAxisId)] ?? primaryYScale
-            const baselineY = axisScale(0) ?? innerHeight
-            const valueY = axisScale(value) ?? 0
-            const barLengthPx = baselineY - valueY
-
-            if (squareSnap && !isHorizontal && value > 0) {
-              yPositions[line.dataKey] = topSquareCenterY({
-                baselineY,
-                barLengthPx,
-                squareSize: individualBarWidth,
-                gap: squareSnap.squareGap,
-                fit: squareSnap.fit
-              })
-            } else {
-              yPositions[line.dataKey] = valueY
-            }
-
+            yPositions[line.dataKey] = axisScale(value) ?? 0
             xPositions[line.dataKey] = barPos + idx * (individualBarWidth + groupGap) + individualBarWidth / 2
           }
         })
@@ -530,9 +507,7 @@ const ChartCore = memo(function ChartCore({
       stackGap,
       scheduleTooltip,
       yScales,
-      primaryYScale,
-      squareSnap,
-      innerHeight
+      primaryYScale
     ]
   )
 
@@ -542,32 +517,25 @@ const ChartCore = memo(function ChartCore({
 
   const canInteract = isLoaded
 
-  // Separate children into defs, pre-overlay, and post-overlay
+  // Separate children into defs, clip-excluded, underlay, and main layers
   const defsChildren: ReactElement[] = []
   const clipExcludedChildren: ReactElement[] = []
   const underlayChildren: ReactElement[] = []
   const preOverlayChildren: ReactElement[] = []
-  const postOverlayChildren: ReactElement[] = []
 
   forEachChartChild(children, (child) => {
-    const resolvedChild = resolveChartChildElement(child)
-
     if (isGradientDefComponent(child)) {
       defsChildren.push(child)
     } else if (isPatternDefComponent(child)) {
       preOverlayChildren.push(child)
-    } else if (isPostOverlayComponent(resolvedChild)) {
-      postOverlayChildren.push(resolvedChild)
-    } else if (isClipExcludedComponent(resolvedChild)) {
-      clipExcludedChildren.push(isChartClipPassthrough(child.type) ? resolvedChild : child)
-    } else if (isUnderlayComponent(resolvedChild)) {
-      underlayChildren.push(resolvedChild)
+    } else if (isClipExcludedComponent(child)) {
+      clipExcludedChildren.push(child)
+    } else if (isUnderlayComponent(child)) {
+      underlayChildren.push(child)
     } else {
       preOverlayChildren.push(child)
     }
   })
-
-  const referenceAreas = useMemo(() => extractReferenceAreaConfigs(children), [children])
 
   const contextValue = {
     ...DEFAULT_CHART_LIFECYCLE,
@@ -588,7 +556,7 @@ const ChartCore = memo(function ChartCore({
     setTooltipData,
     containerRef,
     lines,
-    referenceAreas,
+    referenceAreas: EMPTY_REFERENCE_AREAS,
     isLoaded,
     animationDuration,
     animationEasing,
@@ -603,8 +571,7 @@ const ChartCore = memo(function ChartCore({
     barXAccessor: categoryAccessor,
     orientation,
     stacked,
-    stackOffsets,
-    squareSnap
+    stackOffsets
   }
 
   return (
@@ -636,9 +603,6 @@ const ChartCore = memo(function ChartCore({
           ) : (
             renderKeyedChartLayers(preOverlayChildren)
           )}
-
-          {/* Markers rendered last so they're on top for interaction */}
-          {renderKeyedChartLayers(postOverlayChildren)}
         </g>
       </svg>
     </ChartProvider>
@@ -661,7 +625,6 @@ export function BarChart({
   orientation = 'vertical',
   stacked = false,
   stackGap = 0,
-  squareSnap,
   valueDomain,
   children,
   onPhaseChange,
@@ -688,7 +651,6 @@ export function BarChart({
             onPhaseChange={onPhaseChange}
             orientation={orientation}
             revealSignature={revealSignature}
-            squareSnap={squareSnap}
             stacked={stacked}
             stackGap={stackGap}
             status={status}

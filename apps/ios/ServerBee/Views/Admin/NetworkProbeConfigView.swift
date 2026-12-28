@@ -42,10 +42,10 @@ struct NetworkProbeConfigView: View {
         .toolbar { addToolbar }
         .task { await initialLoad() }
         .sheet(isPresented: $showCreate) {
-            NetworkProbeTargetFormSheet(editing: nil, viewModel: viewModel) {}
+            NetworkProbeTargetFormSheet(editing: nil, viewModel: viewModel)
         }
         .sheet(item: $editing) { target in
-            NetworkProbeTargetFormSheet(editing: target, viewModel: viewModel) {}
+            NetworkProbeTargetFormSheet(editing: target, viewModel: viewModel)
         }
         .sheet(isPresented: $showDefaultsPicker) { defaultsPicker }
         .confirmationDialog(

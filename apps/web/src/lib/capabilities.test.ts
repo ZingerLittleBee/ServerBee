@@ -45,21 +45,6 @@ describe('capability toggles', () => {
     })
   })
 
-  it('toggle on adds bit', () => {
-    const caps = CAP_DEFAULT
-    // biome-ignore lint/suspicious/noBitwiseOperators: capability bitmask
-    const newCaps = caps | CAP_TERMINAL
-    expect(hasCap(newCaps, CAP_TERMINAL)).toBe(true)
-  })
-
-  it('toggle off removes bit', () => {
-    // biome-ignore lint/suspicious/noBitwiseOperators: capability bitmask
-    const caps = CAP_DEFAULT | CAP_TERMINAL
-    // biome-ignore lint/suspicious/noBitwiseOperators: capability bitmask
-    const newCaps = caps & ~CAP_TERMINAL
-    expect(hasCap(newCaps, CAP_TERMINAL)).toBe(false)
-  })
-
   it('prefers effective capabilities when present', () => {
     expect(getEffectiveCapabilityEnabled(CAP_FILE, CAP_DEFAULT, CAP_FILE)).toBe(true)
     // biome-ignore lint/suspicious/noBitwiseOperators: capability bitmask

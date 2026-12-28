@@ -57,7 +57,6 @@ export interface NetworkDetailContentProps {
   /** Admin-only: callback to toggle per-target chart visibility. */
   onToggleTarget?: (targetId: string) => void
   summary: NetworkDetailContentSummary
-  variant: 'admin' | 'public'
   /** Admin-only: which target series are currently visible in the chart. */
   visibleTargetIds?: Set<string>
 }
@@ -126,31 +125,27 @@ function ProviderColumn({
         </div>
       </CardHeader>
       <CardContent>
-        {targets.length === 0 ? (
-          <p className="text-center text-muted-foreground text-sm">{t('no_data')}</p>
-        ) : (
-          <div className="space-y-2">
-            {targets.map((target) => (
-              <div
-                className="flex items-center justify-between rounded-md border px-3 py-2 text-sm"
-                key={target.target_id}
-              >
-                <span className="font-medium">{getTargetDisplayName(target)}</span>
-                <div className="flex items-center gap-3 text-xs">
-                  <span
-                    className={cn(
-                      'font-mono',
-                      latencyColorClass(target.avg_latency, { failed: target.packet_loss >= 1 })
-                    )}
-                  >
-                    {formatLatency(target.avg_latency)}
-                  </span>
-                  <span className="text-muted-foreground">{formatPacketLoss(target.packet_loss)}</span>
-                </div>
+        <div className="space-y-2">
+          {targets.map((target) => (
+            <div
+              className="flex items-center justify-between rounded-md border px-3 py-2 text-sm"
+              key={target.target_id}
+            >
+              <span className="font-medium">{getTargetDisplayName(target)}</span>
+              <div className="flex items-center gap-3 text-xs">
+                <span
+                  className={cn(
+                    'font-mono',
+                    latencyColorClass(target.avg_latency, { failed: target.packet_loss >= 1 })
+                  )}
+                >
+                  {formatLatency(target.avg_latency)}
+                </span>
+                <span className="text-muted-foreground">{formatPacketLoss(target.packet_loss)}</span>
               </div>
-            ))}
-          </div>
-        )}
+            </div>
+          ))}
+        </div>
       </CardContent>
     </Card>
   )

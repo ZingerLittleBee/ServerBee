@@ -250,7 +250,7 @@ impl AgentDesiredStateReconciler {
     }
 
     async fn capabilities_for_agent(&self, server_id: &str) -> Result<u32, AppError> {
-        if let Some(capabilities) = self.agent_manager.get_effective_capabilities(server_id) {
+        if let Some(capabilities) = self.agent_manager.get_agent_local_capabilities(server_id) {
             return Ok(capabilities);
         }
 
@@ -285,7 +285,7 @@ impl AgentDesiredStateReconciler {
             .map(|server_id| {
                 let capabilities = self
                     .agent_manager
-                    .get_effective_capabilities(server_id)
+                    .get_agent_local_capabilities(server_id)
                     .or_else(|| mirrored.get(server_id).copied())
                     .unwrap_or(CAP_DEFAULT);
                 (server_id.clone(), capabilities)

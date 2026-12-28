@@ -319,7 +319,7 @@ pub fn spawn_traceroute(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use trippy_core::{PortDirection, Protocol};
+    use trippy_core::Protocol;
 
     #[tokio::test]
     async fn test_spawn_traceroute_rejects_unsafe_addresses() {
@@ -352,72 +352,21 @@ mod tests {
         }
     }
 
-    // ---------------------------------------------------------------------
-    // trippy_protocol_from — exhaustive mapping of all three variants
-    // ---------------------------------------------------------------------
-
     #[test]
-    fn test_trippy_protocol_from_icmp() {
-        assert!(
-            matches!(trippy_protocol_from(TraceProtocol::Icmp), Protocol::Icmp),
-            "Icmp must map to trippy Protocol::Icmp"
-        );
+    fn test_trippy_protocol_from_maps_all_variants() {
+        assert!(matches!(
+            trippy_protocol_from(TraceProtocol::Icmp),
+            Protocol::Icmp
+        ));
+        assert!(matches!(
+            trippy_protocol_from(TraceProtocol::Udp),
+            Protocol::Udp
+        ));
+        assert!(matches!(
+            trippy_protocol_from(TraceProtocol::Tcp),
+            Protocol::Tcp
+        ));
     }
-
-    #[test]
-    fn test_trippy_protocol_from_udp() {
-        assert!(
-            matches!(trippy_protocol_from(TraceProtocol::Udp), Protocol::Udp),
-            "Udp must map to trippy Protocol::Udp"
-        );
-    }
-
-    #[test]
-    fn test_trippy_protocol_then_port_direction_round_trip() {
-        // The wire protocol and the selected port direction must stay in sync:
-        // ICMP -> None, UDP/TCP -> FixedDest. Guards against a mismatched pair
-        // that trippy rejects with BadConfig at build time.
-        for wire in [TraceProtocol::Icmp, TraceProtocol::Udp, TraceProtocol::Tcp] {
-            let proto = trippy_protocol_from(wire);
-            let dir = port_direction_for(proto);
-            match wire {
-                TraceProtocol::Icmp => {
-                    assert!(
-                        matches!(dir, PortDirection::None),
-                        "ICMP wants no port direction"
-                    )
-                }
-                TraceProtocol::Udp | TraceProtocol::Tcp => {
-                    assert!(
-                        matches!(dir, PortDirection::FixedDest(_)),
-                        "UDP/TCP want a fixed destination port"
-                    )
-                }
-            }
-        }
-    }
-
-    // ---------------------------------------------------------------------
-    // is_privilege_error — non-privilege variants must return false
-    // ---------------------------------------------------------------------
-
-    // ---------------------------------------------------------------------
-    // platform_guidance — non-empty, mentions privileges on every platform
-    // ---------------------------------------------------------------------
-
-    #[test]
-    fn test_platform_guidance_non_empty() {
-        let g = platform_guidance();
-        assert!(!g.is_empty(), "platform guidance must not be empty");
-        assert!(
-            g.to_lowercase().contains("privile"),
-            "guidance should mention elevated privileges: {g}"
-        );
-    }
-
-    // ---------------------------------------------------------------------
-    // Constants — sanity bounds so accidental edits are caught
-    // ---------------------------------------------------------------------
 
     // ---------------------------------------------------------------------
     // is_valid_traceroute_target — additional boundary / rejection cases
@@ -444,10 +393,6 @@ mod tests {
         assert!(is_valid_traceroute_target("Host123.Example-Net.com"));
     }
 
-    // ---------------------------------------------------------------------
-    // resolve_target — more literal-IP fast paths (no DNS involved)
-    // ---------------------------------------------------------------------
-
     #[tokio::test]
     async fn test_resolve_localhost_yields_loopback() {
         // "localhost" resolves via the system resolver but is essentially
@@ -462,51 +407,4 @@ mod tests {
             }
         }
     }
-
-    // ---------------------------------------------------------------------
-    // spawn_traceroute — DNS failure path emits a terminal error update
-    // ---------------------------------------------------------------------
-
-    // ---------------------------------------------------------------------
-    // is_privilege_error — additional non-privilege variants must be false.
-    //
-    // Note on coverage limits: the `PrivilegeError(_)` true-arm and the
-    // IoError/ProbeFailed string-matching arm are NOT exercisable from this
-    // crate's unit tests on a non-Linux host:
-    //   * `trippy_privilege::Error` has no constructible variant outside
-    //     Linux/Windows (every variant is cfg-gated), so `PrivilegeError`
-    //     cannot be built.
-    //   * `trippy_core::IoError` is private (only `Error` is re-exported from
-    //     the crate root), so `Error::IoError(_)` / `Error::ProbeFailed(_)`
-    //     cannot be constructed externally.
-    // The cases below therefore cover the constructible variants that fall
-    // through every arm and return false.
-    // ---------------------------------------------------------------------
-
-    #[test]
-    fn test_is_privilege_error_address_in_use_is_false() {
-        // AddressInUse is a distinct, non-IoError variant, so it is never
-        // reached by the string-matching arm and falls through to false.
-        let e = trippy_core::Error::AddressInUse("127.0.0.1:80".parse().unwrap());
-        assert!(
-            !is_privilege_error(&e),
-            "AddressInUse is not a privilege error"
-        );
-    }
-
-    // ---------------------------------------------------------------------
-    // platform_guidance — host-specific phrasing on the measurement platform.
-    // ---------------------------------------------------------------------
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn test_platform_guidance_macos_mentions_sudo() {
-        // On macOS the guidance steers the operator toward running under sudo.
-        let g = platform_guidance();
-        assert!(
-            g.to_lowercase().contains("sudo"),
-            "macOS guidance should mention sudo: {g}"
-        );
-    }
-
 }

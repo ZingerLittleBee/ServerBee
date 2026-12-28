@@ -36,8 +36,6 @@ export function MetricsChart({
   formatTooltipLabel
 }: MetricsChartProps) {
   const { t } = useTranslation('servers')
-  const resolvedFormatTime = formatTime ?? defaultFormatTime
-  const resolvedTooltipLabel = formatTooltipLabel ?? resolvedFormatTime
 
   return (
     <div className="min-w-0 rounded-lg border bg-card p-4">
@@ -46,8 +44,8 @@ export function MetricsChart({
         ariaLabel={title}
         className="h-[260px] w-full"
         data={data}
-        formatTime={resolvedFormatTime}
-        formatTooltipLabel={resolvedTooltipLabel}
+        formatTime={formatTime}
+        formatTooltipLabel={formatTooltipLabel}
         formatValue={(value) => `${formatValue(value)}${unit}`}
         formatYAxisValue={(value) => {
           if (value === 0) {

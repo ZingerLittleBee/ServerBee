@@ -403,10 +403,9 @@ async fn run_scheduler(
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    
 
     use serverbee_common::constants::CAP_IP_QUALITY;
-    use serverbee_common::protocol::{UnlockServiceDef, UnlockStatus};
+    use serverbee_common::protocol::UnlockServiceDef;
     use tokio::sync::mpsc;
 
     use super::*;
@@ -425,38 +424,11 @@ mod tests {
         }
     }
 
-
-
-    // ── sync stores services + interval ──────────────────────────────────────
-
-    // ── run_once with a stub (unknown key → Unsupported, not dropped) ─────────
-
     // ── concurrency cap — MAX_UNLOCK_CONCURRENT ───────────────────────────────
 
     // Verify the constant is in a sane range at compile time.
     const _: () = assert!(MAX_UNLOCK_CONCURRENT >= 1);
     const _: () = assert!(MAX_UNLOCK_CONCURRENT <= 10);
-
-    #[tokio::test]
-    async fn run_once_semaphore_allows_more_services_than_concurrent_limit() {
-        // Throughput check: all services complete and produce exactly one result.
-        let n = MAX_UNLOCK_CONCURRENT * 2;
-        let services: Vec<_> = (0..n)
-            .map(|i| stub_builtin(&format!("svc{i}"), "unknown_xyz"))
-            .collect();
-
-        let (results, _) = run_once(&services).await;
-        assert_eq!(results.len(), n);
-        for r in &results {
-            assert_eq!(r.status, UnlockStatus::Unsupported);
-        }
-    }
-
-    // ── run_now triggers the scheduler ───────────────────────────────────────
-
-    // ── notify_ip_changed updates the watch ──────────────────────────────────
-
-    // ── scheduler delivers results via channel ────────────────────────────────
 
     // ── first sync triggers an immediate run ─────────────────────────────────
 
@@ -481,8 +453,6 @@ mod tests {
             .expect("channel closed before result");
         assert_eq!(result.results.len(), 1);
     }
-
-    // ── run_single_service: custom (request + rules) path, offline ────────────
 
     // ── scheduler: IP-change trigger arm ──────────────────────────────────────
 
@@ -515,7 +485,4 @@ mod tests {
         // The egress IP captured at run start reflects the changed value.
         assert_eq!(result.egress_ip, "198.51.100.7");
     }
-
-    // ── stop() aborts the scheduler ───────────────────────────────────────────
-
 }

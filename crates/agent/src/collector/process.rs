@@ -59,12 +59,6 @@ pub fn udp_connections_with_buf(buf: &mut [u8]) -> i32 {
     }
 }
 
-#[cfg(test)]
-pub fn udp_connections() -> i32 {
-    let mut buf = [0u8; 8192];
-    udp_connections_with_buf(&mut buf)
-}
-
 #[cfg(target_os = "linux")]
 fn count_lines_with_buf(path: &str, buf: &mut [u8]) -> std::io::Result<i32> {
     use std::io::Read;
@@ -120,15 +114,4 @@ fn count_connections_netstat(protocol: &str) -> i32 {
             trimmed.starts_with(protocol)
         })
         .count() as i32
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_udp_connections_non_negative() {
-        assert!(udp_connections() >= 0);
-    }
-
 }

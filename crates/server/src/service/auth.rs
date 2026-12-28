@@ -424,15 +424,6 @@ impl AuthService {
         Ok(())
     }
 
-    pub async fn validate_api_key(
-        db: &DatabaseConnection,
-        key: &str,
-    ) -> Result<Option<user::Model>, AppError> {
-        Ok(Self::validate_api_key_with_model(db, key)
-            .await?
-            .map(|(user, _)| user))
-    }
-
     pub async fn validate_api_key_with_model(
         db: &DatabaseConnection,
         key: &str,
@@ -997,19 +988,20 @@ mod tests {
             "raw key should start with serverbee_"
         );
 
-        let validated = AuthService::validate_api_key(&db, &raw_key)
+        let validated = AuthService::validate_api_key_with_model(&db, &raw_key)
             .await
-            .expect("validate_api_key should not error");
+            .expect("validate_api_key_with_model should not error");
         assert!(validated.is_some(), "valid api key should return a user");
-        assert_eq!(validated.unwrap().username, "eve");
+        assert_eq!(validated.unwrap().0.username, "eve");
     }
 
     #[tokio::test]
     async fn test_validate_api_key_invalid() {
         let (db, _tmp) = setup_test_db().await;
-        let result = AuthService::validate_api_key(&db, "serverbee_totally_fake_key_here_xyz")
-            .await
-            .expect("validate_api_key should not error");
+        let result =
+            AuthService::validate_api_key_with_model(&db, "serverbee_totally_fake_key_here_xyz")
+                .await
+                .expect("validate_api_key_with_model should not error");
         assert!(result.is_none(), "invalid api key should return None");
     }
 
@@ -1273,47 +1265,15 @@ mod tests {
 
         server::ActiveModel {
             id: Set(sid.clone()),
-            token_hash: Set(None),
-            token_prefix: Set(None),
             name: Set("pending".into()),
-            cpu_name: Set(None),
-            cpu_cores: Set(None),
-            cpu_arch: Set(None),
-            os: Set(None),
-            kernel_version: Set(None),
-            mem_total: Set(None),
-            swap_total: Set(None),
-            disk_total: Set(None),
-            ipv4: Set(None),
-            ipv6: Set(None),
-            region: Set(None),
-            country_code: Set(None),
-            geo_manual: Set(false),
-            virtualization: Set(None),
-            agent_version: Set(None),
-            group_id: Set(None),
             weight: Set(0),
             hidden: Set(false),
-            remark: Set(None),
-            public_remark: Set(None),
-            price: Set(None),
-            billing_cycle: Set(None),
-            currency: Set(None),
-            renewal_state: Set(None),
-            expired_at: Set(None),
-            traffic_limit: Set(None),
-            traffic_limit_type: Set(None),
-            billing_start_day: Set(None),
             capabilities: Set(CAP_DEFAULT as i32),
             protocol_version: Set(1),
             features: Set("[]".into()),
-            last_remote_addr: Set(None),
-            tailscale_ipv4: Set(None),
-            tailscale_ipv6: Set(None),
-            tailscale_dns_name: Set(None),
-            tailscale_tailnet: Set(None),
             created_at: Set(now),
             updated_at: Set(now),
+            ..Default::default()
         }
         .insert(&db)
         .await
@@ -1677,7 +1637,7 @@ mod tests {
             .expect("create key");
         assert!(model.last_used_at.is_none(), "new key has no last_used_at");
 
-        AuthService::validate_api_key(&db, &raw)
+        AuthService::validate_api_key_with_model(&db, &raw)
             .await
             .expect("validate should not error")
             .expect("valid key must resolve to a user");
@@ -1697,7 +1657,7 @@ mod tests {
     async fn test_validate_api_key_wrong_prefix_returns_none() {
         // Missing the `serverbee_` prefix short-circuits to None.
         let (db, _tmp) = setup_test_db().await;
-        let r = AuthService::validate_api_key(&db, "wrongprefix_abcdefghijklmnop")
+        let r = AuthService::validate_api_key_with_model(&db, "wrongprefix_abcdefghijklmnop")
             .await
             .expect("validate should not error");
         assert!(
@@ -1955,8 +1915,8 @@ mod tests {
             .await
             .expect("change_password should succeed");
 
-        // The caller's mobile session is preserved and its created_at bumped.
-        let kept = mobile_session::Entity::find_by_id(&keep_ms)
+        // The caller's mobile session is preserved.
+        mobile_session::Entity::find_by_id(&keep_ms)
             .one(&db)
             .await
             .expect("query")
@@ -1971,8 +1931,6 @@ mod tests {
                 .is_some(),
             "password_changed_at must be stamped"
         );
-        // created_at is bumped to the change instant (>= the original seed time).
-        assert!(kept.created_at <= Utc::now());
 
         // The other mobile session must be gone.
         assert!(

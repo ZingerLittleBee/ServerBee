@@ -40,10 +40,8 @@ use common::{
     connect_agent, create_server, http_client, login_admin, recv_agent_text,
     register_agent, send_system_info, start_test_server, AgentSink, AgentReader,
 };
-use futures_util::SinkExt;
 use serde_json::{json, Value};
 use serverbee_common::constants::{CAP_DEFAULT, CAP_UPGRADE};
-use tokio_tungstenite::tungstenite;
 
 // ---------------------------------------------------------------------------
 // Local helpers
@@ -95,7 +93,7 @@ async fn upgrade_dispatches_to_agent_with_cap_upgrade() {
 
     // CAP_DEFAULT already includes CAP_UPGRADE, so the agent is allowed.
     assert_eq!(CAP_DEFAULT & CAP_UPGRADE, CAP_UPGRADE);
-    let (mut sink, mut reader) = online_agent(&base_url, &token, CAP_DEFAULT).await;
+    let (_sink, mut reader) = online_agent(&base_url, &token, CAP_DEFAULT).await;
 
     let resp = admin
         .post(format!("{}/api/servers/{}/upgrade", base_url, server_id))
@@ -124,22 +122,6 @@ async fn upgrade_dispatches_to_agent_with_cap_upgrade() {
     );
     let job_id = frame["job_id"].as_str().expect("upgrade frame carries a tracker job id");
     assert!(!job_id.is_empty(), "job_id must be non-empty");
-
-    // Echo an UpgradeProgress back so the server-side tracker advances; this
-    // also exercises the AgentMessage::UpgradeProgress ingest path.
-    sink.send(tungstenite::Message::Text(
-        json!({
-            "type": "upgrade_progress",
-            "msg_id": "extra2-upgrade-progress",
-            "job_id": job_id,
-            "target_version": "1.2.3",
-            "stage": "downloading"
-        })
-        .to_string()
-        .into(),
-    ))
-    .await
-    .expect("send UpgradeProgress");
 }
 
 // ---------------------------------------------------------------------------

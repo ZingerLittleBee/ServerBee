@@ -178,13 +178,12 @@ async fn list_blocks(
                 ),
         );
     }
-    let rows = find
+    let mut items = find
         .order_by_desc(block_list::Column::CreatedAt)
         .order_by_desc(block_list::Column::Id)
         .limit(limit + 1)
         .all(&state.db)
         .await?;
-    let mut items: Vec<block_list::Model> = rows.into_iter().collect();
     let next_cursor = if items.len() as u64 > limit {
         items.truncate(limit as usize);
         items

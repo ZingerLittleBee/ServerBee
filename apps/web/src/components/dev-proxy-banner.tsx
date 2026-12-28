@@ -5,23 +5,13 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { getDevProxyBannerState } from './dev-proxy-banner-state'
 
-function getDevProxyTarget() {
-  const target = import.meta.env.VITE_DEV_PROXY_TARGET
-
-  if (typeof target === 'string' && target.length > 0) {
-    return target
-  }
-
-  return 'unknown'
-}
-
 export function DevProxyBanner() {
   const { t } = useTranslation('common')
   const [dismissed, setDismissed] = useState(false)
   const state = getDevProxyBannerState({
     allowWrites: Reflect.get(import.meta.env, 'VITE_DEV_PROXY_ALLOW_WRITES'),
     mode: import.meta.env.MODE,
-    target: getDevProxyTarget()
+    target: import.meta.env.VITE_DEV_PROXY_TARGET
   })
 
   if (!state || dismissed) {

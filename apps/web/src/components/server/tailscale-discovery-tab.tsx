@@ -104,7 +104,7 @@ function useTickingNow(enabled: boolean): number {
   return now
 }
 
-function normalizeOsBucket(os?: string | null): 'linux' | 'macos' | 'windows' | 'other' {
+function normalizeOsBucket(os?: string | null): 'linux' | 'macos' | 'other' {
   const lowered = (os ?? '').toLowerCase()
   if (
     lowered.includes('linux') ||
@@ -116,9 +116,6 @@ function normalizeOsBucket(os?: string | null): 'linux' | 'macos' | 'windows' | 
   }
   if (lowered.includes('mac') || lowered.includes('darwin')) {
     return 'macos'
-  }
-  if (lowered.includes('win')) {
-    return 'windows'
   }
   return 'other'
 }

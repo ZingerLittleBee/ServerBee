@@ -42,16 +42,6 @@ export function resolveWidgetColor(
   return normalizeWidgetColor(value) ?? fallback
 }
 
-/** Relative luminance of `#RRGGBB` (sRGB). */
-export function hexRelativeLuminance(hex: string): number {
-  const raw = hex.replace('#', '')
-  const channels = [0, 2, 4].map((offset) => {
-    const channel = Number.parseInt(raw.slice(offset, offset + 2), 16) / 255
-    return channel <= 0.039_28 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
-  })
-  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
-}
-
 /** Swatches shown in widget color pickers. */
 export const WIDGET_COLOR_SWATCHES = [
   DEFAULT_WIDGET_CHART_COLOR,

@@ -3,20 +3,11 @@ import { renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useApiMutation, useApiQuery } from '../src/hooks/escape-hatch'
-import { createWidgetRuntime, resetRuntime } from '../src/runtime-context'
 
 describe('api hooks', () => {
   let qc: QueryClient
   beforeEach(() => {
-    resetRuntime()
     qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    createWidgetRuntime({
-      apiBaseUrl: '/api',
-      queryClient: qc,
-      serversStore: () => [],
-      themeStore: () => ({ mode: 'light', cssVar: () => '' }),
-      onConfigUpdate: () => {}
-    })
     global.fetch = vi.fn<typeof fetch>().mockResolvedValue(
       new Response(JSON.stringify({ data: { hello: 'world' } }), {
         headers: { 'Content-Type': 'application/json' },

@@ -1,39 +1,38 @@
 'use client'
 
-import { type MotionValue, motion } from 'motion/react'
+import { motion } from 'motion/react'
 import { type RefObject, useId } from 'react'
+import { useChartStable } from './chart-context'
+import { useHighlightSegment } from './use-highlight-segment'
 
 // Hover-highlight overlay: re-strokes the base path `d`, clipped to a vertical
 // band whose x/width spring to track the hovered point, so only the segment
-// around the dot shows brighter. The band comes from `useHighlightSegment`;
-// because the bright stroke reuses the base `d`, it follows whatever curve is
-// drawn (see `highlight-segment-bounds.ts` for the band-extent caveat).
+// around the dot shows brighter. Owns the `useHighlightSegment` subscription
+// so the parent <Area> / <Line> can stay on the stable context slice.
 
 export interface HighlightSegmentProps {
+  /** Caller already gated `showHighlight && showLine`; this just routes through. */
+  enabled: boolean
   /** Plot height — the clip band spans it fully. */
   height: number
   /** Ref to the rendered base stroke `<path>` — its `d` is re-used verbatim. */
   pathRef: RefObject<SVGPathElement | null>
   stroke: string
   strokeWidth: number
-  /** Whether to render (caller gates on showHighlight + active + loaded). */
-  visible: boolean
-  /** Spring-eased width of the clip band (px). */
-  width: MotionValue<number>
-  /** Spring-eased left edge of the clip band (px). */
-  x: MotionValue<number>
 }
 
-export function HighlightSegment({ pathRef, visible, stroke, strokeWidth, height, x, width }: HighlightSegmentProps) {
+export function HighlightSegment({ enabled, pathRef, stroke, strokeWidth, height }: HighlightSegmentProps) {
+  const { isLoaded } = useChartStable()
+  const { xSpring, widthSpring, isActive } = useHighlightSegment({ enabled })
   const clipId = useId()
-  if (!(visible && pathRef.current)) {
+  if (!(enabled && isActive && isLoaded && pathRef.current)) {
     return null
   }
   return (
     <>
       <defs>
         <clipPath id={clipId}>
-          <motion.rect height={height} width={width} x={x} y={0} />
+          <motion.rect height={height} width={widthSpring} x={xSpring} y={0} />
         </clipPath>
       </defs>
       <motion.path

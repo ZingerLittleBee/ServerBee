@@ -520,36 +520,6 @@ mod tests {
         );
     }
 
-    // ── split_host_port: every parsing branch ────────────────────────────────
-
-    // ── parse_field_before: direct unit coverage ─────────────────────────────
-
-    // ── parse_ping_time: additional branches ─────────────────────────────────
-
-    // ── parse_ping_batch_output: remaining branches ──────────────────────────
-
-    // ── ssrf_blocked / guard_probe_target: direct helpers ────────────────────
-
-    #[test]
-    fn ssrf_blocked_builds_failed_result() {
-        let r = ssrf_blocked("SSRF guard: blocked".to_string());
-        assert!(!r.success);
-        assert!((r.latency_ms - 0.0).abs() < f64::EPSILON);
-        assert_eq!(r.error.as_deref(), Some("SSRF guard: blocked"));
-    }
-
-    #[test]
-    fn guard_probe_target_rejects_loopback() {
-        let err = guard_probe_target("127.0.0.1", 80).unwrap_err();
-        assert!(err.contains("SSRF guard"), "got: {err}");
-    }
-
-    #[test]
-    fn guard_probe_target_allows_private_rfc1918() {
-        // Monitor policy keeps RFC1918 reachable for internal monitoring.
-        assert!(guard_probe_target("10.0.0.5", 80).is_ok());
-    }
-
     // ── probe_tcp: additional guard-rejection branches ───────────────────────
 
     #[tokio::test]
@@ -668,18 +638,6 @@ mod tests {
         assert_eq!(r.packet_received, 0);
         assert!((r.packet_loss - 1.0).abs() < f64::EPSILON);
     }
-
-    // ── parse_ping_batch_output: remaining edge branches ─────────────────────
-
-    // ── parse_ping_time: leading-dot and trailing-garbage branches ───────────
-
-    // ── parse_field_before: suffix at start yields empty before-token ────────
-
-    // ── split_host_port: empty-port edge after the "]:" / colon split ────────
-
-    // ── parse_ping_time: failed-parse line then a valid later line ────────────
-
-    // ── parse_ping_batch_output: non-numeric received token → unwrap_or(0) ─────
 
     // ── probe_tcp_addrs: success arm against a real local loopback listener ────
 

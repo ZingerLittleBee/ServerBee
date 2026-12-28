@@ -7,13 +7,11 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useNetworkOverview } from '@/hooks/use-network-api'
 import { formatLatency, type NetworkServerSummary } from '@/lib/network-types'
-import type { ServerMetrics } from '@/lib/server-catalog'
 import { cn } from '@/lib/utils'
 import type { NetworkOverviewConfig } from '@/lib/widget-types'
 
 interface NetworkOverviewWidgetProps {
   config: NetworkOverviewConfig
-  servers: ServerMetrics[]
 }
 
 // Average latency across a server's targets, ignoring targets with no reading.

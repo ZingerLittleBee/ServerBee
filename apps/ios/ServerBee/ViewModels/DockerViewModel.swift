@@ -48,10 +48,6 @@ final class DockerViewModel {
         }
     }
 
-    func refresh(serverId: String, apiClient: APIClient) async {
-        await load(serverId: serverId, apiClient: apiClient)
-    }
-
     func loadEvents(serverId: String, apiClient: APIClient) async {
         if let resp: DockerEventsResponse = try? await apiClient.get("/api/servers/\(serverId)/docker/events?limit=100") {
             events = resp.events.sorted { $0.timestamp > $1.timestamp }

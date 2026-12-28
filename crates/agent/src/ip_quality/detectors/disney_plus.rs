@@ -7,13 +7,7 @@
 //   is the `/explore/` landing page: in unavailable regions Disney+ redirects
 //   to a "not-available" page or returns a body indicating unavailability.
 //
-//   We use the publicly documented availability check endpoint that was
-//   observed to return a JSON body with an `isAvailable` / `status` field:
-//     GET https://disney.api.edge.bamgrid.com/v1/public/upsell
-//   HTTP 200 + body containing "SUBSCRIPTION_OPTIONS" or similar => available
-//   HTTP 403 / body containing "not-available" / redirect to unavailable page => blocked
-//
-//   Fallback approach: probe the main landing page at
+//   Approach: probe the main landing page at
 //     https://www.disneyplus.com/
 //   and check for region-block indicators in the response body / redirect chain.
 //

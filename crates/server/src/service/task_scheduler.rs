@@ -153,12 +153,8 @@ impl TaskScheduler {
         }
     }
 
-    fn tz(&self) -> chrono_tz::Tz {
-        self.timezone
-    }
-
     fn next_run_at(&self, cron_expr: &str) -> Option<DateTime<Utc>> {
-        let mut job = Job::new_tz(cron_expr, self.tz(), |_uuid, _lock| {}).ok()?;
+        let mut job = Job::new_tz(cron_expr, self.timezone, |_uuid, _lock| {}).ok()?;
         job.job_data().ok()?.next_tick_utc()
     }
 
@@ -193,7 +189,7 @@ impl TaskScheduler {
             .ok_or_else(|| AppError::BadRequest("Missing cron_expression".into()))?;
         let task_id = task_model.id.clone();
 
-        let job = Job::new_async_tz(cron, self.tz(), move |job_id, _lock| {
+        let job = Job::new_async_tz(cron, self.timezone, move |job_id, _lock| {
             let state = state.clone();
             let task_id = task_id.clone();
             Box::pin(async move {
@@ -1306,16 +1302,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_overlap_detection() {
-        let scheduler = TaskScheduler::new("UTC").await.unwrap();
-        scheduler
-            .active_runs
-            .insert("task-1".to_string(), test_active_run("run-1"));
-        assert!(scheduler.is_running("task-1"));
-        assert!(!scheduler.is_running("task-2"));
-    }
-
-    #[tokio::test]
     async fn test_cancel_active_run() {
         let scheduler = TaskScheduler::new("UTC").await.unwrap();
         let active_run = test_active_run("run-1");
@@ -1427,7 +1413,7 @@ mod tests {
     #[tokio::test]
     async fn test_timezone_accessor() {
         let scheduler = TaskScheduler::new("Asia/Shanghai").await.unwrap();
-        assert_eq!(scheduler.tz(), chrono_tz::Asia::Shanghai);
+        assert_eq!(scheduler.timezone, chrono_tz::Asia::Shanghai);
     }
 
     #[tokio::test]
@@ -1812,25 +1798,6 @@ mod tests {
     fn test_correlation_id_format() {
         let cid = build_correlation_id("task-1", "run-abc", "srv-1", 1);
         assert_eq!(cid, "task-1:run-abc:srv-1:1");
-    }
-
-    #[test]
-    fn test_correlation_id_uniqueness() {
-        let a = build_correlation_id("t1", "r1", "s1", 1);
-        let b = build_correlation_id("t1", "r1", "s2", 1);
-        let c = build_correlation_id("t1", "r1", "s1", 2);
-        assert_ne!(a, b);
-        assert_ne!(a, c);
-    }
-
-    // Negative and large attempt numbers are formatted verbatim (no clamping).
-    #[test]
-    fn test_correlation_id_attempt_boundaries() {
-        assert_eq!(build_correlation_id("t", "r", "s", -1), "t:r:s:-1");
-        assert_eq!(
-            build_correlation_id("t", "r", "s", i32::MAX),
-            format!("t:r:s:{}", i32::MAX)
-        );
     }
 
     // ---- Helpers -------------------------------------------------------

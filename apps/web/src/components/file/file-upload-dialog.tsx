@@ -1,5 +1,5 @@
 import { Loader2, Upload } from 'lucide-react'
-import { type DragEvent, useCallback, useRef, useState } from 'react'
+import { type DragEvent, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -22,30 +22,30 @@ export function FileUploadDialog({ serverId, currentPath, open, onClose }: FileU
   const inputRef = useRef<HTMLInputElement>(null)
   const uploadMutation = useUploadFileMutation(serverId)
 
-  const handleDrop = useCallback((e: DragEvent) => {
+  const handleDrop = (e: DragEvent) => {
     e.preventDefault()
     setDragActive(false)
     const file = e.dataTransfer.files[0]
     if (file) {
       setSelectedFile(file)
     }
-  }, [])
+  }
 
-  const handleDragOver = useCallback((e: DragEvent) => {
+  const handleDragOver = (e: DragEvent) => {
     e.preventDefault()
     setDragActive(true)
-  }, [])
+  }
 
-  const handleDragLeave = useCallback(() => {
+  const handleDragLeave = () => {
     setDragActive(false)
-  }, [])
+  }
 
-  const handleFileChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (file) {
       setSelectedFile(file)
     }
-  }, [])
+  }
 
   const handleUpload = () => {
     if (!selectedFile) {

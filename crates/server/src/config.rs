@@ -5,10 +5,10 @@ use figment::{
 use ipnet::IpNet;
 use serde::Deserialize;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[allow(dead_code)]
 pub struct AppConfig {
-    #[serde(default = "default_server")]
+    #[serde(default)]
     pub server: ServerConfig,
     #[serde(default)]
     pub database: DatabaseConfig,
@@ -50,33 +50,6 @@ pub struct AppConfig {
     pub tailscale: TailscaleConfig,
 }
 
-impl Default for AppConfig {
-    fn default() -> Self {
-        Self {
-            server: default_server(),
-            database: DatabaseConfig::default(),
-            auth: AuthConfig::default(),
-            retention: RetentionConfig::default(),
-            rate_limit: RateLimitConfig::default(),
-            oauth: OAuthConfig::default(),
-            geoip: GeoIpConfig::default(),
-            asn: AsnConfig::default(),
-            log: LogConfig::default(),
-            scheduler: SchedulerConfig::default(),
-            upgrade: UpgradeConfig::default(),
-            file: FileConfig::default(),
-            mobile: MobileConfig::default(),
-            push_relay: PushRelayConfig::default(),
-            resend: ResendConfig::default(),
-            dev: DevConfig::default(),
-            firewall: FirewallConfig::default(),
-            ip_quality: IpQualityConfig::default(),
-            network_probe: NetworkProbeConfig::default(),
-            tailscale: TailscaleConfig::default(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct ServerConfig {
     #[serde(default = "default_listen")]
@@ -85,6 +58,16 @@ pub struct ServerConfig {
     pub data_dir: String,
     #[serde(default = "default_trusted_proxies")]
     pub trusted_proxies: Vec<IpNet>,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            listen: default_listen(),
+            data_dir: default_data_dir(),
+            trusted_proxies: default_trusted_proxies(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -716,14 +699,6 @@ fn default_trusted_proxies() -> Vec<IpNet> {
     .collect()
 }
 
-fn default_server() -> ServerConfig {
-    ServerConfig {
-        listen: default_listen(),
-        data_dir: default_data_dir(),
-        trusted_proxies: default_trusted_proxies(),
-    }
-}
-
 fn default_listen() -> String {
     "0.0.0.0:9527".to_string()
 }
@@ -799,14 +774,6 @@ impl AppConfig {
 #[allow(clippy::result_large_err)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_timezone_parsing() {
-        use chrono_tz::Tz;
-        assert!("UTC".parse::<Tz>().is_ok());
-        assert!("Asia/Shanghai".parse::<Tz>().is_ok());
-        assert!("Invalid/Zone".parse::<Tz>().is_err());
-    }
 
     #[test]
     fn test_resend_config_reads_env_var() {

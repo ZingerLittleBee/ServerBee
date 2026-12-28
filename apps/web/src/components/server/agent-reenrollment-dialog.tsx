@@ -164,10 +164,6 @@ interface AgentReenrollmentDialogProps {
   server: Pick<ServerResponse, 'id' | 'name' | 'capabilities' | 'agent_authority'>
 }
 
-function initialCapsFor(caps: number | null | undefined): Set<string> {
-  return agentCapabilityKeysForMask(caps)
-}
-
 export function AgentReenrollmentDialog({ open, onOpenChange, server }: AgentReenrollmentDialogProps) {
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
@@ -186,7 +182,7 @@ function AgentReenrollmentDialogContent({
   const { t } = useTranslation(['servers', 'common'])
   const queryClient = useQueryClient()
 
-  const [selectedCaps, setSelectedCaps] = useState<Set<string>>(() => initialCapsFor(server.capabilities))
+  const [selectedCaps, setSelectedCaps] = useState<Set<string>>(() => agentCapabilityKeysForMask(server.capabilities))
   const [emergencyMode, setEmergencyMode] = useState(true)
   const [issued, setIssued] = useState<EnrollmentOfferResponse | null>(null)
   const [confirmRevokeOpen, setConfirmRevokeOpen] = useState(false)
@@ -273,7 +269,7 @@ function AgentReenrollmentDialogContent({
   const reset = () => {
     setIssued(null)
     setEmergencyMode(true)
-    setSelectedCaps(initialCapsFor(server.capabilities))
+    setSelectedCaps(agentCapabilityKeysForMask(server.capabilities))
   }
 
   const handleClose = () => {

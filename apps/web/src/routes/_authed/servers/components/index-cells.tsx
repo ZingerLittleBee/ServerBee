@@ -17,49 +17,6 @@ import {
 import { cn, formatUptime } from '@/lib/utils'
 import { formatRelativeTime } from '@/lib/widget-helpers'
 
-interface MetricBarRowProps {
-  ariaLabel?: string
-  icon: ReactNode
-  pct: number
-  showPct?: boolean
-  valueClassName?: string
-}
-
-export function MetricBarRow({ icon, pct, ariaLabel, valueClassName, showPct = true }: MetricBarRowProps) {
-  const clamped = Math.min(100, Math.max(0, pct))
-  const colorBg = getBarColor(clamped)
-  const colorText = getBarTextColor(clamped)
-  // Only apply role="img" when an ariaLabel is supplied; otherwise the role would be unnamed (a11y anti-pattern).
-  const imgProps = ariaLabel ? { role: 'img' as const, 'aria-label': ariaLabel } : {}
-  return (
-    <div className="flex items-center gap-1.5" {...imgProps}>
-      {icon !== null && <span className="inline-flex size-3.5 flex-none text-muted-foreground">{icon}</span>}
-      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
-        <div
-          className={cn('h-full rounded-full', colorBg)}
-          data-slot="metric-bar-fill"
-          style={{ width: `${clamped}%` }}
-        />
-      </div>
-      {showPct && (
-        <span className={cn('w-10 text-right font-mono font-semibold text-xs tabular-nums', colorText, valueClassName)}>
-          {Math.round(clamped)}%
-        </span>
-      )}
-    </div>
-  )
-}
-
-// Back-compat: MiniBar keeps its existing public signature but now delegates to MetricBarRow.
-export function MiniBar({ pct, sub }: { pct: number; sub?: ReactNode }) {
-  return (
-    <div className="flex flex-col gap-0.5">
-      <MetricBarRow icon={null} pct={pct} />
-      {sub !== undefined && <div className="text-muted-foreground text-xs">{sub}</div>}
-    </div>
-  )
-}
-
 export function PositionIndicator({ pct }: { pct: number }) {
   const clamped = Math.min(100, Math.max(0, pct))
   const barColor = getBarColor(clamped)

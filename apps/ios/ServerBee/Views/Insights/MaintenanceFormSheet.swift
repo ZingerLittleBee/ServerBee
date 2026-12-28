@@ -8,7 +8,6 @@ struct MaintenanceFormSheet: View {
     /// The window being edited, or nil to create a new one.
     let editing: Maintenance?
     @Bindable var actions: MaintenanceActionsViewModel
-    let onSaved: () -> Void
 
     @Environment(ServersViewModel.self) private var serversViewModel
     @Environment(\.apiClient) private var apiClient
@@ -152,7 +151,6 @@ private extension MaintenanceFormSheet {
             )
         }
         if ok {
-            onSaved()
             dismiss()
         }
     }

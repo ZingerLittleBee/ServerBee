@@ -6,7 +6,6 @@ import {
   CpuCell,
   DiskCell,
   MemoryCell,
-  MetricBarRow,
   NameCell,
   NetworkCell,
   PositionIndicator,
@@ -29,8 +28,6 @@ vi.mock('@tanstack/react-router', () => ({
   )
 }))
 
-const REGEX_BG_HEALTHY = /bg-status-healthy/
-const REGEX_BG_WARNING = /bg-status-warning/
 const REGEX_BG_DANGER = /bg-status-danger/
 const REGEX_CPU_CORES_LOAD = /8 · card_load 1\.23/
 const REGEX_CORES = /cores/
@@ -93,43 +90,6 @@ function makeServer(overrides: Partial<ServerMetrics> = {}): ServerMetrics {
     ...overrides
   }
 }
-
-describe('MetricBarRow', () => {
-  it('renders a healthy bar below 70%', () => {
-    const { container } = render(<MetricBarRow icon={null} pct={50} />)
-    const fill = container.querySelector('[data-slot="metric-bar-fill"]')
-    expect(fill?.className).toMatch(REGEX_BG_HEALTHY)
-  })
-
-  it('renders a warning bar at 70% and below 90%', () => {
-    const { container } = render(<MetricBarRow icon={null} pct={70.5} />)
-    const fill = container.querySelector('[data-slot="metric-bar-fill"]')
-    expect(fill?.className).toMatch(REGEX_BG_WARNING)
-  })
-
-  it('renders a danger bar at 90%+', () => {
-    const { container } = render(<MetricBarRow icon={null} pct={92} />)
-    const fill = container.querySelector('[data-slot="metric-bar-fill"]')
-    expect(fill?.className).toMatch(REGEX_BG_DANGER)
-  })
-
-  it('rounds the percentage to 0 decimals', () => {
-    render(<MetricBarRow icon={null} pct={42.67} />)
-    expect(screen.getByText('43%')).toBeDefined()
-  })
-
-  it('clamps percentage to [0, 100]', () => {
-    render(<MetricBarRow icon={null} pct={150} />)
-    expect(screen.getByText('100%')).toBeDefined()
-    render(<MetricBarRow icon={null} pct={-5} />)
-    expect(screen.getByText('0%')).toBeDefined()
-  })
-
-  it('renders the supplied icon slot', () => {
-    render(<MetricBarRow icon={<span data-testid="cpu-icon" />} pct={10} />)
-    expect(screen.getByTestId('cpu-icon')).toBeDefined()
-  })
-})
 
 describe('PositionIndicator', () => {
   it('fills the bar to the correct percentage', () => {

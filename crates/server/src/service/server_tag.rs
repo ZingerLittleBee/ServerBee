@@ -77,7 +77,6 @@ mod tests {
     use chrono::{TimeZone, Utc};
     use sea_orm::ConnectionTrait;
 
-    // Seed a minimal `servers` row so tag rows have a valid parent id.
     async fn seed_server(db: &DatabaseConnection, id: &str) {
         let now = Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5).unwrap();
         server::ActiveModel {
@@ -96,7 +95,6 @@ mod tests {
         .expect("insert test server should succeed");
     }
 
-    // set_tags persists the normalized tags and returns them.
     #[tokio::test]
     async fn set_tags_inserts_and_returns_normalized() {
         let (db, _tmp) = setup_test_db().await;
@@ -105,11 +103,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(returned, vec!["prod", "web"]);
-        // Persisted state matches the normalized, sorted result.
         assert_eq!(list_tags(&db, "s1").await.unwrap(), vec!["prod", "web"]);
     }
 
-    // set_tags replaces the previous tag set rather than appending.
     #[tokio::test]
     async fn set_tags_replaces_existing() {
         let (db, _tmp) = setup_test_db().await;
@@ -118,11 +114,9 @@ mod tests {
             .await
             .unwrap();
         set_tags(&db, "s1", vec!["new1".into()]).await.unwrap();
-        // Only the new tag remains after replacement.
         assert_eq!(list_tags(&db, "s1").await.unwrap(), vec!["new1"]);
     }
 
-    // set_tags with an empty list clears all existing tags for the server.
     #[tokio::test]
     async fn set_tags_empty_clears_all() {
         let (db, _tmp) = setup_test_db().await;
@@ -135,7 +129,6 @@ mod tests {
         assert!(list_tags(&db, "s1").await.unwrap().is_empty());
     }
 
-    // set_tags only affects the target server, leaving other servers' tags intact.
     #[tokio::test]
     async fn set_tags_scoped_to_server() {
         let (db, _tmp) = setup_test_db().await;
@@ -143,12 +136,10 @@ mod tests {
         seed_server(&db, "s2").await;
         set_tags(&db, "s1", vec!["keep".into()]).await.unwrap();
         set_tags(&db, "s2", vec!["replace".into()]).await.unwrap();
-        // s1's tags are untouched by the s2 write.
         assert_eq!(list_tags(&db, "s1").await.unwrap(), vec!["keep"]);
         assert_eq!(list_tags(&db, "s2").await.unwrap(), vec!["replace"]);
     }
 
-    // Deleting a server cascades to its tag rows when FK enforcement is on.
     #[tokio::test]
     async fn deleting_server_cascades_tags() {
         let (db, _tmp) = setup_test_db().await;
@@ -164,7 +155,6 @@ mod tests {
             .exec(&db)
             .await
             .unwrap();
-        // Cascade removed all tag rows belonging to the deleted server.
         let remaining = server_tag::Entity::find().all(&db).await.unwrap();
         assert!(remaining.is_empty());
     }

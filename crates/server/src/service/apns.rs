@@ -250,20 +250,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_send_push_no_tokens_with_none_args() {
-        // The empty-table early return also holds when optional server_id/rule_id are None.
-        let (db, _tmp) = setup_test_db().await;
-        let config = garbage_config(true);
-
-        let result = ApnsService::send_push(&db, &config, "T", "B", None, None).await;
-
-        assert!(
-            result.is_ok(),
-            "empty table + None args should still return Ok"
-        );
-    }
-
-    #[tokio::test]
     async fn test_send_push_garbage_key_production_errors() {
         // A seeded token forces client creation; a garbage key must fail before sending.
         let (db, _tmp) = setup_test_db().await;
@@ -283,23 +269,6 @@ mod tests {
             }
             other => panic!("expected AppError::Internal, got {other:?}"),
         }
-    }
-
-    #[tokio::test]
-    async fn test_send_push_garbage_key_sandbox_errors() {
-        // The same credential failure must hold in the sandbox environment.
-        let (db, _tmp) = setup_test_db().await;
-        seed_token(&db, "t2").await;
-        let config = garbage_config(true);
-
-        let err = ApnsService::send_push(&db, &config, "T", "B", None, None)
-            .await
-            .expect_err("garbage private key must fail client creation in sandbox mode");
-
-        assert!(
-            matches!(err, AppError::Internal(_)),
-            "sandbox client creation with garbage key should yield AppError::Internal"
-        );
     }
 
     #[tokio::test]

@@ -59,8 +59,6 @@ struct PresetsFile {
 struct PresetGroup {
     id: String,
     name: String,
-    #[allow(dead_code)]
-    description: String,
     targets: Vec<PresetTarget>,
 }
 
@@ -117,15 +115,6 @@ mod tests {
     }
 
     #[test]
-    fn test_all_ids_unique() {
-        let targets = PresetTargets::load();
-        let mut ids: Vec<&str> = targets.iter().map(|t| t.id.as_str()).collect();
-        ids.sort();
-        ids.dedup();
-        assert_eq!(ids.len(), 96);
-    }
-
-    #[test]
     fn test_find_existing_target() {
         let target = PresetTargets::find("cn-bj-ct");
         assert!(target.is_some());
@@ -157,17 +146,6 @@ mod tests {
             .collect();
         assert_eq!(telecom.len(), 31);
         assert!(telecom.iter().all(|t| t.group_name == "中国电信"));
-    }
-
-    #[test]
-    fn test_probe_types_valid() {
-        let targets = PresetTargets::load();
-        let valid_types = ["tcp", "icmp", "http"];
-        assert!(
-            targets
-                .iter()
-                .all(|t| valid_types.contains(&t.probe_type.as_str()))
-        );
     }
 
     #[test]

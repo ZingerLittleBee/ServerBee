@@ -36,7 +36,6 @@ static PROTECTED_NETS: LazyLock<Vec<IpNet>> = LazyLock::new(|| {
         .collect()
 });
 
-#[allow(dead_code)]
 pub struct FirewallService {
     pub(crate) db: DatabaseConnection,
     pub(crate) config: Arc<AppConfig>,
@@ -235,7 +234,7 @@ impl FirewallService {
                 continue;
             }
             let caps = agent_manager
-                .get_effective_capabilities(&server_id)
+                .get_agent_local_capabilities(&server_id)
                 .unwrap_or(0);
             if !has_capability(caps, CAP_FIREWALL_BLOCK) {
                 continue;
@@ -273,7 +272,7 @@ impl FirewallService {
                 continue;
             }
             let caps = agent_manager
-                .get_effective_capabilities(&server_id)
+                .get_agent_local_capabilities(&server_id)
                 .unwrap_or(0);
             if !has_capability(caps, CAP_FIREWALL_BLOCK) {
                 continue;

@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use serverbee_common::security::{SecurityEvidence, Severity, SshAuthMethod};
 
-use crate::security::ssh_parser::{AuthAttempt, AuthMethodHint, AuthOutcome};
+use crate::security::ssh_parser::{AuthAttempt, AuthOutcome};
 
 type Clock = Box<dyn Fn() -> Instant + Send + Sync>;
 
@@ -121,7 +121,7 @@ impl SshDetector {
                 username: attempt.username,
                 source_ip: attempt.source_ip,
                 source_port: attempt.source_port,
-                auth_method: auth_method_to_common(auth_method),
+                auth_method,
             },
             AuthOutcome::Failure { .. } => self.observe_failure(attempt),
         }
@@ -144,12 +144,14 @@ impl SshDetector {
         entry.push_back((now, attempt));
 
         if entry.len() as u32 >= self.threshold {
-            let attempts: Vec<&AuthAttempt> = entry.iter().map(|(_, a)| a).collect();
-            let failed_count = attempts.len() as u32;
+            let failed_count = entry.len() as u32;
             let mut users: HashSet<&str> = HashSet::new();
+            let mut sample_users: Vec<String> = Vec::new();
             let mut invalid_user_count: u32 = 0;
-            for a in &attempts {
-                users.insert(a.username.as_str());
+            for (_, a) in entry.iter() {
+                if users.insert(a.username.as_str()) && sample_users.len() < 5 {
+                    sample_users.push(a.username.clone());
+                }
                 if matches!(a.outcome, AuthOutcome::Failure { invalid_user: true }) {
                     invalid_user_count += 1;
                 }
@@ -160,17 +162,6 @@ impl SshDetector {
                 2..=4 => Severity::High,
                 _ => Severity::Critical,
             };
-            // sample_users: up to first 5 distinct usernames in insertion order.
-            let mut sample_users: Vec<String> = Vec::new();
-            let mut seen: HashSet<&str> = HashSet::new();
-            for a in &attempts {
-                if seen.insert(a.username.as_str()) {
-                    sample_users.push(a.username.clone());
-                    if sample_users.len() >= 5 {
-                        break;
-                    }
-                }
-            }
             let started_at = entry.front().map(|(t, _)| *t).unwrap_or(now);
             let ended_at = now;
             let window_seconds = self.window.as_secs() as u32;
@@ -197,15 +188,6 @@ impl SshDetector {
     }
 }
 
-fn auth_method_to_common(hint: AuthMethodHint) -> SshAuthMethod {
-    match hint {
-        AuthMethodHint::Publickey => SshAuthMethod::Publickey,
-        AuthMethodHint::Password => SshAuthMethod::Password,
-        AuthMethodHint::KeyboardInteractive => SshAuthMethod::KeyboardInteractive,
-        AuthMethodHint::Other => SshAuthMethod::Other,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,7 +197,7 @@ mod tests {
         AuthAttempt {
             outcome: if success {
                 AuthOutcome::Success {
-                    auth_method: AuthMethodHint::Publickey,
+                    auth_method: SshAuthMethod::Publickey,
                 }
             } else {
                 AuthOutcome::Failure {
@@ -283,12 +265,6 @@ mod tests {
 
     #[test]
     fn five_or_more_users_escalates_to_critical() {
-        let mut det = SshDetector::new(Duration::from_secs(60), 5);
-        for u in &["root", "admin", "ubuntu", "postgres", "git"] {
-            det.observe(attempt(u, "1.2.3.4", false));
-        }
-        // The 5th attempt hits the threshold and 5 distinct users → Critical.
-        // Re-create detector and try with 6 distinct users to be thorough.
         let mut det = SshDetector::new(Duration::from_secs(60), 6);
         for u in &["root", "admin", "ubuntu", "postgres", "git"] {
             det.observe(attempt(u, "1.2.3.4", false));
@@ -433,58 +409,6 @@ mod tests {
                 assert_eq!(ended_at, t_end);
             }
             _ => panic!("expected fire"),
-        }
-    }
-
-    #[test]
-    fn login_password_method_maps_to_common() {
-        let mut det = SshDetector::new(Duration::from_secs(60), 10);
-        let a = AuthAttempt {
-            outcome: AuthOutcome::Success {
-                auth_method: AuthMethodHint::Password,
-            },
-            username: "u".into(),
-            source_ip: "1.1.1.1".into(),
-            source_port: Some(22),
-        };
-        match det.observe(a) {
-            DetectorEmit::Login { auth_method, .. } => {
-                assert!(matches!(auth_method, SshAuthMethod::Password));
-            }
-            _ => panic!("expected login"),
-        }
-    }
-
-    #[test]
-    fn login_keyboard_interactive_and_other_map_to_common() {
-        let mut det = SshDetector::new(Duration::from_secs(60), 10);
-        let ki = AuthAttempt {
-            outcome: AuthOutcome::Success {
-                auth_method: AuthMethodHint::KeyboardInteractive,
-            },
-            username: "u".into(),
-            source_ip: "1.1.1.1".into(),
-            source_port: None,
-        };
-        match det.observe(ki) {
-            DetectorEmit::Login { auth_method, .. } => {
-                assert!(matches!(auth_method, SshAuthMethod::KeyboardInteractive));
-            }
-            _ => panic!("expected login"),
-        }
-        let other = AuthAttempt {
-            outcome: AuthOutcome::Success {
-                auth_method: AuthMethodHint::Other,
-            },
-            username: "u".into(),
-            source_ip: "1.1.1.1".into(),
-            source_port: None,
-        };
-        match det.observe(other) {
-            DetectorEmit::Login { auth_method, .. } => {
-                assert!(matches!(auth_method, SshAuthMethod::Other));
-            }
-            _ => panic!("expected login"),
         }
     }
 

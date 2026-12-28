@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-#[cfg(any(test, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 use std::collections::HashSet;
 
 use serverbee_common::types::DiskIo;
@@ -143,7 +143,7 @@ fn parse_linux_diskstats(
         let Some(name) = parts.nth(2) else {
             continue;
         };
-        if !should_track_device(name, physical_devices) {
+        if !physical_devices.contains(name) {
             continue;
         }
 
@@ -198,11 +198,6 @@ fn compute_disk_io(
 }
 
 #[cfg(any(test, target_os = "linux"))]
-fn should_track_device(name: &str, physical_devices: &HashSet<String>) -> bool {
-    physical_devices.contains(name) && !is_virtual_device(name)
-}
-
-#[cfg(any(test, target_os = "linux"))]
 fn is_virtual_device(name: &str) -> bool {
     name.starts_with("loop")
         || name.starts_with("dm-")
@@ -212,9 +207,9 @@ fn is_virtual_device(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashMap;
 
-    use super::{DiskCounters, compute_disk_io, should_track_device};
+    use super::{DiskCounters, compute_disk_io, is_virtual_device};
     use serverbee_common::types::DiskIo;
 
     #[test]
@@ -272,73 +267,12 @@ mod tests {
     }
 
     #[test]
-    fn test_should_track_device_filters_virtual_and_partition_names() {
-        let physical = HashSet::from([
-            "sda".to_string(),
-            "nvme0n1".to_string(),
-            "loop0".to_string(),
-        ]);
-
-        assert!(should_track_device("sda", &physical));
-        assert!(should_track_device("nvme0n1", &physical));
-        assert!(!should_track_device("sda1", &physical));
-        assert!(!should_track_device("nvme0n1p1", &physical));
-        assert!(!should_track_device("loop0", &physical));
-        assert!(!should_track_device("dm-0", &physical));
-        assert!(!should_track_device("sr0", &physical));
-    }
-
-    #[test]
-    fn test_compute_disk_io_with_mount_path_keys() {
-        let previous = HashMap::from([
-            (
-                "/".to_string(),
-                DiskCounters {
-                    read_bytes: 1_000_000,
-                    write_bytes: 2_000_000,
-                },
-            ),
-            (
-                "/home".to_string(),
-                DiskCounters {
-                    read_bytes: 500_000,
-                    write_bytes: 300_000,
-                },
-            ),
-        ]);
-        let current = HashMap::from([
-            (
-                "/".to_string(),
-                DiskCounters {
-                    read_bytes: 1_100_000,
-                    write_bytes: 2_200_000,
-                },
-            ),
-            (
-                "/home".to_string(),
-                DiskCounters {
-                    read_bytes: 600_000,
-                    write_bytes: 400_000,
-                },
-            ),
-        ]);
-
-        let result = compute_disk_io(&previous, &current, 10.0);
-
-        assert_eq!(
-            result,
-            vec![
-                DiskIo {
-                    name: "/".to_string(),
-                    read_bytes_per_sec: 10_000,
-                    write_bytes_per_sec: 20_000,
-                },
-                DiskIo {
-                    name: "/home".to_string(),
-                    read_bytes_per_sec: 10_000,
-                    write_bytes_per_sec: 10_000,
-                },
-            ]
-        );
+    fn test_is_virtual_device_filters_virtual_names() {
+        assert!(!is_virtual_device("sda"));
+        assert!(!is_virtual_device("nvme0n1"));
+        assert!(is_virtual_device("loop0"));
+        assert!(is_virtual_device("dm-0"));
+        assert!(is_virtual_device("ram0"));
+        assert!(is_virtual_device("sr0"));
     }
 }

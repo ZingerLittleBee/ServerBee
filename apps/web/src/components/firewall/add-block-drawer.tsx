@@ -10,7 +10,6 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Textarea } from '@/components/ui/textarea'
 import { useCreateBlock } from '@/hooks/use-firewall-blocks'
-import { ApiError } from '@/lib/api-client'
 import { useServerList } from '@/lib/server-catalog'
 
 export interface AddBlockInitialValues {
@@ -75,25 +74,6 @@ function addBlockFormReducer(state: AddBlockForm, action: AddBlockFormAction): A
   }
 }
 
-function tryExtractReason(err: unknown, fallback: string): string {
-  if (err instanceof ApiError) {
-    try {
-      const parsed = JSON.parse(err.message)
-      const reason = parsed?.error?.message ?? parsed?.error?.detail ?? parsed?.message ?? parsed?.reason
-      if (typeof reason === 'string' && reason.length > 0) {
-        return reason
-      }
-    } catch {
-      // body wasn't JSON; fall through
-    }
-    return err.message || fallback
-  }
-  if (err instanceof Error) {
-    return err.message || fallback
-  }
-  return fallback
-}
-
 export function AddBlockDrawer({ open, onOpenChange, initialValues }: Props) {
   const { t } = useTranslation(['firewall', 'common'])
   const [form, dispatchForm] = useReducer(addBlockFormReducer, initialValues, getInitialForm)
@@ -128,7 +108,7 @@ export function AddBlockDrawer({ open, onOpenChange, initialValues }: Props) {
           onOpenChange(false)
         },
         onError: (err) => {
-          toast.error(tryExtractReason(err, t('common:errors.operation_failed')))
+          toast.error((err instanceof Error && err.message) || t('common:errors.operation_failed'))
         }
       }
     )

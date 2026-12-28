@@ -45,14 +45,6 @@ const RISK_TONE: Record<string, string> = {
 
 const IP_TYPE_KEYS = new Set(['residential', 'datacenter', 'hosting', 'mobile', 'isp', 'unknown'])
 
-const MASKED_IP_PATTERN = /^\*+(\.\*+)*$/
-
-/** A masked IP (`*.*.*.*`) is returned to unauthenticated viewers of a public
- *  status page — render it verbatim rather than treating it as missing data. */
-function isMaskedIp(ip: string): boolean {
-  return MASKED_IP_PATTERN.test(ip)
-}
-
 function FieldRow({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-baseline justify-between gap-4">
@@ -131,11 +123,7 @@ export function IpQualityCard(props: Props) {
       </CardHeader>
       <CardContent className="flex flex-col gap-2">
         <div className="flex items-center gap-2">
-          <span
-            className={cn('font-mono text-base', isMaskedIp(adminIp.ip) && 'text-muted-foreground tracking-widest')}
-          >
-            {adminIp.ip}
-          </span>
+          <span className="font-mono text-base">{adminIp.ip}</span>
           <Badge variant="secondary">{ipTypeLabel}</Badge>
         </div>
         {asLabel && <FieldRow label={t('card_asn')} value={asLabel} />}

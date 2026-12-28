@@ -1266,15 +1266,15 @@ async fn cancel_transfer(
         .ok_or(AppError::NotFound("Transfer not found".into()))?;
 
     // If it's a download in progress, send cancel to agent
-    if info.direction == "download" && (info.status == "pending" || info.status == "in_progress") {
-        let server_id = info.server_id.to_string();
-        if let Some(sender) = state.agent_manager.get_sender(&server_id) {
-            let _ = sender
-                .send(ServerMessage::FileDownloadCancel {
-                    transfer_id: transfer_id.clone(),
-                })
-                .await;
-        }
+    if info.direction == "download"
+        && (info.status == "pending" || info.status == "in_progress")
+        && let Some(sender) = state.agent_manager.get_sender(&info.server_id)
+    {
+        let _ = sender
+            .send(ServerMessage::FileDownloadCancel {
+                transfer_id: transfer_id.clone(),
+            })
+            .await;
     }
 
     state.file_transfers.remove(&transfer_id);

@@ -49,10 +49,3 @@ impl DockerViewResource {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    
-    
-
-}

@@ -184,8 +184,6 @@ struct UpdateMaintenanceRequest: Encodable, Sendable {
     }
 }
 
-/// RFC3339 wire-format helper. `ISO8601DateFormatter.shared` is a parse-only
-/// tolerant parser, so encoding must use a fresh formatter.
 enum WireDate {
     static func string(from date: Date) -> String {
         let formatter = ISO8601DateFormatter()

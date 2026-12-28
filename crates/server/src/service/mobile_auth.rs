@@ -225,29 +225,6 @@ impl MobileAuthService {
 
     // ── Refresh ──────────────────────────────────────────────────────────
 
-    /// Validate a refresh token, rotate to a new token pair.
-    /// Preserve the installation session and its push registration while atomically
-    /// replacing both credentials. Revocation deletes this stable session identity.
-    pub async fn refresh(
-        db: &DatabaseConnection,
-        config: &MobileConfig,
-        refresh_token: &str,
-        installation_id: &str,
-        ip: &str,
-        user_agent: &str,
-    ) -> Result<MobileTokenResponse, AppError> {
-        Self::refresh_with_revocation_proof(
-            db,
-            config,
-            refresh_token,
-            installation_id,
-            ip,
-            user_agent,
-            None,
-        )
-        .await
-    }
-
     /// Atomically accept a client-persisted deletion proof only when this exact
     /// refresh secret successfully rotates its original session.
     pub async fn refresh_with_revocation_proof(
@@ -438,19 +415,6 @@ impl MobileAuthService {
     /// This is called when the mobile client explicitly logs out.
     pub async fn logout(db: &DatabaseConnection, mobile_session_id: &str) -> Result<(), AppError> {
         Self::delete_mobile_session_cascade(db, mobile_session_id).await
-    }
-
-    /// Revoke exactly the original installation session, even when a committed
-    /// rotation's response was lost. This secret grants deletion only; HTTP
-    /// authentication and refresh never consult this hash.
-    pub async fn revoke_with_credential(
-        db: &DatabaseConnection,
-        installation_id: &str,
-        revocation_token: &str,
-    ) -> Result<(), AppError> {
-        Self::revoke_with_credential_for_session(db, installation_id, revocation_token, None)
-            .await
-            .map(|_| ())
     }
 
     /// Durable callers fence deletion and acknowledgement to the persisted
@@ -894,13 +858,14 @@ mod tests {
         .await
         .expect("login should succeed");
 
-        let refreshed = MobileAuthService::refresh(
+        let refreshed = MobileAuthService::refresh_with_revocation_proof(
             &db,
             &config,
             &first.refresh_token,
             "inst-003",
             "127.0.0.1",
             "ServerBee-iOS/1.0",
+            None,
         )
         .await
         .expect("refresh should succeed");
@@ -959,13 +924,14 @@ mod tests {
         .expect("seed device_token");
 
         // Refresh must not fail the foreign key on the dangling device_token.
-        let refreshed = MobileAuthService::refresh(
+        let refreshed = MobileAuthService::refresh_with_revocation_proof(
             &db,
             &config,
             &first.refresh_token,
             "inst-push",
             "127.0.0.1",
             "ServerBee-iOS/1.0",
+            None,
         )
         .await
         .expect("refresh should succeed even after push_register");
@@ -1008,13 +974,14 @@ mod tests {
         .await
         .expect("login should succeed");
 
-        let result = MobileAuthService::refresh(
+        let result = MobileAuthService::refresh_with_revocation_proof(
             &db,
             &config,
             &first.refresh_token,
             "wrong-installation-id",
             "127.0.0.1",
             "ServerBee-Android/1.0",
+            None,
         )
         .await;
 
@@ -1234,13 +1201,14 @@ mod tests {
             .expect("change_password should succeed");
 
         // The captured refresh token must no longer mint a fresh session.
-        let result = MobileAuthService::refresh(
+        let result = MobileAuthService::refresh_with_revocation_proof(
             &db,
             &config,
             &tokens.refresh_token,
             "inst-H",
             "127.0.0.1",
             "ServerBee-iOS/1.0",
+            None,
         )
         .await;
         assert!(
@@ -1312,13 +1280,14 @@ mod tests {
         .expect("change_password should succeed");
 
         // Device A's own mobile session survives, so its refresh still works.
-        let refreshed_a = MobileAuthService::refresh(
+        let refreshed_a = MobileAuthService::refresh_with_revocation_proof(
             &db,
             &config,
             &device_a.refresh_token,
             "inst-A",
             "127.0.0.1",
             "ServerBee-iOS/1.0",
+            None,
         )
         .await;
         assert!(
@@ -1327,13 +1296,14 @@ mod tests {
         );
 
         // Device B's mobile session is revoked.
-        let refreshed_b = MobileAuthService::refresh(
+        let refreshed_b = MobileAuthService::refresh_with_revocation_proof(
             &db,
             &config,
             &device_b.refresh_token,
             "inst-B",
             "127.0.0.1",
             "ServerBee-iOS/1.0",
+            None,
         )
         .await;
         assert!(
@@ -1380,13 +1350,14 @@ mod tests {
         .await
         .expect("update_user should succeed");
 
-        let result = MobileAuthService::refresh(
+        let result = MobileAuthService::refresh_with_revocation_proof(
             &db,
             &config,
             &tokens.refresh_token,
             "inst-J",
             "127.0.0.1",
             "ServerBee-iOS/1.0",
+            None,
         )
         .await;
         assert!(
@@ -1470,13 +1441,14 @@ mod tests {
             "device tokens must be revoked alongside the mobile session"
         );
 
-        let result = MobileAuthService::refresh(
+        let result = MobileAuthService::refresh_with_revocation_proof(
             &db,
             &config,
             &tokens.refresh_token,
             "inst-P",
             "127.0.0.1",
             "ServerBee-iOS/1.0",
+            None,
         )
         .await;
         assert!(
@@ -1523,13 +1495,14 @@ mod tests {
         au.password_changed_at = Set(Some(ms.created_at + chrono::Duration::seconds(1)));
         au.update(&db).await.unwrap();
 
-        let result = MobileAuthService::refresh(
+        let result = MobileAuthService::refresh_with_revocation_proof(
             &db,
             &config,
             &tokens.refresh_token,
             "inst-T",
             "127.0.0.1",
             "ServerBee-iOS/1.0",
+            None,
         )
         .await;
         assert!(

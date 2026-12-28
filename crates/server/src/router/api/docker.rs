@@ -554,11 +554,6 @@ async fn container_action(
         &state.config.server.trusted_proxies,
     )
     .to_string();
-    // Capture the action/container for the audit detail before they are moved
-    // into the outbound agent message.
-    let action_label = format!("{:?}", body.action);
-    let container_id = cid.clone();
-
     // Audit the mutating container action (best-effort) before awaiting the
     // agent's reply, so the trail survives a crash mid-wait and precedes
     // execution. Requests that never reach a live agent are audited too — for
@@ -568,7 +563,8 @@ async fn container_action(
         &current_user.user_id,
         "docker_container_action",
         Some(&format!(
-            "server_id={id} container={container_id} action={action_label}"
+            "server_id={id} container={cid} action={:?}",
+            body.action
         )),
         &ip,
     )

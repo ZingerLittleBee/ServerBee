@@ -211,18 +211,14 @@ pub async fn reset_rate_limit(
     headers: HeaderMap,
     Json(req): Json<RateLimitResetRequest>,
 ) -> Result<Json<ApiResponse<RateLimitResetResponse>>, AppError> {
-    let scopes: &[RateLimitScope] = match req.scope {
-        Some(s) => match s {
-            RateLimitScope::Login => &[RateLimitScope::Login],
-            RateLimitScope::Register => &[RateLimitScope::Register],
-            RateLimitScope::Public => &[RateLimitScope::Public],
-        },
-        None => &[
+    let scopes: &[RateLimitScope] = req.scope.as_ref().map_or(
+        &[
             RateLimitScope::Login,
             RateLimitScope::Register,
             RateLimitScope::Public,
         ],
-    };
+        std::slice::from_ref,
+    );
 
     let mut cleared: u32 = 0;
     for scope in scopes {

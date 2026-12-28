@@ -44,11 +44,7 @@ final class ServerNetworkViewModel {
     }
 
     /// Re-fetch only the records + anomalies when the range changes.
-    func reloadTimeSeries(serverId: String, apiClient: APIClient) async {
-        await fetchTimeSeries(serverId: serverId, apiClient: apiClient)
-    }
-
-    private func fetchTimeSeries(serverId: String, apiClient: APIClient) async {
+    func fetchTimeSeries(serverId: String, apiClient: APIClient) async {
         isLoadingRecords = true
         defer { isLoadingRecords = false }
         let window = range.window()

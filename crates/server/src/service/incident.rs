@@ -215,17 +215,6 @@ impl IncidentService {
 
         Ok(result)
     }
-
-    pub async fn list_updates(
-        db: &DatabaseConnection,
-        incident_id: &str,
-    ) -> Result<Vec<incident_update::Model>, AppError> {
-        Ok(incident_update::Entity::find()
-            .filter(incident_update::Column::IncidentId.eq(incident_id))
-            .order_by_asc(incident_update::Column::CreatedAt)
-            .all(db)
-            .await?)
-    }
 }
 
 #[cfg(test)]
@@ -467,7 +456,11 @@ mod tests {
             .await
             .unwrap();
         assert!(gone.is_none(), "incident row should be gone");
-        let updates = IncidentService::list_updates(&db, &created.id).await.unwrap();
+        let updates = incident_update::Entity::find()
+            .filter(incident_update::Column::IncidentId.eq(&created.id))
+            .all(&db)
+            .await
+            .unwrap();
         assert!(updates.is_empty(), "child updates should be cascaded away");
     }
 
@@ -527,42 +520,4 @@ mod tests {
         assert_eq!(refreshed.status, "resolved");
         assert!(refreshed.resolved_at.is_some());
     }
-
-    #[tokio::test]
-    async fn list_updates_orders_by_created_at_asc() {
-        let (db, _tmp) = setup_test_db().await;
-
-        let created = IncidentService::create(&db, make_input("timeline"))
-            .await
-            .unwrap();
-
-        // Insert two updates with explicit timestamps so ordering is deterministic.
-        incident_update::ActiveModel {
-            id: Set("upd-late".to_string()),
-            incident_id: Set(created.id.clone()),
-            status: Set("monitoring".to_string()),
-            message: Set("later".to_string()),
-            created_at: Set(Utc.with_ymd_and_hms(2026, 3, 2, 0, 0, 0).unwrap()),
-        }
-        .insert(&db)
-        .await
-        .unwrap();
-        incident_update::ActiveModel {
-            id: Set("upd-early".to_string()),
-            incident_id: Set(created.id.clone()),
-            status: Set("investigating".to_string()),
-            message: Set("earlier".to_string()),
-            created_at: Set(Utc.with_ymd_and_hms(2026, 3, 1, 0, 0, 0).unwrap()),
-        }
-        .insert(&db)
-        .await
-        .unwrap();
-
-        // Updates come back oldest-first.
-        let updates = IncidentService::list_updates(&db, &created.id).await.unwrap();
-        assert_eq!(updates.len(), 2);
-        assert_eq!(updates[0].id, "upd-early");
-        assert_eq!(updates[1].id, "upd-late");
-    }
-
 }

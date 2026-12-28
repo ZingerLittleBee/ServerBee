@@ -59,8 +59,7 @@ export function useChartInteraction({
   canInteract
 }: UseChartInteractionParams): ChartInteractionResult {
   const [selection, setSelection] = useState<ChartSelection | null>(null)
-  const { tooltipData, setTooltipData, scheduleTooltip, clearTooltip, resetTooltipDedupe } =
-    useScheduledTooltip<TooltipData>()
+  const { tooltipData, setTooltipData, scheduleTooltip, clearTooltip } = useScheduledTooltip<TooltipData>()
 
   const isDraggingRef = useRef(false)
   const dragStartXRef = useRef<number>(0)
@@ -228,7 +227,6 @@ export function useChartInteraction({
         }
       } else if (event.touches.length === 2) {
         event.preventDefault()
-        resetTooltipDedupe()
         clearTooltip()
         const x0 = getChartX(event, 0)
         const x1 = getChartX(event, 1)
@@ -246,7 +244,7 @@ export function useChartInteraction({
         })
       }
     },
-    [getChartX, resolveTooltipFromX, resolveIndexFromX, scheduleTooltip, resetTooltipDedupe, clearTooltip]
+    [getChartX, resolveTooltipFromX, resolveIndexFromX, scheduleTooltip, clearTooltip]
   )
 
   const handleTouchMove = useCallback(

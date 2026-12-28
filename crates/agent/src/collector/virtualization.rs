@@ -96,11 +96,10 @@ fn map_vendor_to_virt(value: &str) -> Option<String> {
     None
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn test_map_vendor_to_virt_known_vendors() {
         let cases = [

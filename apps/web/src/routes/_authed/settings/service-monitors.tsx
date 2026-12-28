@@ -554,23 +554,6 @@ function MonitorFormDialogContent({
     }
   }
 
-  function getTargetPlaceholder(type: MonitorType): string {
-    switch (type) {
-      case 'ssl':
-        return t('targetPlaceholder.ssl')
-      case 'dns':
-        return t('targetPlaceholder.dns')
-      case 'http_keyword':
-        return t('targetPlaceholder.http_keyword')
-      case 'tcp':
-        return t('targetPlaceholder.tcp')
-      case 'whois':
-        return t('targetPlaceholder.whois')
-      default:
-        return 'target'
-    }
-  }
-
   return (
     <DialogContent className="sm:max-w-lg">
       <DialogHeader>
@@ -617,7 +600,7 @@ function MonitorFormDialogContent({
             aria-invalid={state.targetError ? true : undefined}
             id="monitor-target"
             onChange={(e) => dispatch({ type: 'setTarget', value: e.target.value })}
-            placeholder={getTargetPlaceholder(activeMonitorType)}
+            placeholder={t(`targetPlaceholder.${activeMonitorType}`)}
             required
             value={state.target}
           />

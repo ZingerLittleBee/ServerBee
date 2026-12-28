@@ -165,14 +165,12 @@ async fn list_events(
         );
     }
 
-    let rows = q
+    let mut items = q
         .order_by_desc(security_event::Column::CreatedAt)
         .order_by_desc(security_event::Column::Id)
         .limit(limit + 1)
         .all(&state.db)
         .await?;
-
-    let mut items: Vec<security_event::Model> = rows.into_iter().collect();
     let next_cursor = if items.len() as u64 > limit {
         items.truncate(limit as usize);
         items

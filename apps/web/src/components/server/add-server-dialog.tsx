@@ -58,20 +58,6 @@ function formatIsoDate(date: Date): string {
   return `${year}-${month}-${day}`
 }
 
-function parseFloatOrNaN(raw: string): number {
-  if (!raw) {
-    return Number.NaN
-  }
-  return Number.parseFloat(raw)
-}
-
-function parseIntOrNaN(raw: string): number {
-  if (!raw) {
-    return Number.NaN
-  }
-  return Number.parseInt(raw, 10)
-}
-
 function nullIfBlank(raw: string): string | undefined {
   const trimmed = raw.trim()
   return trimmed || undefined
@@ -809,7 +795,7 @@ function buildCreateServerBody(
   tags: string[],
   capabilitySelection: ReturnType<typeof resolveAgentCapabilitySelection>
 ): CreateServerRequest {
-  const trafficLimitValue = numberOrUndefined(Math.round(parseFloatOrNaN(state.trafficLimit) * 1024 ** 3))
+  const trafficLimitValue = numberOrUndefined(Math.round(Number.parseFloat(state.trafficLimit) * 1024 ** 3))
   return {
     onboarding_request_id: state.onboardingRequestId,
     name: trimmedName,
@@ -817,10 +803,10 @@ function buildCreateServerBody(
     tags: tags.length > 0 ? tags : undefined,
     remark: nullIfBlank(state.remark),
     public_remark: nullIfBlank(state.publicRemark),
-    price: numberOrUndefined(parseFloatOrNaN(state.price)),
+    price: numberOrUndefined(Number.parseFloat(state.price)),
     currency: state.currency || undefined,
     billing_cycle: state.billingCycle || undefined,
-    billing_start_day: numberOrUndefined(parseIntOrNaN(state.billingStartDay)),
+    billing_start_day: numberOrUndefined(Number.parseInt(state.billingStartDay, 10)),
     expired_at: state.expiredAt ? `${state.expiredAt}T00:00:00Z` : undefined,
     traffic_limit: trafficLimitValue,
     traffic_limit_type: trafficLimitValue === undefined ? undefined : state.trafficLimitType,

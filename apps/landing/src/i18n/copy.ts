@@ -78,7 +78,6 @@ interface TailscaleCopy extends FeatureCopy {
       iosPaired: string
       iosWaiting: string
       pipeLabel: string
-      replay: string
       running: string
       stages: [string, string, string]
       urlLabel: string
@@ -112,7 +111,6 @@ interface TailscaleCopy extends FeatureCopy {
       pipeInstall: string
       pipeOnline: string
       ready: string
-      replay: string
       serverLabel: string
       terminalLabel: string
       terminalLines: [string, string, string, string]
@@ -467,7 +465,6 @@ const zh: LandingCopy = {
         deploy: '一键远程部署',
         deploying: '远程部署中…',
         deployed: '零操作上线完成',
-        replay: '重放',
         pipeHostKey: 'sshHostKeys 校验',
         pipeInstall: '安全安装中',
         pipeOnline: 'WSS 加密在线',
@@ -483,7 +480,6 @@ const zh: LandingCopy = {
         iosLabel: 'iOS 伴生端 · Tailnet 扫码直连',
         action: '运行二合一脚本',
         running: '自动入网中…',
-        replay: '重放',
         pipeLabel: '私网 HTTPS',
         urlLabel: 'serverbee.fox-koi.ts.net',
         atsBadge: 'Let’s Encrypt · ATS 就绪',
@@ -1020,7 +1016,6 @@ const en: LandingCopy = {
         deploy: 'Deploy over SSH',
         deploying: 'Deploying...',
         deployed: 'Online with zero shell steps',
-        replay: 'Replay',
         pipeHostKey: 'sshHostKeys ok',
         pipeInstall: 'Installing',
         pipeOnline: 'WSS live',
@@ -1036,7 +1031,6 @@ const en: LandingCopy = {
         iosLabel: 'iOS companion · Tailnet QR pair',
         action: 'Run 2-in-1 script',
         running: 'Bootstrapping...',
-        replay: 'Replay',
         pipeLabel: 'Private HTTPS',
         urlLabel: 'serverbee.fox-koi.ts.net',
         atsBadge: 'Let’s Encrypt · ATS ready',

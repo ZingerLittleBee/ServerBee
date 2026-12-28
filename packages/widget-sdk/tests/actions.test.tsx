@@ -19,10 +19,6 @@ function installRuntime(overrides: Partial<Parameters<typeof createWidgetRuntime
 describe('actions helper', () => {
   beforeEach(() => {
     installRuntime()
-    global.fetch = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ data: { ok: true } })
-    }) as any
   })
 
   afterEach(() => {

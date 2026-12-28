@@ -6,7 +6,6 @@ import SwiftUI
 /// parent detail view.
 struct ServerNetworkSection: View {
     let serverId: String
-    let isAdmin: Bool
 
     @Environment(\.apiClient) private var apiClient
     @State private var viewModel = ServerNetworkViewModel()
@@ -112,7 +111,7 @@ struct ServerNetworkSection: View {
     private func selectRange(_ range: NetworkRange) {
         guard viewModel.range != range else { return }
         viewModel.range = range
-        Task { await viewModel.reloadTimeSeries(serverId: serverId, apiClient: apiClient) }
+        Task { await viewModel.fetchTimeSeries(serverId: serverId, apiClient: apiClient) }
     }
 
     private var loadingState: some View {

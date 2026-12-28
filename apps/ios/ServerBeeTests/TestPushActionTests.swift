@@ -69,9 +69,13 @@ final class TestPushActionTests: XCTestCase {
         let api = APIClient(authManager: auth)
         let posts = AuthenticationRequestLog()
         let reads = AuthenticationRequestLog()
+        let registered = expectation(description: "encrypted registration completes")
         PushLifecycleURLProtocol.handler = { request in
             let path = request.request.url?.path ?? ""
-            if path == "/api/mobile/push/test" {
+            if path == "/api/mobile/push/encrypted-register" {
+                registered.fulfill()
+                request.respond(200)
+            } else if path == "/api/mobile/push/test" {
                 let count = posts.append(request.request)
                 if count == 1 { request.respond(503); return }
                 let event = PushSetupTestData.body(request.request)["event_id"] as? String ?? ""
@@ -87,11 +91,8 @@ final class TestPushActionTests: XCTestCase {
         manager.configure(apiClient: api)
         await manager.reconcile()
         manager.didRegisterForRemoteNotifications(deviceToken: Data(repeating: 0xaa, count: 32))
-        // Wait for the real manager's asynchronous HTTP registration boundary.
-        for _ in 0..<100 {
-            if manager.confirmed?.registered == true { break }
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        await fulfillment(of: [registered], timeout: 3)
+        await manager.waitForPendingRegistrations()
         XCTAssertTrue(manager.confirmed?.registered == true)
         await manager.sendTestNotification()
         XCTAssertNil(manager.testResult)
