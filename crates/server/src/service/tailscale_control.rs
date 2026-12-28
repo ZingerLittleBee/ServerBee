@@ -3389,11 +3389,6 @@ pub(crate) fn derive_url_from_local_status_with_serve(
     None
 }
 
-#[allow(dead_code)]
-pub(crate) fn derive_url_from_local_status(status: &LocalFullStatus, port: u16) -> Option<String> {
-    derive_url_from_local_status_with_serve(status, port, None)
-}
-
 pub(crate) fn derive_knock_url(
     status: Option<&LocalFullStatus>,
     listen_addr: &str,
@@ -3619,11 +3614,6 @@ fn parse_raw_http_response_with_headers(raw: &[u8]) -> Option<(u16, HashMap<Stri
     ))
 }
 
-#[allow(dead_code)]
-fn parse_raw_http_response(raw: &[u8]) -> Option<(u16, String)> {
-    parse_raw_http_response_with_headers(raw).map(|(code, _, body)| (code, body))
-}
-
 fn decode_chunked_body(mut input: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     loop {
@@ -3645,63 +3635,6 @@ fn decode_chunked_body(mut input: &[u8]) -> Option<Vec<u8>> {
         input = &input[chunk_len + 2..];
     }
     Some(out)
-}
-
-#[derive(Deserialize)]
-struct LocalStatusSnippet {
-    #[serde(default, rename = "BackendState", deserialize_with = "null_to_default")]
-    backend_state: String,
-    #[serde(default, rename = "TailscaleIPs", deserialize_with = "null_to_default")]
-    tailscale_ips: Vec<String>,
-    #[serde(default, rename = "CertDomains", deserialize_with = "null_to_default")]
-    cert_domains: Vec<String>,
-    #[serde(default, rename = "Self")]
-    self_node: Option<LocalSelfNode>,
-}
-
-#[derive(Deserialize)]
-struct LocalSelfNode {
-    #[serde(default, rename = "DNSName", deserialize_with = "null_to_default")]
-    dns_name: String,
-    #[serde(default, rename = "TailscaleIPs", deserialize_with = "null_to_default")]
-    tailscale_ips: Vec<String>,
-}
-
-fn parse_local_tailscaled_url_hint(body: &str, port: u16) -> Option<String> {
-    let parsed = serde_json::from_str::<LocalStatusSnippet>(body).ok()?;
-    if !parsed.backend_state.is_empty() && parsed.backend_state != "Running" {
-        return None;
-    }
-    if let Some(dns) = parsed
-        .self_node
-        .as_ref()
-        .map(|s| s.dns_name.trim().trim_end_matches('.'))
-        .filter(|s| !s.is_empty())
-    {
-        let has_https_cert = parsed
-            .cert_domains
-            .iter()
-            .any(|d| d.trim().trim_end_matches('.').eq_ignore_ascii_case(dns));
-        if has_https_cert {
-            return Some(format!("https://{dns}"));
-        }
-        return Some(format!("http://{dns}:{port}"));
-    }
-    let ip_candidates = if !parsed.tailscale_ips.is_empty() {
-        &parsed.tailscale_ips
-    } else if let Some(ref me) = parsed.self_node {
-        &me.tailscale_ips
-    } else {
-        &parsed.tailscale_ips
-    };
-    if let Some(ip) = ip_candidates
-        .iter()
-        .filter_map(|s| s.trim().parse::<std::net::Ipv4Addr>().ok())
-        .find(|v4| is_cgnat_ipv4(*v4))
-    {
-        return Some(format!("http://{ip}:{port}"));
-    }
-    None
 }
 
 pub async fn probe_local_tailscaled_url_hint(
@@ -3729,9 +3662,6 @@ pub async fn probe_local_tailscaled_url_hint(
             {
                 return Some(url);
             }
-        }
-        if let Some(url) = parse_local_tailscaled_url_hint(&body, port) {
-            return Some(url);
         }
     }
     None
@@ -4010,15 +3940,17 @@ mod tests {
 
         // Live payload captured from tailscaled 1.104.7 `/localapi/v0/status` (`"CertDomains": null`).
         let live_body = r#"{"BackendState":"Running","TailscaleIPs":["100.64.0.1","fd7a:115c:a1e0::1"],"CertDomains":null,"Self":{"DNSName":"sb-ts-hub.tailtest.internal."}}"#;
+        let live_status: LocalFullStatus = serde_json::from_str(live_body).unwrap();
         assert_eq!(
-            parse_local_tailscaled_url_hint(live_body, 9527).as_deref(),
+            derive_url_from_local_status_with_serve(&live_status, 9527, None).as_deref(),
             Some("http://sb-ts-hub.tailtest.internal:9527")
         );
 
         // Fallback when DNSName is absent/null and top-level TailscaleIPs is null, using Self.TailscaleIPs.
         let self_ip_fallback = r#"{"BackendState":"Running","TailscaleIPs":null,"CertDomains":null,"Self":{"DNSName":null,"TailscaleIPs":["100.64.0.1"]}}"#;
+        let fallback_status: LocalFullStatus = serde_json::from_str(self_ip_fallback).unwrap();
         assert_eq!(
-            parse_local_tailscaled_url_hint(self_ip_fallback, 8080).as_deref(),
+            derive_url_from_local_status_with_serve(&fallback_status, 8080, None).as_deref(),
             Some("http://100.64.0.1:8080")
         );
 
@@ -4137,7 +4069,7 @@ mod tests {
     #[test]
     fn chunked_http_decoder_reassembles_chunks() {
         let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n7\r\n{\"ok\":t\r\n4\r\nrue}\r\n0\r\n\r\n";
-        let (status, body) = parse_raw_http_response(raw).expect("decode chunked");
+        let (status, _, body) = parse_raw_http_response_with_headers(raw).expect("decode chunked");
         assert_eq!(status, 200);
         assert_eq!(body, "{\"ok\":true}");
     }

@@ -133,7 +133,6 @@ async fn get_traffic(
         days_elapsed,
         days_remaining,
         server.traffic_limit,
-        server.traffic_limit_type.as_deref().unwrap_or("sum"),
     );
 
     // Get daily breakdown

@@ -17,10 +17,6 @@ interface TimelinePoint extends Record<string, unknown> {
   ssh_login: number
 }
 
-function formatEventCount(value: number): string {
-  return String(value)
-}
-
 /** Mirrors Recharts `allowDecimals={false}` — event counts are whole numbers. */
 function formatEventCountTick(value: number): string {
   return Number.isInteger(value) ? String(value) : ''
@@ -83,7 +79,7 @@ export function SecurityTimelineChart({ events, isLoading }: Props) {
         data={data}
         formatAxisValue={formatEventCountTick}
         formatTooltipLabel={(day) => day}
-        formatValue={formatEventCount}
+        formatValue={String}
         marginLeft={44}
         series={series}
       />

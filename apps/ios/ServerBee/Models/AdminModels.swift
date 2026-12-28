@@ -66,10 +66,6 @@ struct AuditLogEntry: Decodable, Identifiable, Sendable {
 struct AuditLogPage: Decodable, Sendable {
     let entries: [AuditLogEntry]
     let total: Int
-
-    enum CodingKeys: String, CodingKey {
-        case entries, total
-    }
 }
 
 /// `GET /api/audit-logs/options` — filter dropdown sources.

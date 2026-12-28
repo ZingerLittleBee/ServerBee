@@ -448,7 +448,7 @@ export function DashboardGrid({
           base.h = Math.max(SCALE, Math.round(item.h / SCALE) * SCALE)
         }
 
-        const snap = snapOnRelease(base, strategy, { containerWidth: width })
+        const snap = snapOnRelease(base, strategy)
         base = applyCoarsePatch(base, snap)
         return normalizeRenderItem(base, strategy, {
           containerWidth: width,

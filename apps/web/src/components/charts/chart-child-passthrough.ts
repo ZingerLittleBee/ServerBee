@@ -1,23 +1,5 @@
 import { Children, cloneElement, Fragment, isValidElement, type ReactElement, type ReactNode } from 'react'
 
-/** Marker on wrapper components whose single child should inherit clip classification. */
-export const CHART_CLIP_PASSTHROUGH = '__chartClipPassthrough' as const
-
-export function isChartClipPassthrough(type: unknown): boolean {
-  return typeof type === 'function' && (type as { [CHART_CLIP_PASSTHROUGH]?: boolean })[CHART_CLIP_PASSTHROUGH] === true
-}
-
-/** Unwrap visibility wrappers so `Grid` / axes stay outside the series clip. */
-export function resolveChartChildElement(child: ReactElement): ReactElement {
-  if (isChartClipPassthrough(child.type)) {
-    const inner = (child.props as { children?: unknown }).children
-    if (isValidElement(inner)) {
-      return resolveChartChildElement(inner)
-    }
-  }
-  return child
-}
-
 /** Walk chart children, flattening React fragments (studio often groups layers in `<>...</>`). */
 export function forEachChartChild(children: ReactNode, callback: (child: ReactElement, index: number) => void) {
   let index = 0
@@ -49,24 +31,6 @@ const CLIP_EXCLUDED_COMPONENT_NAMES = new Set([
 ])
 
 const UNDERLAY_COMPONENT_NAMES = new Set(['ReferenceArea', 'BarColumnTrack'])
-
-/** Markers render after the interaction overlay so they stay clickable. */
-export function isPostOverlayComponent(child: ReactElement): boolean {
-  const childType = child.type as {
-    displayName?: string
-    name?: string
-    __isChartMarkers?: boolean
-    __isPostOverlay?: boolean
-  }
-
-  if (childType.__isChartMarkers || childType.__isPostOverlay) {
-    return true
-  }
-
-  const componentName = typeof child.type === 'function' ? childType.displayName || childType.name || '' : ''
-
-  return componentName === 'ChartMarkers' || componentName === 'MarkerGroup' || componentName === 'ChartBrush'
-}
 
 /** Renders above grid/axes but below series; excluded from grow-clip reveal. */
 export function isUnderlayComponent(child: ReactElement): boolean {

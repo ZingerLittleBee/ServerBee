@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
 
 export const STATUS_LAYOUT_STORAGE_KEY = 'serverbee.status.layout'
 
@@ -25,18 +25,14 @@ export function readStoredStatusLayout(): StatusLayout | null {
  *
  * The initial state reads storage synchronously so the very first render —
  * including the loading skeleton — already matches the layout the loaded
- * page will render (no skeleton → content layout jump). The effect then
- * reconciles once the async config default arrives.
+ * page will render (no skeleton → content layout jump).
  */
 export function useStatusLayout(defaultLayout: StatusLayout | null | undefined) {
-  const [layout, setLayout] = useState<StatusLayout>(() => readStoredStatusLayout() ?? defaultLayout ?? 'grid')
-
-  useEffect(() => {
-    setLayout(readStoredStatusLayout() ?? defaultLayout ?? 'grid')
-  }, [defaultLayout])
+  const [override, setOverride] = useState<StatusLayout | null>(() => readStoredStatusLayout())
+  const layout: StatusLayout = override ?? defaultLayout ?? 'grid'
 
   const onLayoutChange = useCallback((next: StatusLayout) => {
-    setLayout(next)
+    setOverride(next)
     try {
       localStorage.setItem(STATUS_LAYOUT_STORAGE_KEY, next)
     } catch {

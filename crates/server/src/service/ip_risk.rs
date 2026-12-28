@@ -92,12 +92,10 @@ pub trait IpRiskProvider: Send + Sync {
 // GeoIP baseline
 // ---------------------------------------------------------------------------
 
+#[derive(Default)]
 pub struct GeoBaseline {
     pub country: Option<String>,
     pub region: Option<String>,
-    pub city: Option<String>,
-    pub asn: Option<String>,
-    pub as_org: Option<String>,
 }
 
 /// Look up baseline GeoIP metadata from the local MMDB.
@@ -107,27 +105,12 @@ pub fn lookup_geoip_baseline(
     geoip: &Arc<RwLock<Option<GeoIpService>>>,
     ip: &str,
 ) -> GeoBaseline {
-    let parsed: IpAddr = match ip.parse() {
-        Ok(a) => a,
-        Err(_) => {
-            return GeoBaseline {
-                country: None,
-                region: None,
-                city: None,
-                asn: None,
-                as_org: None,
-            };
-        }
+    let Ok(parsed) = ip.parse::<IpAddr>() else {
+        return GeoBaseline::default();
     };
 
     if parsed.is_loopback() || is_private(&parsed) {
-        return GeoBaseline {
-            country: None,
-            region: None,
-            city: None,
-            asn: None,
-            as_org: None,
-        };
+        return GeoBaseline::default();
     }
 
     let guard = geoip.read().unwrap();
@@ -135,22 +118,12 @@ pub fn lookup_geoip_baseline(
         Some(service) => {
             let geo = service.lookup(parsed);
             // The DB-IP Lite Country database only provides country + region.
-            // ASN and city are not available from this database and remain None.
             GeoBaseline {
                 country: geo.country_code,
                 region: geo.region,
-                city: None,
-                asn: None,
-                as_org: None,
             }
         }
-        None => GeoBaseline {
-            country: None,
-            region: None,
-            city: None,
-            asn: None,
-            as_org: None,
-        },
+        None => GeoBaseline::default(),
     }
 }
 
@@ -206,20 +179,6 @@ pub fn derive_risk_level(score: Option<i32>) -> String {
 // Fallback-orchestration helpers
 // ---------------------------------------------------------------------------
 
-/// Whether a provider error should trigger fallback. Currently informational only —
-/// `score_ip_with` falls through on any failure. Kept for future metric labeling.
-fn is_fallbackable(e: &anyhow::Error) -> bool {
-    if let Some(re) = e.downcast_ref::<reqwest::Error>() {
-        if re.is_timeout() || re.is_connect() || re.is_request() {
-            return true;
-        }
-        if let Some(s) = re.status() {
-            return s.is_server_error() || s == reqwest::StatusCode::TOO_MANY_REQUESTS;
-        }
-    }
-    e.downcast_ref::<serde_json::Error>().is_some()
-}
-
 async fn try_provider(
     p: &Option<Box<dyn IpRiskProvider>>,
     ip: &str,
@@ -232,12 +191,7 @@ async fn try_provider(
             Some((name, r))
         }
         Ok(Err(e)) => {
-            let kind = if is_fallbackable(&e) {
-                "fallbackable"
-            } else {
-                "non-fallback"
-            };
-            tracing::warn!("provider {name} failed for {ip} ({kind}): {e}");
+            tracing::warn!("provider {name} failed for {ip}: {e}");
             None
         }
         Err(_) => {
@@ -365,11 +319,11 @@ impl IpRiskService {
         let now = Utc::now();
         let snapshot = IpQualitySnapshotData {
             ip: ip.to_string(),
-            asn: baseline.asn,
-            as_org: baseline.as_org,
+            asn: None,
+            as_org: None,
             country: baseline.country,
             region: baseline.region,
-            city: baseline.city,
+            city: None,
             ip_type,
             is_proxy,
             is_vpn,
@@ -739,12 +693,6 @@ mod tests {
         assert_eq!(derive_risk_level(Some(66)), "medium");
         assert_eq!(derive_risk_level(Some(67)), "high");
         assert_eq!(derive_risk_level(Some(100)), "high");
-    }
-
-    // Verify IpRiskProvider is object-safe (compiles as Box<dyn IpRiskProvider>)
-    #[test]
-    fn provider_trait_is_object_safe() {
-        let _: Option<Box<dyn IpRiskProvider>> = None;
     }
 
     // provider_for_config returns None when provider_name is "none"
@@ -1196,45 +1144,6 @@ mod tests {
         ).await.expect("snapshot");
         assert!(result.risk_score.is_none());
         assert_eq!(result.risk_level, "unknown");
-    }
-
-    #[test]
-    fn score_ip_skips_fallback_when_same_as_primary_via_config_logic() {
-        let cfg = crate::config::IpQualityConfig {
-            risk_provider: "ipapi_is".to_string(),
-            risk_provider_fallback: "ipapi_is".to_string(),
-            ipapi_is: None,
-        };
-        let same = cfg.risk_provider_fallback == cfg.risk_provider;
-        assert!(same);
-    }
-
-    #[test]
-    fn score_ip_skips_fallback_when_set_to_none() {
-        let cfg = crate::config::IpQualityConfig {
-            risk_provider: "ipapi_is".to_string(),
-            risk_provider_fallback: "none".to_string(),
-            ipapi_is: None,
-        };
-        assert_eq!(cfg.risk_provider_fallback, "none");
-    }
-
-    #[test]
-    fn score_ip_with_risk_provider_none_does_not_construct_fallback() {
-        let cfg = crate::config::IpQualityConfig {
-            risk_provider: "none".to_string(),
-            risk_provider_fallback: "ip-api".to_string(),
-            ipapi_is: None,
-        };
-        // The guard logic in score_ip should produce fallback = None
-        // when risk_provider == "none", regardless of fallback config.
-        let should_construct_fallback = cfg.risk_provider != "none"
-            && cfg.risk_provider_fallback != "none"
-            && cfg.risk_provider_fallback != cfg.risk_provider;
-        assert!(
-            !should_construct_fallback,
-            "fallback must not run when user opted out via risk_provider=none"
-        );
     }
 
     #[tokio::test]

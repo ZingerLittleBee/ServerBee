@@ -70,21 +70,21 @@ describe('NetworkLatencyWidget', () => {
   it('renders the latency chart with merged records', () => {
     summaryMock.mockReturnValue({ data: summary, isLoading: false })
     recordsMock.mockReturnValue({ records: sampleRecords, isLoading: false })
-    render(<NetworkLatencyWidget config={{ server_id: 'srv-1', hours: 24 }} servers={[]} />)
+    render(<NetworkLatencyWidget config={{ server_id: 'srv-1', hours: 24 }} />)
     expect(screen.getByTestId('latency-chart')).toHaveTextContent('1 points')
   })
 
   it('renders the chart in embedded mode so it fills the widget cell without nested card chrome', () => {
     summaryMock.mockReturnValue({ data: summary, isLoading: false })
     recordsMock.mockReturnValue({ records: sampleRecords, isLoading: false })
-    render(<NetworkLatencyWidget config={{ server_id: 'srv-1', hours: 24 }} servers={[]} />)
+    render(<NetworkLatencyWidget config={{ server_id: 'srv-1', hours: 24 }} />)
     expect(screen.getByTestId('latency-chart')).toHaveAttribute('data-embedded', 'true')
   })
 
   it('renders empty state when there are no records', () => {
     summaryMock.mockReturnValue({ data: summary, isLoading: false })
     recordsMock.mockReturnValue({ records: [], isLoading: false })
-    render(<NetworkLatencyWidget config={{ server_id: 'srv-1', hours: 24 }} servers={[]} />)
+    render(<NetworkLatencyWidget config={{ server_id: 'srv-1', hours: 24 }} />)
     expect(screen.getByText(NO_DATA_RE)).toBeInTheDocument()
   })
 })

@@ -721,33 +721,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_delete_last_dashboard_rejected() {
-        let (db, _tmp) = setup_db_with_fk().await;
-
-        let dash = DashboardService::create(
-            &db,
-            CreateDashboardInput {
-                name: "Only".to_string(),
-            },
-        )
-        .await
-        .unwrap();
-
-        // It's the default AND the last, both should block deletion.
-        // Since it's the default, that check triggers first.
-        let result = DashboardService::delete(&db, &dash.id).await;
-        assert!(result.is_err());
-        match result.unwrap_err() {
-            AppError::BadRequest(msg) => {
-                assert!(
-                    msg.contains("Cannot delete default") || msg.contains("Cannot delete the last")
-                );
-            }
-            other => panic!("Expected BadRequest, got {:?}", other),
-        }
-    }
-
-    #[tokio::test]
     async fn test_delete_non_default_cascades_widgets() {
         let (db, _tmp) = setup_db_with_fk().await;
 

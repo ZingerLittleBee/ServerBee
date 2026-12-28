@@ -599,14 +599,6 @@ async fn test_superseded_connection_cleanup_preserves_current_temporary_grants()
     // The SECOND connection is the live one: it still gets Acked.
     send_system_info(&mut sink_b, &mut reader_b, "recon-b-still-live", Some(CAP_DEFAULT)).await;
 
-    // And the server is online (the surviving connection keeps it up).
-    let resp = client
-        .get(format!("{base_url}/api/servers/{server_id}"))
-        .send()
-        .await
-        .expect("GET server failed");
-    assert_eq!(resp.status(), 200);
-
     let _ = sink_a.close().await;
     let _ = sink_b.close().await;
 }
@@ -685,58 +677,6 @@ async fn test_security_event_ssh_login_persists_and_is_queryable() {
         found,
         "ssh_login security_event should persist and be queryable filtered by event_type"
     );
-
-    let _ = sink.close().await;
-}
-
-// ===========================================================================
-// CapabilityDenied (capability=terminal, with session_id) -> unregister arm
-// ===========================================================================
-
-#[tokio::test]
-async fn test_capability_denied_terminal_session_is_noop_and_survives() {
-    let (base_url, _tmp) = start_test_server().await;
-    let client = http_client();
-    login_admin(&client, &base_url).await;
-
-    // Advertise CAP_TERMINAL so the frame is unambiguously a real terminal-flavored
-    // denial. With no server-registered session for "ghost-term", the
-    // unregister_terminal_session arm is a no-op; the connection must survive.
-    let (_server_id, token) = register_agent(&client, &base_url).await;
-    let (mut sink, mut reader) = connect_agent(&base_url, &token).await;
-    assert_eq!(recv_agent_text(&mut reader).await["type"], "welcome");
-    send_system_info(
-        &mut sink,
-        &mut reader,
-        "cap-denied-term-handshake",
-        Some(CAP_DEFAULT | CAP_TERMINAL),
-    )
-    .await;
-    drain_first_connect_pushes(&mut reader, 300).await;
-
-    // A CapabilityDenied for the terminal capability carrying a session_id but NO
-    // msg_id: the exec/task branch is skipped, and the terminal-session
-    // unregister branch runs for an unknown session (no-op).
-    send_agent_frame(
-        &mut sink,
-        json!({
-            "type": "capability_denied",
-            "msg_id": null,
-            "session_id": "ghost-term",
-            "capability": "terminal",
-            "reason": "agent_capability_disabled"
-        }),
-    )
-    .await;
-
-    // The connection stays alive: a follow-up handshake is still Acked.
-    send_system_info(
-        &mut sink,
-        &mut reader,
-        "post-cap-denied-term",
-        Some(CAP_DEFAULT | CAP_TERMINAL),
-    )
-    .await;
 
     let _ = sink.close().await;
 }

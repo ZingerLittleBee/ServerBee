@@ -26,9 +26,7 @@ const METRIC_PATH_SUGGESTIONS = [
 
 function getMetricPathSuggestions(): string[] {
   try {
-    const rt = getRuntime() as ReturnType<typeof getRuntime> & {
-      getMetricPaths?: () => string[]
-    }
+    const rt = getRuntime()
     if (typeof rt.getMetricPaths === 'function') {
       const fromHost = rt.getMetricPaths()
       if (Array.isArray(fromHost) && fromHost.length > 0) {

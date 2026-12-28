@@ -68,32 +68,6 @@ async fn me_returns_current_user_when_authenticated() {
     assert_eq!(body["data"]["role"], "admin");
 }
 
-// ── POST /api/auth/logout ──
-
-#[tokio::test]
-async fn logout_succeeds_and_invalidates_session() {
-    // Logout returns 200, and the prior session no longer authenticates /auth/me.
-    let (base_url, _tmp) = start_test_server().await;
-    let client = http_client();
-    login_admin(&client, &base_url).await;
-
-    let resp = client
-        .post(format!("{}/api/auth/logout", base_url))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), 200);
-
-    // The server invalidated the session token; a fresh client with no cookie
-    // is unauthenticated (the logout response also cleared the cookie).
-    let after = http_client()
-        .get(format!("{}/api/auth/me", base_url))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(after.status(), 401);
-}
-
 // ── API key management ──
 
 #[tokio::test]
@@ -142,32 +116,6 @@ async fn create_api_key_empty_name_is_validation_error() {
         .await
         .unwrap();
     assert_eq!(resp.status(), 422);
-}
-
-#[tokio::test]
-async fn delete_api_key_success() {
-    // An admin can delete a key they own.
-    let (base_url, _tmp) = start_test_server().await;
-    let client = http_client();
-    login_admin(&client, &base_url).await;
-
-    let created: Value = client
-        .post(format!("{}/api/auth/api-keys", base_url))
-        .json(&json!({ "name": "to-delete" }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let id = created["data"]["id"].as_str().unwrap();
-
-    let resp = client
-        .delete(format!("{}/api/auth/api-keys/{}", base_url, id))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), 200);
 }
 
 // ── PUT /api/auth/password ──

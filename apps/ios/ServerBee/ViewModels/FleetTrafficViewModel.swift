@@ -14,9 +14,6 @@ final class FleetTrafficViewModel {
 
     private var hasLoaded = false
 
-    /// Total bytes used this cycle across every configured server.
-    var totalCycleBytes: Int64 { servers.reduce(0) { $0 + $1.cycleTotal } }
-
     func loadIfNeeded(apiClient: APIClient) async {
         guard !hasLoaded else { return }
         await reload(apiClient: apiClient)

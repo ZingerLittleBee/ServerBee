@@ -33,28 +33,6 @@ async fn geoip_status_authenticated_reports_installed_flag() {
     assert_eq!(body["data"]["installed"].as_bool(), Some(false));
 }
 
-// NOTE: POST /api/geoip/download as admin performs a real DB-IP network
-// download. The handler catches download errors and still returns 200 with
-// { success: false }, so we assert only the 200 envelope shape, not success,
-// to avoid depending on external network reachability in CI.
-#[tokio::test]
-async fn geoip_download_admin_returns_envelope() {
-    let (base_url, _tmp) = start_test_server().await;
-    let admin = http_client();
-    login_admin(&admin, &base_url).await;
-
-    let resp = admin
-        .post(format!("{}/api/geoip/download", base_url))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), 200);
-    let body: Value = resp.json().await.unwrap();
-    // success may be true or false depending on network; the field must exist.
-    assert!(body["data"]["success"].is_boolean());
-    assert!(body["data"]["message"].as_str().is_some());
-}
-
 // ---------------------------------------------------------------------------
 // asn — status (read) + download (admin write)
 // ---------------------------------------------------------------------------
@@ -75,26 +53,6 @@ async fn asn_status_authenticated_reports_installed_flag() {
     assert_eq!(resp.status(), 200);
     let body: Value = resp.json().await.unwrap();
     assert_eq!(body["data"]["installed"].as_bool(), Some(false));
-}
-
-// NOTE: POST /api/asn/download as admin performs a real DB-IP-ASN network
-// download. The handler swallows download errors into { success: false } with
-// a 200 status, so we assert only the envelope, not success, for determinism.
-#[tokio::test]
-async fn asn_download_admin_returns_envelope() {
-    let (base_url, _tmp) = start_test_server().await;
-    let admin = http_client();
-    login_admin(&admin, &base_url).await;
-
-    let resp = admin
-        .post(format!("{}/api/asn/download", base_url))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), 200);
-    let body: Value = resp.json().await.unwrap();
-    assert!(body["data"]["success"].is_boolean());
-    assert!(body["data"]["message"].as_str().is_some());
 }
 
 // ---------------------------------------------------------------------------

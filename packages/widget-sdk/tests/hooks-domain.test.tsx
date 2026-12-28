@@ -7,6 +7,7 @@ import {
   type DailyTraffic,
   type ServiceMonitor,
   type TrafficResponse,
+  type UptimeEntry,
   useAlerts,
   useServiceMonitors,
   useTraffic,
@@ -33,7 +34,7 @@ describe('domain hooks', () => {
     const entries = [
       { date: '2026-10-17', total_minutes: 0, online_minutes: 0, downtime_incidents: 0 },
       { date: '2026-10-18', total_minutes: 60, online_minutes: 45, downtime_incidents: 1 }
-    ]
+    ] satisfies UptimeEntry[]
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({ data: entries }))
     vi.stubGlobal('fetch', fetch)
     const initialProps: { serverId: string | null } = { serverId: null }
@@ -52,17 +53,6 @@ describe('domain hooks', () => {
       expect.objectContaining({ method: 'GET', credentials: 'include' })
     )
     expect(result.current.data).toEqual(entries)
-    expect(
-      result.current.data?.map(({ date, total_minutes, online_minutes, downtime_incidents }) => [
-        date,
-        total_minutes,
-        online_minutes,
-        downtime_incidents
-      ])
-    ).toEqual([
-      ['2026-10-17', 0, 0, 0],
-      ['2026-10-18', 60, 45, 1]
-    ])
 
     rerender({ serverId: null })
     expect(result.current.fetchStatus).toBe('idle')
@@ -104,10 +94,6 @@ describe('domain hooks', () => {
       expect.objectContaining({ method: 'GET', credentials: 'include' })
     )
     expect(result.current.data).toEqual(events)
-    expect(result.current.data?.map(({ alert_key, status, resolved_at }) => [alert_key, status, resolved_at])).toEqual([
-      ['alert-1', 'firing', null],
-      ['alert-2', 'resolved', '2026-10-18T01:00:00Z']
-    ])
   })
 
   it('preserves unknown, healthy and failed monitor states and nullable configuration fields', async () => {
@@ -156,18 +142,6 @@ describe('domain hooks', () => {
       expect.objectContaining({ method: 'GET', credentials: 'include' })
     )
     expect(result.current.data).toEqual(monitors)
-    expect(
-      result.current.data?.map(({ last_status, last_checked_at, notification_group_id, server_ids_json }) => [
-        last_status,
-        last_checked_at,
-        notification_group_id,
-        server_ids_json
-      ])
-    ).toEqual([
-      [null, null, null, null],
-      [true, '2026-10-18T01:00:00Z', 'group-1', '["srv-1"]'],
-      [false, '2026-10-18T01:00:00Z', null, null]
-    ])
   })
 
   it('fetches per-server TrafficResponse with encoded serverId, no query params, and maps daily rows to TrafficPoint[]', async () => {

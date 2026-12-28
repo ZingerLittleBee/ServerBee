@@ -16,7 +16,6 @@ final class AccountSecurityViewModel {
 
     // Generic action state
     var isWorking = false
-    var actionError: String?
 
     // MARK: - Password
 

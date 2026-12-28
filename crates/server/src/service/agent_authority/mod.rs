@@ -130,7 +130,6 @@ impl AgentAuthority {
                 &tx,
                 offer,
                 OfferOutcome::Expired,
-                None,
                 &server,
                 &Actor::Agent,
                 &input.source,
@@ -283,7 +282,6 @@ impl AgentAuthority {
                 &tx,
                 offer,
                 OfferOutcome::Expired,
-                None,
                 &server,
                 &input.actor,
                 &input.source,
@@ -370,7 +368,6 @@ impl AgentAuthority {
                 &tx,
                 offer,
                 OfferOutcome::Expired,
-                None,
                 &server,
                 &input.actor,
                 &input.source,
@@ -387,7 +384,6 @@ impl AgentAuthority {
             &tx,
             offer,
             OfferOutcome::Revoked,
-            None,
             &server,
             &input.actor,
             &input.source,
@@ -439,7 +435,6 @@ impl AgentAuthority {
                 &tx,
                 offer,
                 outcome,
-                None,
                 &server,
                 &input.actor,
                 &input.source,
@@ -542,15 +537,14 @@ impl AgentAuthority {
             .collect()
     }
 
-    pub async fn history(&self, query: HistoryQuery) -> Result<Vec<AuthorityEvent>, HistoryError> {
+    pub async fn history(&self, query: HistoryQuery) -> Result<Vec<AuthorityEvent>, AppError> {
         let limit = query.limit.clamp(1, 500);
         let rows = agent_authority_event::Entity::find()
             .filter(agent_authority_event::Column::ServerId.eq(query.server_id.as_str()))
             .order_by_desc(agent_authority_event::Column::CreatedAt)
             .limit(limit)
             .all(&self.db)
-            .await
-            .map_err(AppError::from)?;
+            .await?;
         rows.into_iter().map(to_authority_event).collect()
     }
 
@@ -659,7 +653,6 @@ impl AgentAuthority {
                 &tx,
                 open_offer,
                 outcome,
-                None,
                 &server,
                 &input.actor,
                 &input.source,
@@ -845,12 +838,10 @@ impl PendingAdmission {
             connection.tx,
             connection.remote_addr,
         );
-        if let Some(hash) = server.token_hash.as_deref() {
-            self.authority.agent_manager.bind_security_authority(
-                &server.id,
-                crate::service::security::authority_fingerprint(hash),
-            );
-        }
+        self.authority.agent_manager.bind_security_authority(
+            &server.id,
+            crate::service::security::authority_fingerprint(&self.verified_token_hash),
+        );
         Ok(AdmittedConnection {
             server_id: self.expected_server_id,
             server_name: server.name,
@@ -1037,7 +1028,6 @@ async fn expire_elapsed_outstanding(
         tx,
         offer,
         OfferOutcome::Expired,
-        None,
         server,
         actor,
         source,
@@ -1052,7 +1042,6 @@ async fn terminalize_offer(
     tx: &DatabaseTransaction,
     offer: enrollment_offer::Model,
     outcome: OfferOutcome,
-    successor_offer_id: Option<String>,
     server: &server::Model,
     actor: &Actor,
     source: &RequestSource,
@@ -1063,8 +1052,15 @@ async fn terminalize_offer(
     let mut active: enrollment_offer::ActiveModel = offer.into();
     active.outcome = Set(Some(outcome.as_str().to_string()));
     active.terminal_at = Set(Some(Utc::now()));
-    active.successor_offer_id = Set(successor_offer_id);
+    active.successor_offer_id = Set(None);
     active.update(tx).await?;
+    let transition = match outcome {
+        OfferOutcome::Revoked => AuthorityTransition::OfferRevoked,
+        OfferOutcome::Expired => AuthorityTransition::OfferExpired,
+        OfferOutcome::Consumed | OfferOutcome::Replaced => {
+            unreachable!("terminalize_offer only handles Expired or Revoked")
+        }
+    };
     insert_event(
         tx,
         EventInput {
@@ -1072,12 +1068,7 @@ async fn terminalize_offer(
             actor,
             source,
             offer_id: Some(&offer_id),
-            transition: match outcome {
-                OfferOutcome::Consumed => AuthorityTransition::OfferConsumed,
-                OfferOutcome::Revoked => AuthorityTransition::OfferRevoked,
-                OfferOutcome::Replaced => AuthorityTransition::OfferReplaced,
-                OfferOutcome::Expired => AuthorityTransition::OfferExpired,
-            },
+            transition,
             mode: None,
             offer_outcome: Some(outcome),
             authority_before,
@@ -1155,7 +1146,7 @@ fn to_outstanding(row: enrollment_offer::Model) -> Result<OutstandingOffer, AppE
     })
 }
 
-fn to_authority_event(row: agent_authority_event::Model) -> Result<AuthorityEvent, HistoryError> {
+fn to_authority_event(row: agent_authority_event::Model) -> Result<AuthorityEvent, AppError> {
     Ok(AuthorityEvent {
         id: row.id,
         server_id: ServerId::parse(row.server_id)

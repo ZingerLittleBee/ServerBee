@@ -30,14 +30,12 @@ describe('agent navigation contracts', () => {
         '[source](../../crates/server/src/state.rs#appstate)\n[web](https://example.com/a)\n[section](#task-map)',
       'crates/server/src/state.rs': 'pub struct AppState;'
     })
-    expect(
-      await checkAgentNavigation(root, { documents: ['docs/agents/navigation.md'], historicalDocuments: [] })
-    ).toEqual([])
+    expect(await checkAgentNavigation(root, { documents: ['docs/agents/navigation.md'] })).toEqual([])
   })
 
   it('fails when a source is moved without updating its navigation link', async () => {
     const root = await fixture({ 'AGENTS.md': '[old source](crates/server/src/old.rs)' })
-    expect(await checkAgentNavigation(root, { documents: ['AGENTS.md'], historicalDocuments: [] })).toContain(
+    expect(await checkAgentNavigation(root, { documents: ['AGENTS.md'] })).toContain(
       'AGENTS.md: missing navigation target: crates/server/src/old.rs'
     )
   })
@@ -47,7 +45,7 @@ describe('agent navigation contracts', () => {
       'AGENTS.md': 'Read `apps/docs/content/docs/cn/configuration.mdx`.',
       'apps/docs/content/docs/cn/configuration.mdx': '# Old locale'
     })
-    expect(await checkAgentNavigation(root, { documents: ['AGENTS.md'], historicalDocuments: [] })).toContain(
+    expect(await checkAgentNavigation(root, { documents: ['AGENTS.md'] })).toContain(
       'AGENTS.md: unsupported docs locale cn; use zh'
     )
   })
@@ -57,7 +55,7 @@ describe('agent navigation contracts', () => {
       'apps/docs/README.md': 'Start with `src/routes/index.tsx` and `scripts/check-browser.ts`.',
       'apps/docs/src/routes/index.tsx': 'export const Route = {}'
     })
-    expect(await checkAgentNavigation(root, { documents: ['apps/docs/README.md'], historicalDocuments: [] })).toEqual([
+    expect(await checkAgentNavigation(root, { documents: ['apps/docs/README.md'] })).toEqual([
       'apps/docs/README.md: missing navigation target: scripts/check-browser.ts'
     ])
   })
@@ -68,14 +66,12 @@ describe('agent navigation contracts', () => {
       'apps/docs/content/docs/en/index.mdx': '# English',
       'apps/docs/content/docs/zh/index.mdx': '# Chinese'
     })
-    expect(await checkAgentNavigation(root, { documents: ['apps/docs/README.md'], historicalDocuments: [] })).toEqual(
-      []
-    )
+    expect(await checkAgentNavigation(root, { documents: ['apps/docs/README.md'] })).toEqual([])
   })
 
   it('distinguishes a directory glob from a concrete source pointer', async () => {
     const root = await fixture({ 'AGENTS.md': 'The `packages/*` directories are scaffold packages.' })
-    expect(await checkAgentNavigation(root, { documents: ['AGENTS.md'], historicalDocuments: [] })).toEqual([])
+    expect(await checkAgentNavigation(root, { documents: ['AGENTS.md'] })).toEqual([])
   })
 
   it('checks every brace-expanded locale instead of accepting a missing bilingual page', async () => {
@@ -83,7 +79,7 @@ describe('agent navigation contracts', () => {
       'AGENTS.md': 'Update `apps/docs/content/docs/{en,zh}/configuration.mdx`.',
       'apps/docs/content/docs/en/configuration.mdx': '# Configuration'
     })
-    expect(await checkAgentNavigation(root, { documents: ['AGENTS.md'], historicalDocuments: [] })).toContain(
+    expect(await checkAgentNavigation(root, { documents: ['AGENTS.md'] })).toContain(
       'AGENTS.md: missing navigation target: apps/docs/content/docs/zh/configuration.mdx'
     )
   })
@@ -93,40 +89,21 @@ describe('agent navigation contracts', () => {
       'AGENTS.md': 'Update `apps/docs/content/docs/{en,cn}/configuration.mdx`.',
       'apps/docs/content/docs/en/configuration.mdx': '# Configuration'
     })
-    const issues = await checkAgentNavigation(root, { documents: ['AGENTS.md'], historicalDocuments: [] })
+    const issues = await checkAgentNavigation(root, { documents: ['AGENTS.md'] })
     expect(issues).toContain('AGENTS.md: unsupported docs locale cn; use zh')
     expect(issues).toContain('AGENTS.md: missing navigation target: apps/docs/content/docs/cn/configuration.mdx')
   })
 
-  it('requires a visible historical marker and accepts one near the title', async () => {
-    const root = await fixture({
-      'docs/old.md': '# Old design\n\nOutdated behavior',
-      'docs/archive.md': '# Archived design\n\n<!-- agent-navigation: historical -->\n'
-    })
-    expect(
-      await checkAgentNavigation(root, { documents: [], historicalDocuments: ['docs/old.md', 'docs/archive.md'] })
-    ).toEqual(['docs/old.md: add the historical marker near the document title'])
-  })
-
-  it('does not accept a marker buried below the historical document header', async () => {
-    const root = await fixture({
-      'docs/old.md': `# Old design\n${'Historical detail\n'.repeat(25)}<!-- agent-navigation: historical -->`
-    })
-    expect(await checkAgentNavigation(root, { documents: [], historicalDocuments: ['docs/old.md'] })).toEqual([
-      'docs/old.md: add the historical marker near the document title'
-    ])
-  })
-
   it('reports deleted entry documents instead of silently checking nothing', async () => {
     const root = await fixture({ 'README.md': '# Repo' })
-    expect(await checkAgentNavigation(root, { documents: ['AGENTS.md'], historicalDocuments: [] })).toEqual([
+    expect(await checkAgentNavigation(root, { documents: ['AGENTS.md'] })).toEqual([
       'AGENTS.md: navigation document is missing or unreadable'
     ])
   })
 
   it('rejects machine-specific links and paths outside the checkout', async () => {
     const root = await fixture({ 'AGENTS.md': '[outside](../other-repo/README.md)\n[local](/tmp/source.rs)' })
-    expect(await checkAgentNavigation(root, { documents: ['AGENTS.md'], historicalDocuments: [] })).toEqual([
+    expect(await checkAgentNavigation(root, { documents: ['AGENTS.md'] })).toEqual([
       'AGENTS.md: link escapes the repository: ../other-repo/README.md',
       'AGENTS.md: use a portable relative repository link: /tmp/source.rs'
     ])

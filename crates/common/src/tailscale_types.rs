@@ -127,5 +127,4 @@ mod tests {
         assert!(!is_tailscale_ipv6("fe80::1".parse().unwrap()));
         assert!(!is_tailscale_ipv6("2001:4860:4860::8888".parse().unwrap()));
     }
-
 }

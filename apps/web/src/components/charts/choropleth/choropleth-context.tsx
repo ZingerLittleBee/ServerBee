@@ -4,6 +4,7 @@ import type { ProvidedZoom, TransformMatrix } from '@visx/zoom'
 import type { Feature, FeatureCollection, Geometry } from 'geojson'
 import type { Transition } from 'motion/react'
 import { createContext, type Dispatch, type RefObject, type SetStateAction, useContext, useMemo, useState } from 'react'
+import { CHART_SCALE_VARS } from '../chart-scale'
 
 // ZoomState from visx/zoom that includes isDragging
 interface ZoomState {
@@ -82,9 +83,6 @@ export interface ChoroplethStableContextValue {
   // Project geo coordinates to screen coordinates
   projectPoint: (coords: [number, number]) => [number, number] | null
 
-  // Raw path function for graticule (accepts any geo object)
-  // biome-ignore lint/suspicious/noExplicitAny: GeoJSON types are complex
-  rawPathGenerator: (geo: any) => string | null
   revealEpoch: number
 
   // Dimensions
@@ -123,63 +121,6 @@ export function ChoroplethInteractionShell({ children }: { children: React.React
   return <ChoroplethInteractionContext.Provider value={interaction}>{children}</ChoroplethInteractionContext.Provider>
 }
 
-export function ChoroplethProvider({ children, value }: { children: React.ReactNode; value: ChoroplethContextValue }) {
-  const stable = useMemo<ChoroplethStableContextValue>(
-    () => ({
-      features: value.features,
-      featureCollection: value.featureCollection,
-      featurePaths: value.featurePaths,
-      pathGenerator: value.pathGenerator,
-      rawPathGenerator: value.rawPathGenerator,
-      projectPoint: value.projectPoint,
-      width: value.width,
-      height: value.height,
-      innerWidth: value.innerWidth,
-      innerHeight: value.innerHeight,
-      margin: value.margin,
-      containerRef: value.containerRef,
-      isLoaded: value.isLoaded,
-      animationDuration: value.animationDuration,
-      enterTransition: value.enterTransition,
-      revealEpoch: value.revealEpoch
-    }),
-    [
-      value.features,
-      value.featureCollection,
-      value.featurePaths,
-      value.pathGenerator,
-      value.rawPathGenerator,
-      value.projectPoint,
-      value.width,
-      value.height,
-      value.innerWidth,
-      value.innerHeight,
-      value.margin,
-      value.containerRef,
-      value.isLoaded,
-      value.animationDuration,
-      value.enterTransition,
-      value.revealEpoch
-    ]
-  )
-
-  const interaction = useMemo<ChoroplethInteractionContextValue>(
-    () => ({
-      hoveredFeatureIndex: value.hoveredFeatureIndex,
-      setHoveredFeatureIndex: value.setHoveredFeatureIndex,
-      tooltipData: value.tooltipData,
-      setTooltipData: value.setTooltipData
-    }),
-    [value.hoveredFeatureIndex, value.setHoveredFeatureIndex, value.tooltipData, value.setTooltipData]
-  )
-
-  return (
-    <ChoroplethStableProvider value={stable}>
-      <ChoroplethInteractionContext.Provider value={interaction}>{children}</ChoroplethInteractionContext.Provider>
-    </ChoroplethStableProvider>
-  )
-}
-
 export function useChoroplethStable(): ChoroplethStableContextValue {
   const context = useContext(ChoroplethStableContext)
   if (!context) {
@@ -198,20 +139,6 @@ export function useChoroplethInteraction(): ChoroplethInteractionContextValue {
 
 export function useChoropleth(): ChoroplethContextValue {
   return { ...useChoroplethStable(), ...useChoroplethInteraction() }
-}
-
-import { CHART_SCALE_VARS, chartScaleCssVars } from '../chart-scale'
-
-// CSS variables for choropleth theming
-export const choroplethCssVars = {
-  scale01: chartScaleCssVars.scale01,
-  scale02: chartScaleCssVars.scale02,
-  scale03: chartScaleCssVars.scale03,
-  scale04: chartScaleCssVars.scale04,
-  scale05: chartScaleCssVars.scale05,
-  patternColor: chartScaleCssVars.patternColor,
-  stroke: 'var(--chart-grid)',
-  background: 'var(--background)'
 }
 
 // Default colors array for cycling through features

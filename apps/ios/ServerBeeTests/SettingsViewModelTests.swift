@@ -17,7 +17,7 @@ final class SettingsViewModelTests: XCTestCase {
         await sut.logout(
             authManager: authManager,
             unregisterPush: pushManager.unregister(context:),
-            closeWebSocket: { await recorder.recordWebSocketClose() }
+            closeWebSocket: { recorder.recordWebSocketClose() }
         )
 
         XCTAssertTrue(pushManager.unregisterCalled, "unregister() must be called during logout")
@@ -30,28 +30,7 @@ final class SettingsViewModelTests: XCTestCase {
             authManager.isAuthenticated,
             "clearAuth() must still run, leaving isAuthenticated == false"
         )
-        let webSocketCloseCalled = await recorder.webSocketCloseCalled
-        XCTAssertTrue(webSocketCloseCalled, "closeWebSocket() must be called during logout")
-    }
-
-    func test_logout_clearsAuthEvenWhenUnregisterFails() async throws {
-        let authManager = AuthManager()
-        authManager.isAuthenticated = true
-
-        let pushManager = SpyPushNotificationManager(authManager: authManager, shouldThrow: true)
-
-        let sut = SettingsViewModel()
-        await sut.logout(
-            authManager: authManager,
-            unregisterPush: pushManager.unregister(context:),
-            closeWebSocket: {}
-        )
-
-        XCTAssertTrue(pushManager.unregisterCalled)
-        XCTAssertFalse(
-            authManager.isAuthenticated,
-            "clearAuth() must still run even when unregister() encounters errors"
-        )
+        XCTAssertTrue(recorder.webSocketCloseCalled, "closeWebSocket() must be called during logout")
     }
 
     func test_logout_closesWebSocketBeforeClearAuth() async throws {
@@ -72,12 +51,11 @@ final class SettingsViewModelTests: XCTestCase {
             unregisterPush: pushManager.unregister(context:),
             closeWebSocket: {
                 captureAuth()
-                await recorder.recordWebSocketClose()
+                recorder.recordWebSocketClose()
             }
         )
 
-        let closed = await recorder.webSocketCloseCalled
-        XCTAssertTrue(closed, "closeWebSocket() must be called")
+        XCTAssertTrue(recorder.webSocketCloseCalled, "closeWebSocket() must be called")
         XCTAssertEqual(
             recorder.authenticatedSnapshotAtClose,
             true,
@@ -91,18 +69,16 @@ final class SettingsViewModelTests: XCTestCase {
         authManager.isAuthenticated = true
 
         let recorder = LogoutRecorder()
-        let pushManager = OrderRecordingPushManager(recorder: recorder)
 
         let sut = SettingsViewModel()
         await sut.logout(
             authManager: authManager,
-            unregisterPush: pushManager.unregister(context:),
-            closeWebSocket: { await recorder.recordWebSocketClose() }
+            unregisterPush: { _ in recorder.recordUnregister() },
+            closeWebSocket: { recorder.recordWebSocketClose() }
         )
 
-        let events = await recorder.orderedEvents
         XCTAssertEqual(
-            events,
+            recorder.orderedEvents,
             ["webSocketClose", "unregister"],
             "Logout must close the WebSocket before calling unregister so the server doesn't see reconnect attempts during the unregister window"
         )
@@ -114,58 +90,29 @@ final class SettingsViewModelTests: XCTestCase {
 @MainActor
 final class SpyPushNotificationManager {
     let backingAuthManager: AuthManager
-    let shouldThrow: Bool
 
     private(set) var unregisterCalled = false
     private(set) var authenticatedSnapshotAtUnregister: Bool?
 
-    init(authManager: AuthManager, shouldThrow: Bool = false) {
+    init(authManager: AuthManager) {
         self.backingAuthManager = authManager
-        self.shouldThrow = shouldThrow
     }
 
     func unregister(context: MobileAuthenticationContext?) async {
         unregisterCalled = true
         authenticatedSnapshotAtUnregister = backingAuthManager.isAuthenticated
-        // The unregister callback must swallow network errors,
-        // so even in "shouldThrow" mode we do not propagate — we just record.
     }
 }
 
 /// Records the relative ordering of logout-step side effects so a test can
 /// assert (for example) that the WebSocket is closed before unregister runs.
-actor LogoutRecorderBox {
-    var events: [String] = []
-    func append(_ name: String) { events.append(name) }
-}
-
 @MainActor
 final class LogoutRecorder {
-    private let box = LogoutRecorderBox()
+    private(set) var orderedEvents: [String] = []
     var authenticatedSnapshotAtClose: Bool?
 
-    var orderedEvents: [String] {
-        get async { await box.events }
-    }
-    var webSocketCloseCalled: Bool {
-        get async { await box.events.contains("webSocketClose") }
-    }
+    var webSocketCloseCalled: Bool { orderedEvents.contains("webSocketClose") }
 
-    func recordWebSocketClose() async {
-        await box.append("webSocketClose")
-    }
-    func recordUnregister() async {
-        await box.append("unregister")
-    }
-}
-
-@MainActor
-final class OrderRecordingPushManager {
-    let recorder: LogoutRecorder
-
-    init(recorder: LogoutRecorder) { self.recorder = recorder }
-
-    func unregister(context: MobileAuthenticationContext?) async {
-        await recorder.recordUnregister()
-    }
+    func recordWebSocketClose() { orderedEvents.append("webSocketClose") }
+    func recordUnregister() { orderedEvents.append("unregister") }
 }

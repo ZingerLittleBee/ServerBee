@@ -175,22 +175,11 @@ pub async fn get_server_tailscale_status(
         .as_ref()
         .map(|s| extract_tailscale_fields(&s.summary));
 
-    let tailscale_ipv4 = extracted
-        .as_ref()
-        .and_then(|e| e.ipv4.clone())
-        .or(server.tailscale_ipv4);
-    let tailscale_ipv6 = extracted
-        .as_ref()
-        .and_then(|e| e.ipv6.clone())
-        .or(server.tailscale_ipv6);
-    let tailscale_dns_name = extracted
-        .as_ref()
-        .and_then(|e| e.dns_name.clone())
-        .or(server.tailscale_dns_name);
-    let tailscale_tailnet = extracted
-        .as_ref()
-        .and_then(|e| e.tailnet.clone())
-        .or(server.tailscale_tailnet);
+    let extracted = extracted.unwrap_or_default();
+    let tailscale_ipv4 = extracted.ipv4.or(server.tailscale_ipv4);
+    let tailscale_ipv6 = extracted.ipv6.or(server.tailscale_ipv6);
+    let tailscale_dns_name = extracted.dns_name.or(server.tailscale_dns_name);
+    let tailscale_tailnet = extracted.tailnet.or(server.tailscale_tailnet);
 
     let available = cached_status.is_some()
         || tailscale_ipv4.is_some()

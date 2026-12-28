@@ -1,6 +1,6 @@
 import { getRouteApi, Link } from '@tanstack/react-router'
 import { ArrowLeft } from 'lucide-react'
-import { useCallback, useEffect, useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { CapabilityDisabledNotice } from '@/components/server/capability-disabled-notice'
 import { TerminalView } from '@/components/terminal/terminal-view'
@@ -60,20 +60,6 @@ export function TerminalPage() {
     }
   }, [connect, disconnect, terminalDisabled])
 
-  const handleData = useCallback(
-    (data: string) => {
-      sendInput(data)
-    },
-    [sendInput]
-  )
-
-  const handleResize = useCallback(
-    (rows: number, cols: number) => {
-      sendResize(rows, cols)
-    },
-    [sendResize]
-  )
-
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2 sm:gap-3 sm:px-4">
@@ -104,7 +90,7 @@ export function TerminalPage() {
         <CapabilityDisabledNotice />
       ) : (
         <div className="min-h-0 flex-1 p-1 sm:p-2">
-          <TerminalView onData={handleData} onResize={handleResize} writeRef={writeRef} />
+          <TerminalView onData={sendInput} onResize={sendResize} writeRef={writeRef} />
         </div>
       )}
     </div>

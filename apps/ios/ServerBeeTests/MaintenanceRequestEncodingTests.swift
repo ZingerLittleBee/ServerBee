@@ -26,17 +26,6 @@ final class MaintenanceRequestEncodingTests: XCTestCase {
         XCTAssertEqual(object["server_ids_json"] as? [String], ["s1", "s2"])
     }
 
-    func test_createMaintenance_nilServerIds_appliesToAll() throws {
-        let request = CreateMaintenanceRequest(
-            title: "x", description: nil,
-            startAt: "2026-06-20T00:00:00Z", endAt: "2026-06-20T01:00:00Z",
-            serverIdsJson: nil, isPublic: false
-        )
-        let object = try encodeToObject(request)
-        XCTAssertNil(object["server_ids_json"])
-        XCTAssertNil(object["description"])
-    }
-
     func test_wireDate_emitsRFC3339Zulu() {
         let date = Date(timeIntervalSince1970: 1_750_000_000)
         let string = WireDate.string(from: date)

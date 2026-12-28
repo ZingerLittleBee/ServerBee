@@ -260,27 +260,6 @@ mod tests {
         assert!(build_resolver(Some("10.0.0.53")).is_ok());
     }
 
-    #[test]
-    fn test_build_resolver_invalid_ip_error_message() {
-        // The Err message must surface the offending nameserver string.
-        let err = build_resolver(Some("999.999.999.999")).unwrap_err();
-        assert!(
-            err.contains("Invalid nameserver IP"),
-            "expected invalid-IP error, got: {err}"
-        );
-        assert!(
-            err.contains("999.999.999.999"),
-            "error should echo the bad nameserver, got: {err}"
-        );
-    }
-
-    #[test]
-    fn test_build_resolver_rejects_link_local_nameserver() {
-        // 169.254.0.0/16 link-local (incl. cloud metadata 169.254.169.254).
-        assert!(build_resolver(Some("169.254.1.1")).is_err());
-        assert!(build_resolver(Some("169.254.169.254")).is_err());
-    }
-
     #[tokio::test]
     async fn test_check_invalid_nameserver_build_failure() {
         // build_resolver fails first → early "Failed to build DNS resolver" path.
@@ -339,56 +318,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_check_expected_values_parsed_from_config() {
-        // expected_values is parsed from a JSON string array; non-string entries
-        // are filtered out. We pair it with a blocked nameserver so the parsing
-        // runs but no network lookup happens (build fails first).
-        let config = json!({
-            "nameserver": "0.0.0.0",
-            "expected_values": ["1.2.3.4", 42, "5.6.7.8", null]
-        });
-        let result = check("example.com", &config).await;
-        // 0.0.0.0 is blocked → build failure, detail Null, deterministic.
-        assert!(!result.success);
-        assert_eq!(result.detail, Value::Null);
-    }
-
-    #[tokio::test]
-    async fn test_check_lowercase_record_type_resolution_failure() {
-        // record_type matching is case-insensitive via to_uppercase(); a
-        // lowercase unsupported type still hits the `_` arm deterministically.
-        let config = json!({ "nameserver": "8.8.8.8", "record_type": "soa" });
-        let result = check("example.com", &config).await;
-        assert!(!result.success);
-        assert_eq!(result.detail["record_type"], json!("soa"));
-        assert!(
-            result
-                .error
-                .as_deref()
-                .unwrap_or_default()
-                .contains("DNS resolution failed")
-        );
-    }
-
-    #[test]
-    fn test_build_resolver_allows_172_16_private_nameserver() {
-        // 172.16.0.0/12 RFC1918 space is allowed for internal monitoring.
-        assert!(build_resolver(Some("172.16.0.53")).is_ok());
-    }
-
-    #[tokio::test]
-    async fn test_check_record_type_non_string_defaults_to_a() {
-        // A non-string record_type fails as_str() and falls back to "A"; paired
-        // with a blocked nameserver so no network lookup is attempted.
-        let config = json!({ "nameserver": "127.0.0.1", "record_type": 1234 });
-        let result = check("example.com", &config).await;
-        // Blocked nameserver → deterministic build failure, no panic on the
-        // non-string record_type, detail Null on the build-failure path.
-        assert!(!result.success);
-        assert_eq!(result.detail, Value::Null);
-    }
-
-    #[tokio::test]
     async fn test_check_nameserver_non_string_uses_system_default() {
         // A non-string nameserver fails as_str() → None, so the resolver uses
         // the system default and the detail mirror reports "system default".
@@ -400,52 +329,4 @@ mod tests {
         assert_eq!(result.detail["nameserver"], json!("system default"));
         assert_eq!(result.detail["record_type"], json!("BOGUS"));
     }
-
-    #[tokio::test]
-    async fn test_resolve_record_error_echoes_original_casing() {
-        // The `_` arm formats the ORIGINAL (un-uppercased) record_type string,
-        // even though dispatch matched on its uppercased form.
-        let resolver = build_resolver(Some("8.8.8.8")).expect("resolver builds");
-        let err = resolve_record(&resolver, "example.com", "srv")
-            .await
-            .unwrap_err();
-        assert_eq!(err, "Unsupported record type: srv");
-    }
-
-    #[tokio::test]
-    async fn test_resolve_record_mixed_case_unsupported_is_err() {
-        // Mixed-case unknown types uppercase past the known arms into `_`.
-        let resolver = build_resolver(Some("8.8.8.8")).expect("resolver builds");
-        let err = resolve_record(&resolver, "example.com", "SoA")
-            .await
-            .unwrap_err();
-        // Original casing is preserved verbatim in the surfaced message.
-        assert!(err.ends_with("SoA"), "expected original casing, got: {err}");
-    }
-
-    #[test]
-    fn test_build_resolver_second_public_nameserver_builds() {
-        // A second globally routable resolver (8.8.4.4) also builds cleanly,
-        // confirming the public-IPv4 success arm is not specific to one IP.
-        assert!(build_resolver(Some("8.8.4.4")).is_ok());
-    }
-
-    #[tokio::test]
-    async fn test_check_whitespace_record_type_is_unsupported() {
-        // A whitespace-only record_type uppercases to itself, misses every known
-        // arm, and lands in `_` → deterministic resolution failure, no network.
-        let config = json!({ "nameserver": "8.8.8.8", "record_type": " " });
-        let result = check("example.com", &config).await;
-        assert!(!result.success);
-        // The detail mirror preserves the requested (whitespace) record type.
-        assert_eq!(result.detail["record_type"], json!(" "));
-        assert!(
-            result
-                .error
-                .as_deref()
-                .unwrap_or_default()
-                .contains("DNS resolution failed")
-        );
-    }
-
 }

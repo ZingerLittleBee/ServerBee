@@ -7,7 +7,6 @@ struct PingTaskFormSheet: View {
     /// The task being edited, or nil to create a new one.
     let editing: PingTask?
     @Bindable var viewModel: PingTasksViewModel
-    let onSaved: () -> Void
 
     @Environment(ServersViewModel.self) private var serversViewModel
     @Environment(\.apiClient) private var apiClient
@@ -184,7 +183,6 @@ private extension PingTaskFormSheet {
             )
         }
         if failure == nil {
-            onSaved()
             dismiss()
         }
     }

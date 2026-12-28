@@ -399,11 +399,7 @@ fn validate_discovered_url(raw: &str, peer: Option<&TailscalePeerInfo>) -> Optio
     {
         return None;
     }
-    let canonical = parsed.as_str().trim_end_matches('/').to_string();
-    if canonical.chars().any(char::is_control) {
-        return None;
-    }
-    Some(canonical)
+    Some(parsed.as_str().trim_end_matches('/').to_string())
 }
 
 fn build_discovery_http_client() -> Result<reqwest::Client, TailscaleDiscoverError> {

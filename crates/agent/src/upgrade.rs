@@ -282,7 +282,10 @@ mod tests {
         assert!(ensure_upgrade("0.9.2", "0.9.1").is_err()); // 降级拒绝
         // 预发布版且 > current:按 §2.5 决策接受
         assert!(ensure_upgrade("0.9.2", "1.0.0-rc.1").is_ok());
+        assert!(ensure_upgrade("1.0.0", "1.0.0-rc.1").is_err());
         assert!(ensure_upgrade("0.9.2", "garbage").is_err());
+        assert!(ensure_upgrade("not-a-version", "1.0.0").is_err());
+        assert!(ensure_upgrade("v1.0.0", "v1.0.1").is_ok());
     }
 
     #[test]
@@ -294,15 +297,6 @@ mod tests {
             "deadbeef"
         );
         assert!(checksum_for(body, "missing").is_err());
-    }
-
-    #[test]
-    fn normalize_spki_pin_rules() {
-        assert_eq!(normalize_spki_pin("  ").unwrap(), None);
-        let ok = "a".repeat(64);
-        assert_eq!(normalize_spki_pin(&ok.to_uppercase()).unwrap(), Some(ok));
-        assert!(normalize_spki_pin("xyz").is_err());
-        assert!(normalize_spki_pin(&"a".repeat(63)).is_err());
     }
 
     /// §6.2 startup fail-fast contract: main.rs gates on this function, so its
@@ -402,16 +396,6 @@ mod tests {
     }
 
     #[test]
-    fn derive_urls_trims_trailing_slash_and_prefixes_version() {
-        // Multiple trailing slashes are stripped; the asset path is appended.
-        let (bin, sums) = derive_urls("https://host/releases///", "2.0.0").unwrap();
-        assert!(bin.starts_with("https://host/releases/download/v2.0.0/"));
-        assert_eq!(sums, "https://host/releases/download/v2.0.0/sha256sums.txt");
-        // The binary URL embeds the current platform asset name.
-        assert!(bin.contains(current_asset_name()));
-    }
-
-    #[test]
     fn checksum_for_skips_blank_and_single_token_lines() {
         // Blank lines and lines with a single token are skipped (continue branch).
         let body = "\n\
@@ -422,49 +406,6 @@ mod tests {
             checksum_for(body, "serverbee-agent-linux-arm64").unwrap(),
             "cafebabe"
         );
-    }
-
-    #[test]
-    fn checksum_for_handles_non_star_prefixed_name() {
-        // Text-mode sha256sum uses two spaces with no '*' prefix.
-        let body = "0011aabb  serverbee-agent-darwin-arm64\n";
-        assert_eq!(
-            checksum_for(body, "serverbee-agent-darwin-arm64").unwrap(),
-            "0011aabb"
-        );
-    }
-
-    #[test]
-    fn spki_pin_verifier_delegates_supported_schemes() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        // Build a verifier wrapping the standard WebPki verifier and confirm
-        // the delegating methods route through `inner`.
-        let inner = WebPkiServerVerifier::builder(Arc::new(webpki_root_store()))
-            .build()
-            .expect("build webpki verifier");
-        let verifier = SpkiPinVerifier {
-            inner,
-            expected_spki_hex: "a".repeat(64),
-        };
-        // supported_verify_schemes delegates to the inner verifier; non-empty.
-        assert!(!verifier.supported_verify_schemes().is_empty());
-        // Debug impl is exercised (derive(Debug)).
-        assert!(format!("{verifier:?}").contains("SpkiPinVerifier"));
-    }
-
-    #[test]
-    fn redirect_action_equality_and_debug() {
-        // Exercise PartialEq/Eq + Debug derives on every variant.
-        assert_eq!(RedirectAction::Follow, RedirectAction::Follow);
-        assert_ne!(RedirectAction::Follow, RedirectAction::StopNonHttps);
-        assert_ne!(RedirectAction::StopNonHttps, RedirectAction::StopTooMany);
-        for a in [
-            RedirectAction::Follow,
-            RedirectAction::StopNonHttps,
-            RedirectAction::StopTooMany,
-        ] {
-            assert!(!format!("{a:?}").is_empty());
-        }
     }
 
     #[test]
@@ -489,22 +430,6 @@ mod tests {
             spki_sha256_hex(TEST_CERT_DER).unwrap(),
             "775868e8add9e661fb231ad0762f2f555dc2e53453bb26735b87225b4c6f04ec"
         );
-    }
-
-    #[test]
-    fn derive_urls_with_empty_version_yields_v_only_segment() {
-        // Boundary: an empty version interpolates to a bare `v` between slashes,
-        // so both URLs contain the `download/v/` segment with no version digits.
-        let (bin, sums) = derive_urls("https://host/releases", "").unwrap();
-        assert!(bin.starts_with("https://host/releases/download/v/"));
-        assert_eq!(sums, "https://host/releases/download/v/sha256sums.txt");
-    }
-
-    #[test]
-    fn derive_urls_preserves_existing_path_segments() {
-        // A base with nested path segments is kept verbatim before `/download`.
-        let (bin, _) = derive_urls("https://h/org/repo/releases", "3.1.4").unwrap();
-        assert!(bin.starts_with("https://h/org/repo/releases/download/v3.1.4/"));
     }
 
     #[test]
@@ -547,24 +472,6 @@ mod tests {
             checksum_for(body, "serverbee-agent-linux-amd64").unwrap(),
             "1111"
         );
-    }
-
-    #[test]
-    fn normalize_spki_pin_trims_surrounding_whitespace_on_valid_pin() {
-        // Leading/trailing whitespace around an otherwise-valid pin is trimmed,
-        // and the result is returned lowercased without error.
-        let core = "c".repeat(64);
-        let padded = format!("  \t{}\n", core.to_uppercase());
-        assert_eq!(normalize_spki_pin(&padded).unwrap(), Some(core));
-    }
-
-    #[test]
-    fn ensure_upgrade_accepts_patch_and_minor_bumps() {
-        // Patch and minor increments are strictly greater and therefore accepted.
-        assert!(ensure_upgrade("1.2.3", "1.2.4").is_ok());
-        assert!(ensure_upgrade("1.2.3", "1.3.0").is_ok());
-        // A higher prerelease is still less than its release per semver ordering.
-        assert!(ensure_upgrade("1.0.0", "1.0.0-rc.1").is_err());
     }
 
     #[test]

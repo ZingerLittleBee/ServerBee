@@ -47,11 +47,7 @@ function lockHeight(fineH: number): LayoutConstraint {
   }
 }
 
-export interface SnapContext {
-  containerWidth: number
-}
-
-export function snapOnRelease(item: LayoutItem, strategy: SizingStrategy, _ctx: SnapContext): SnapPatch {
+export function snapOnRelease(item: LayoutItem, strategy: SizingStrategy): SnapPatch {
   switch (strategy.kind) {
     case 'aspect-square': {
       const tier = nearestTier(item.w, strategy.tiers)

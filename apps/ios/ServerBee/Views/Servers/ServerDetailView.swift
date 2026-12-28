@@ -27,12 +27,6 @@ struct ServerDetailView: View {
     @State private var hasAutoPresentedEdit = false
     #endif
 
-    /// Allow constructing from a known live status (list navigation) or just an
-    /// id (deep link / push).
-    init(server: ServerStatus) {
-        self.serverId = server.id
-    }
-
     init(serverId: String) {
         self.serverId = serverId
     }
@@ -197,7 +191,7 @@ struct ServerDetailView: View {
         case .traffic:
             ServerTrafficSection(serverId: serverId, config: viewModel.config)
         case .network:
-            ServerNetworkSection(serverId: serverId, isAdmin: isAdmin)
+            ServerNetworkSection(serverId: serverId)
         case .security:
             ServerSecuritySection(serverId: serverId)
         case .ipQuality:
@@ -205,7 +199,7 @@ struct ServerDetailView: View {
         case .docker:
             ServerDockerSection(serverId: serverId, isAdmin: isAdmin)
         case .tailscale:
-            ServerTailscaleView(serverId: serverId, serverName: displayName, embedded: true)
+            ServerTailscaleView(serverId: serverId, embedded: true)
         }
     }
 }

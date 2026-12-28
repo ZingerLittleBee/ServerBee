@@ -280,27 +280,9 @@ struct TailscaleAdminConfigResponse: Codable, Equatable, Sendable {
         case authEnabled = "auth_enabled"
         case autoProvisionRole = "auto_provision_role"
     }
+}
 
-    init(
-        enabled: Bool,
-        provider: String,
-        apiBaseUrl: String,
-        tailnet: String,
-        hasApiKey: Bool,
-        preferredServerUrl: String,
-        authEnabled: Bool,
-        autoProvisionRole: String
-    ) {
-        self.enabled = enabled
-        self.provider = provider
-        self.apiBaseUrl = apiBaseUrl
-        self.tailnet = tailnet
-        self.hasApiKey = hasApiKey
-        self.preferredServerUrl = preferredServerUrl
-        self.authEnabled = authEnabled
-        self.autoProvisionRole = autoProvisionRole
-    }
-
+extension TailscaleAdminConfigResponse {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         enabled = try container.decode(Bool.self, forKey: .enabled)

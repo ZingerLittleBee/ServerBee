@@ -1,4 +1,4 @@
-import { useReducer } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -33,16 +33,6 @@ interface ScheduledTaskFormState {
   timeout: number
 }
 
-type ScheduledTaskFormAction =
-  | { type: 'setCommand'; value: string }
-  | { type: 'setCronExpression'; error: string; value: string }
-  | { type: 'setName'; value: string }
-  | { type: 'setRetryCount'; value: number }
-  | { type: 'setRetryInterval'; value: number }
-  | { type: 'setSelectedServerIds'; value: string[] }
-  | { type: 'setTimeout'; value: number }
-  | { type: 'toggleServer'; id: string }
-
 function scheduledTaskFormFromTask(task?: ScheduledTask | null): ScheduledTaskFormState {
   return {
     command: task?.command ?? '',
@@ -56,40 +46,10 @@ function scheduledTaskFormFromTask(task?: ScheduledTask | null): ScheduledTaskFo
   }
 }
 
-function scheduledTaskFormReducer(
-  state: ScheduledTaskFormState,
-  action: ScheduledTaskFormAction
-): ScheduledTaskFormState {
-  switch (action.type) {
-    case 'setCommand':
-      return { ...state, command: action.value }
-    case 'setCronExpression':
-      return { ...state, cronError: action.error, cronExpression: action.value }
-    case 'setName':
-      return { ...state, name: action.value }
-    case 'setRetryCount':
-      return { ...state, retryCount: action.value }
-    case 'setRetryInterval':
-      return { ...state, retryInterval: action.value }
-    case 'setSelectedServerIds':
-      return { ...state, selectedServerIds: action.value }
-    case 'setTimeout':
-      return { ...state, timeout: action.value }
-    case 'toggleServer':
-      return {
-        ...state,
-        selectedServerIds: state.selectedServerIds.includes(action.id)
-          ? state.selectedServerIds.filter((serverId) => serverId !== action.id)
-          : [...state.selectedServerIds, action.id]
-      }
-    default:
-      return state
-  }
-}
-
 export function ScheduledTaskDialog({ onClose, task }: Props) {
   const { t } = useTranslation(['settings', 'common'])
-  const [state, dispatch] = useReducer(scheduledTaskFormReducer, task, scheduledTaskFormFromTask)
+  const [state, setState] = useState<ScheduledTaskFormState>(() => scheduledTaskFormFromTask(task))
+  const patch = (value: Partial<ScheduledTaskFormState>) => setState((prev) => ({ ...prev, ...value }))
 
   const { data: servers } = useServerList()
 
@@ -136,7 +96,12 @@ export function ScheduledTaskDialog({ onClose, task }: Props) {
   }
 
   const toggleServer = (id: string) => {
-    dispatch({ type: 'toggleServer', id })
+    setState((prev) => ({
+      ...prev,
+      selectedServerIds: prev.selectedServerIds.includes(id)
+        ? prev.selectedServerIds.filter((serverId) => serverId !== id)
+        : [...prev.selectedServerIds, id]
+    }))
   }
 
   const selectAll = () => {
@@ -146,22 +111,22 @@ export function ScheduledTaskDialog({ onClose, task }: Props) {
     const execEnabled = servers.filter((server) =>
       getEffectiveCapabilityEnabled(server.effective_capabilities, server.capabilities, CAP_EXEC)
     )
-    dispatch({
-      type: 'setSelectedServerIds',
-      value: state.selectedServerIds.length === execEnabled.length ? [] : execEnabled.map((server) => server.id)
+    patch({
+      selectedServerIds:
+        state.selectedServerIds.length === execEnabled.length ? [] : execEnabled.map((server) => server.id)
     })
   }
 
   const handleCronChange = (value: string) => {
-    let error = ''
+    let cronError = ''
     if (value.trim()) {
       // Basic validation: must have 5-7 space-separated parts
       const parts = value.trim().split(CRON_SPLIT_RE)
       if (parts.length < 5 || parts.length > 7) {
-        error = t('tasks.scheduled.invalid_cron', { defaultValue: 'Invalid cron expression' })
+        cronError = t('tasks.scheduled.invalid_cron', { defaultValue: 'Invalid cron expression' })
       }
     }
-    dispatch({ type: 'setCronExpression', value, error })
+    patch({ cronExpression: value, cronError })
   }
 
   const isPending = createMutation.isPending || updateMutation.isPending
@@ -182,7 +147,7 @@ export function ScheduledTaskDialog({ onClose, task }: Props) {
             </label>
             <Input
               id="task-name"
-              onChange={(e) => dispatch({ type: 'setName', value: e.target.value })}
+              onChange={(e) => patch({ name: e.target.value })}
               placeholder={t('tasks.scheduled.name_placeholder', { defaultValue: 'e.g. Daily Backup' })}
               required
               value={state.name}
@@ -216,7 +181,7 @@ export function ScheduledTaskDialog({ onClose, task }: Props) {
             <textarea
               className="w-full rounded-md border bg-background px-3 py-2 font-mono text-sm"
               id="task-command"
-              onChange={(e) => dispatch({ type: 'setCommand', value: e.target.value })}
+              onChange={(e) => patch({ command: e.target.value })}
               placeholder={t('tasks.command_placeholder')}
               required
               rows={3}
@@ -232,7 +197,7 @@ export function ScheduledTaskDialog({ onClose, task }: Props) {
               <Input
                 id="task-timeout"
                 min={1}
-                onChange={(e) => dispatch({ type: 'setTimeout', value: Number.parseInt(e.target.value, 10) || 300 })}
+                onChange={(e) => patch({ timeout: Number.parseInt(e.target.value, 10) || 300 })}
                 type="number"
                 value={state.timeout}
               />
@@ -245,7 +210,7 @@ export function ScheduledTaskDialog({ onClose, task }: Props) {
                 id="task-retry"
                 max={10}
                 min={0}
-                onChange={(e) => dispatch({ type: 'setRetryCount', value: Number.parseInt(e.target.value, 10) || 0 })}
+                onChange={(e) => patch({ retryCount: Number.parseInt(e.target.value, 10) || 0 })}
                 type="number"
                 value={state.retryCount}
               />
@@ -258,9 +223,7 @@ export function ScheduledTaskDialog({ onClose, task }: Props) {
                 <Input
                   id="task-retry-interval"
                   min={1}
-                  onChange={(e) =>
-                    dispatch({ type: 'setRetryInterval', value: Number.parseInt(e.target.value, 10) || 60 })
-                  }
+                  onChange={(e) => patch({ retryInterval: Number.parseInt(e.target.value, 10) || 60 })}
                   type="number"
                   value={state.retryInterval}
                 />

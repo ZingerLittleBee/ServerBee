@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import { AlertTriangle, Server, Wifi } from 'lucide-react'
+import { AlertTriangle, Search, Server, Wifi } from 'lucide-react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Input } from '@/components/ui/input'
@@ -263,18 +263,10 @@ export function NetworkOverviewContent({
 
       <div className="mb-4">
         <div className="relative">
-          <svg
+          <Search
             aria-hidden="true"
             className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
-            fill="none"
-            focusable="false"
-            stroke="currentColor"
-            strokeWidth={2}
-            viewBox="0 0 24 24"
-          >
-            <circle cx={11} cy={11} r={8} />
-            <path d="m21 21-4.35-4.35" />
-          </svg>
+          />
           <Input
             aria-label={t('servers:search_placeholder')}
             autoComplete="off"

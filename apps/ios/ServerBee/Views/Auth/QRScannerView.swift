@@ -30,16 +30,6 @@ final class QRScannerViewController: UIViewController, @preconcurrency AVCapture
     private var previewLayer: AVCaptureVideoPreviewLayer?
     private var hasScanned = false
 
-    /// Permission state reflected by the UI. Updated on the main actor so the
-    /// view controller can swap to a "denied" panel.
-    enum PermissionState: Equatable {
-        case unknown
-        case authorized
-        case denied
-    }
-
-    private(set) var permissionState: PermissionState = .unknown
-
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
@@ -54,7 +44,7 @@ final class QRScannerViewController: UIViewController, @preconcurrency AVCapture
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        stopSession()
+        capture.stop()
     }
 
     // MARK: - Permission + start
@@ -62,26 +52,21 @@ final class QRScannerViewController: UIViewController, @preconcurrency AVCapture
     private func requestCameraAndStart() {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
-            permissionState = .authorized
             configureAndStartSession()
         case .notDetermined:
             AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
                 DispatchQueue.main.async {
                     guard let self else { return }
                     if granted {
-                        self.permissionState = .authorized
                         self.configureAndStartSession()
                     } else {
-                        self.permissionState = .denied
                         self.showPermissionDeniedUI()
                     }
                 }
             }
         case .denied, .restricted:
-            permissionState = .denied
             showPermissionDeniedUI()
         @unknown default:
-            permissionState = .denied
             showPermissionDeniedUI()
         }
     }
@@ -103,10 +88,6 @@ final class QRScannerViewController: UIViewController, @preconcurrency AVCapture
                 self?.showError(message)
             }
         )
-    }
-
-    private func stopSession() {
-        capture.stop()
     }
 
     // MARK: - Dismiss
@@ -150,7 +131,7 @@ final class QRScannerViewController: UIViewController, @preconcurrency AVCapture
         guard let payload = PairingQRCode.decode(stringValue) else { return }
 
         hasScanned = true
-        stopSession()
+        capture.stop()
 
         AudioServicesPlaySystemSound(SystemSoundID(kSystemSoundID_Vibrate))
         onScanned?(payload.serverUrl, payload.code)

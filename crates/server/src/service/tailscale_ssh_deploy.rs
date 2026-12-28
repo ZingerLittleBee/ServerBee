@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -566,11 +566,6 @@ impl TailscaleSshDeployService {
                 )
             })?;
         let server_url = validate_preferred_server_url(&server_url_raw)?;
-        if server_url.is_empty() {
-            return Err(AppError::Validation(
-                "Server Tailnet URL is required for remote deployment".to_string(),
-            ));
-        }
 
         let peer = find_peer_by_device_id(&local_status.peer, &device_id).ok_or_else(|| {
             AppError::Validation(format!(
@@ -907,7 +902,6 @@ struct TailscaleSshHandler {
     allowed_check_origins: Arc<Vec<AllowedCheckOrigin>>,
     host_key_verified: Arc<AtomicBool>,
     host_key_mismatch: Arc<AtomicBool>,
-    check_url_seen: Arc<StdMutex<Option<String>>>,
     job: Arc<JobEntry>,
 }
 
@@ -967,9 +961,6 @@ impl client::Handler for TailscaleSshHandler {
             }
         }
         if let Some(url) = extract_auth_check_url(banner, &self.allowed_check_origins) {
-            if let Ok(mut slot) = self.check_url_seen.lock() {
-                *slot = Some(url.clone());
-            }
             self.job
                 .transition(SshDeployStatus::AwaitingCheck, Some(url))
                 .await;
@@ -1032,14 +1023,12 @@ async fn run_deploy_worker(mut ctx: DeployWorkerContext) {
 
     let host_key_verified = Arc::new(AtomicBool::new(false));
     let host_key_mismatch = Arc::new(AtomicBool::new(false));
-    let check_url_seen = Arc::new(StdMutex::new(None));
 
     let handler = TailscaleSshHandler {
         allowed_host_keys: Arc::clone(&ctx.allowed_host_keys),
         allowed_check_origins: Arc::clone(&ctx.allowed_check_origins),
         host_key_verified: Arc::clone(&host_key_verified),
         host_key_mismatch: Arc::clone(&host_key_mismatch),
-        check_url_seen: Arc::clone(&check_url_seen),
         job: Arc::clone(&ctx.job),
     };
 

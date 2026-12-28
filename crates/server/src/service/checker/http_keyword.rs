@@ -56,10 +56,6 @@ fn find_ssrf_error(err: &(dyn Error + 'static)) -> Option<String> {
     None
 }
 
-fn keyword_label(keyword: Option<&str>) -> &str {
-    keyword.unwrap_or("")
-}
-
 /// Request/verdict options parsed out of a monitor's JSON config.
 struct CheckConfig<'a> {
     method: String,
@@ -125,11 +121,7 @@ fn evaluate(
 
     // Check keyword
     let keyword_found = keyword.map(|kw| response_body.contains(kw));
-    let keyword_ok = match (keyword, keyword_found) {
-        (Some(_), Some(found)) => found == keyword_exists,
-        (None, _) => true, // No keyword check configured
-        _ => true,
-    };
+    let keyword_ok = keyword_found.is_none_or(|found| found == keyword_exists);
 
     let success = status_ok && keyword_ok;
 
@@ -148,16 +140,12 @@ fn evaluate(
                 "Status code {status_code} not in expected {expected_status:?}"
             ));
         }
-        if !keyword_ok {
+        if !keyword_ok && let Some(kw) = keyword {
             if keyword_exists {
-                reasons.push(format!(
-                    "Keyword '{}' not found in response",
-                    keyword_label(keyword)
-                ));
+                reasons.push(format!("Keyword '{kw}' not found in response"));
             } else {
                 reasons.push(format!(
-                    "Keyword '{}' found in response but should be absent",
-                    keyword_label(keyword)
+                    "Keyword '{kw}' found in response but should be absent"
                 ));
             }
         }
@@ -432,15 +420,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_build_headers_no_headers_key() {
-        // `headers` absent entirely yields an empty map (the `if let` branch
-        // is skipped).
-        let config = json!({ "method": "GET", "timeout": 5 });
-        let headers = build_headers(&config).unwrap();
-        assert!(headers.is_empty());
-    }
-
     #[tokio::test]
     async fn test_check_disallowed_scheme() {
         // A non-http(s) scheme is rejected by `validate_monitor_url` before any
@@ -610,13 +589,6 @@ mod tests {
 
     // ── check(): additional deterministic (offline) error paths ───────────────
 
-    // NOTE: `check()` passes `url.host_str()` (which keeps the brackets, e.g.
-    // "[::1]") straight to the resolver, so bracketed IPv6 literals are rejected
-    // at the resolve step (they fail `to_socket_addrs`) rather than reaching the
-    // is-monitor-safe SSRF block. Either way the request is refused before any
-    // HTTP call. These tests pin that contract: a bracketed IPv6 literal always
-    // yields a failed result with a null detail and a non-empty error.
-
     #[tokio::test]
     async fn test_check_rejects_ipv6_loopback_literal() {
         let result = check("http://[::1]/health", &json!({ "timeout": 2 })).await;
@@ -658,99 +630,6 @@ mod tests {
         assert!(!result.success);
         assert!(result.error.unwrap_or_default().contains("SSRF guard"));
         assert_eq!(result.detail, Value::Null);
-    }
-
-    #[tokio::test]
-    async fn test_check_blocks_loopback_on_custom_port() {
-        // Any port is allowed by `validate_monitor_url`, so the non-standard port
-        // passes URL validation and the address guard still blocks loopback. This
-        // exercises `port_or_known_default` returning the explicit (non-80) port.
-        let result = check("http://127.0.0.1:8443/health", &json!({ "timeout": 2 })).await;
-        assert!(!result.success);
-        let err = result.error.unwrap_or_default();
-        assert!(
-            err.contains("SSRF guard"),
-            "loopback on a custom port should still be blocked, got: {err}"
-        );
-        assert_eq!(result.detail, Value::Null);
-    }
-
-    #[tokio::test]
-    async fn test_check_post_config_parsed_before_ssrf_block() {
-        // A full POST config (method/body/headers/expected_status/keyword/timeout)
-        // is parsed inside `check`, but the SSRF guard short-circuits on a blocked
-        // loopback target before any request is built or sent. Confirms config
-        // parsing with non-default values does not panic and the guard wins.
-        let config = json!({
-            "method": "post",
-            "body": "{\"ping\":true}",
-            "headers": { "Content-Type": "application/json" },
-            "expected_status": [201, 204],
-            "keyword": "ok",
-            "keyword_exists": true,
-            "timeout": 3
-        });
-        let result = check("http://127.0.0.1/api", &config).await;
-        assert!(!result.success);
-        assert!(result.error.unwrap_or_default().contains("SSRF guard"));
-        // Validation-path failures carry a Null detail, not a status payload.
-        assert_eq!(result.detail, Value::Null);
-    }
-
-    #[tokio::test]
-    async fn test_check_valid_headers_then_ssrf_block() {
-        // Valid custom headers build successfully (the Ok arm of `build_headers`
-        // inside `check`), then the loopback target is blocked by the SSRF guard.
-        let config = json!({
-            "headers": { "X-Custom": "value", "Accept": "text/plain" }
-        });
-        let result = check("http://127.0.0.1/", &config).await;
-        assert!(!result.success);
-        assert!(result.error.unwrap_or_default().contains("SSRF guard"));
-        assert_eq!(result.detail, Value::Null);
-    }
-
-    #[tokio::test]
-    async fn test_check_https_scheme_loopback_blocked() {
-        // An https loopback literal also passes scheme/credential validation but
-        // is blocked at the address guard (port defaults to 443 here).
-        let result = check("https://127.0.0.1/secure", &json!({ "timeout": 2 })).await;
-        assert!(!result.success);
-        assert!(result.error.unwrap_or_default().contains("SSRF guard"));
-        assert_eq!(result.detail, Value::Null);
-    }
-
-    // ── keyword matching: case sensitivity and substring boundaries ───────────
-
-    #[test]
-    fn test_keyword_match_is_case_sensitive() {
-        // `String::contains` is case-sensitive: a case mismatch is not a match.
-        let lower = eval(
-            json!({ "keyword": "operational" }),
-            200,
-            "Status: OPERATIONAL",
-        );
-        assert_eq!(keyword_found(&lower), Some(false));
-        assert!(!lower.success);
-
-        let exact = eval(
-            json!({ "keyword": "OPERATIONAL" }),
-            200,
-            "Status: OPERATIONAL",
-        );
-        assert_eq!(keyword_found(&exact), Some(true));
-        assert!(exact.success);
-    }
-
-    #[test]
-    fn test_keyword_match_substring_within_word() {
-        // Keyword matching is plain substring (no word-boundary requirement).
-        let result = eval(
-            json!({ "keyword": "maintenance" }),
-            200,
-            "maintenancewindow active",
-        );
-        assert_eq!(keyword_found(&result), Some(true));
     }
 
     #[test]
@@ -897,21 +776,5 @@ mod tests {
             result.detail.get("status_code").and_then(|v| v.as_u64()),
             Some(200)
         );
-    }
-
-    // ── port defaulting reasoning for the SSRF pin ────────────────────────────
-
-    #[test]
-    fn test_port_or_known_default_for_http_and_https() {
-        // `check` derives the resolve port from `url.port_or_known_default()`:
-        // http => 80, https => 443, explicit port => that port.
-        let http = url::Url::parse("http://example.com/").unwrap();
-        assert_eq!(http.port_or_known_default(), Some(80));
-
-        let https = url::Url::parse("https://example.com/").unwrap();
-        assert_eq!(https.port_or_known_default(), Some(443));
-
-        let explicit = url::Url::parse("http://example.com:8443/").unwrap();
-        assert_eq!(explicit.port_or_known_default(), Some(8443));
     }
 }

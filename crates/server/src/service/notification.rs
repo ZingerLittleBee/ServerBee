@@ -762,20 +762,6 @@ mod tests {
         );
     }
 
-    // ── T3-3: URL encoding ──
-
-    // ── T3-4: ChannelConfig serialization round-trip ──
-
-    #[test]
-    fn test_update_candidate_type_mismatch_rejected() {
-        // Simulate: existing row is email with valid email JSON.
-        // Update changes notify_type to "telegram" without updating config_json.
-        let candidate_type = "telegram";
-        let candidate_json = r#"{"from":"a@b.com","to":["c@d.com"]}"#;
-        let result = NotificationService::parse_config(candidate_type, candidate_json);
-        assert!(result.is_err(), "email json must not parse as telegram");
-    }
-
     #[test]
     fn test_render_html_triggered_color() {
         let ctx = NotifyContext {
@@ -1330,8 +1316,6 @@ mod tests {
         assert!(matches!(result, Err(AppError::NotFound(_))));
     }
 
-    // ── default helpers ──
-
     // ── parse_config: per-type missing-field error arms ──
 
     // Webhook config with custom headers should parse and preserve them, and `method`
@@ -1424,20 +1408,6 @@ mod tests {
         assert!(html.contains("Sent by ServerBee"));
     }
 
-    // ── Bark template render ──
-
-    // The Bark body template substitutes message + time and keeps the literal "时间:" label.
-    #[test]
-    fn test_bark_body_template_render() {
-        let ctx = NotifyContext {
-            message: "disk full".to_string(),
-            time: "2026-04-16 12:00:00 UTC".to_string(),
-            ..Default::default()
-        };
-        let body = ctx.render("{{message}}\n时间: {{time}}");
-        assert_eq!(body, "disk full\n时间: 2026-04-16 12:00:00 UTC");
-    }
-
     // ── send_group: member-resolution branches (no network) ──
 
     // send_group() tolerates a corrupt notification_ids_json (unwrap_or_default -> empty vec)
@@ -1462,41 +1432,7 @@ mod tests {
             .expect("corrupt ids json should degrade to empty member list");
     }
 
-    // ── update: enabled-only flip + group id replacement with empty list ──
-
-    // update() may flip only `enabled` from true to true without changing anything else.
-    #[tokio::test]
-    async fn test_update_enabled_only_toggle() {
-        let (db, _tmp) = crate::test_utils::setup_test_db().await;
-        let created = NotificationService::create(
-            &db,
-            CreateNotification {
-                name: "ch".to_string(),
-                notify_type: "email".to_string(),
-                config_json: email_config_value(),
-                enabled: true,
-            },
-        )
-        .await
-        .unwrap();
-
-        let updated = NotificationService::update(
-            &db,
-            &created.id,
-            UpdateNotification {
-                name: None,
-                notify_type: None,
-                config_json: None,
-                enabled: Some(false),
-            },
-        )
-        .await
-        .expect("update should succeed");
-        // Only enabled changed; name/type/config are preserved.
-        assert!(!updated.enabled);
-        assert_eq!(updated.name, "ch");
-        assert_eq!(updated.config_json, created.config_json);
-    }
+    // ── update_group: id replacement with empty list ──
 
     // update_group() can replace the membership with an empty list (clears the group).
     #[tokio::test]

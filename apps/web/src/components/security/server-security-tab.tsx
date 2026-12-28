@@ -23,15 +23,10 @@ export function ServerSecurityTab({ serverId }: Props) {
 
   const eventsQuery = useSecurityEvents({ server_id: serverId, limit: 50 })
 
-  const events = useMemo(() => {
-    const out: SecurityEventDto[] = []
-    for (const page of eventsQuery.data?.pages ?? []) {
-      for (const item of page.items) {
-        out.push(item)
-      }
-    }
-    return out.slice(0, 50)
-  }, [eventsQuery.data])
+  const events = useMemo(
+    () => (eventsQuery.data?.pages.flatMap((page) => page.items) ?? []).slice(0, 50),
+    [eventsQuery.data]
+  )
 
   return (
     <div className="space-y-3">

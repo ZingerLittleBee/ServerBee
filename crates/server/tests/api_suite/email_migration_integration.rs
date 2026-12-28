@@ -139,4 +139,3 @@ async fn disables_unconvertable_email_row() {
         "broken email (needs reconfiguration)"
     );
 }
-

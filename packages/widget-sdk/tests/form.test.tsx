@@ -40,13 +40,22 @@ describe('renderConfigForm', () => {
   it('renders a select for z.enum()', () => {
     const schema = z.object({ mode: z.enum(['a', 'b'] as const).describe('Mode') })
     render(<Wrapper initial={{ mode: 'a' }} schema={schema} />)
-    expect(screen.getByLabelText('Mode')).toBeTruthy()
+    const select = screen.getByLabelText('Mode') as HTMLSelectElement
+    expect(select.tagName).toBe('SELECT')
+    expect(select.value).toBe('a')
+    expect(Array.from(select.options, (o) => o.value)).toEqual(['a', 'b'])
   })
 
   it('renders a server picker for z.serverId()', () => {
     const schema = z.object({ srv: z.serverId().describe('Server') })
     render(<Wrapper initial={{ srv: 's1' }} schema={schema} />)
-    expect(screen.getByLabelText('Server')).toBeTruthy()
+    const select = screen.getByLabelText('Server') as HTMLSelectElement
+    expect(select.tagName).toBe('SELECT')
+    expect(select.value).toBe('s1')
+    expect(Array.from(select.options, (o) => [o.value, o.textContent])).toEqual([
+      ['', '— choose —'],
+      ['s1', 'One']
+    ])
   })
 
   it('renders a metric path text+datalist for z.metricPath()', () => {

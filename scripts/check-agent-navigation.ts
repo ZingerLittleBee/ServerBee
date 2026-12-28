@@ -1,4 +1,4 @@
-import { open, readFile, stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -9,9 +9,6 @@ const NAVIGATION_DOCUMENTS = [
   'tests/network-quality.md'
 ] as const
 
-const HISTORICAL_DOCUMENTS = [] as const
-
-const HISTORICAL_MARKER = '<!-- agent-navigation: historical -->'
 const MARKDOWN_LINK = /\[[^\]]*\]\((?:<([^>]+)>|([^\s)]+))(?:\s+["'][^"']*["'])?\)/g
 const INLINE_CODE = /`([^`\n]+)`/g
 const EXTERNAL_TARGET = /^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i
@@ -24,7 +21,6 @@ const NON_LITERAL_PATH = /[*<>]/
 
 interface NavigationCheckOptions {
   documents?: readonly string[]
-  historicalDocuments?: readonly string[]
 }
 
 function expandPaths(path: string): string[] {
@@ -116,31 +112,12 @@ async function validateDocument(repository: string, file: string): Promise<strin
   return issues
 }
 
-async function validateHistory(repository: string, file: string): Promise<string[]> {
-  try {
-    const handle = await open(resolve(repository, file), 'r')
-    try {
-      const buffer = Buffer.alloc(4096)
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
-      const header = buffer.subarray(0, bytesRead).toString('utf8').split('\n').slice(0, 20).join('\n')
-      return header.includes(HISTORICAL_MARKER) ? [] : [`${file}: add the historical marker near the document title`]
-    } finally {
-      await handle.close()
-    }
-  } catch {
-    return [`${file}: historical document is missing or unreadable`]
-  }
-}
-
 export async function checkAgentNavigation(
   repository: string,
-  { documents = NAVIGATION_DOCUMENTS, historicalDocuments = HISTORICAL_DOCUMENTS }: NavigationCheckOptions = {}
+  { documents = NAVIGATION_DOCUMENTS }: NavigationCheckOptions = {}
 ): Promise<string[]> {
   const root = resolve(repository)
-  const results = await Promise.all([
-    ...documents.map((file) => validateDocument(root, file)),
-    ...historicalDocuments.map((file) => validateHistory(root, file))
-  ])
+  const results = await Promise.all(documents.map((file) => validateDocument(root, file)))
   return [...new Set(results.flat())].sort()
 }
 
@@ -153,6 +130,6 @@ if (import.meta.main) {
     }
     process.exitCode = 1
   } else {
-    console.log('Agent navigation paths and historical markers are valid.')
+    console.log('Agent navigation paths are valid.')
   }
 }

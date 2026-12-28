@@ -54,12 +54,6 @@ final class SecurityModelsDecodingTests: XCTestCase {
         XCTAssertNil(ev.summary)
     }
 
-    func test_stats_decodes() throws {
-        let buckets = try decode([StatsBucket].self,
-            "[{\"key\":\"ssh_brute_force\",\"count\":2446},{\"key\":\"ssh_login\",\"count\":352}]")
-        XCTAssertEqual(buckets.first?.count, 2446)
-    }
-
     // MARK: - WS broadcast → display model
 
     func test_securityEventBroadcast_mapsToDisplayEvent() throws {
@@ -102,13 +96,6 @@ final class SecurityModelsDecodingTests: XCTestCase {
         }
         XCTAssertEqual(b.eventId, "e2")
         XCTAssertEqual(b.event.severity, "info")
-    }
-
-    func test_browserMessage_unknownType_decodesToUnknown() throws {
-        let msg = try decode(BrowserMessage.self, "{ \"type\": \"ip_quality_update\", \"foo\": 1 }")
-        guard case .unknown = msg else {
-            return XCTFail("expected .unknown, got \(msg)")
-        }
     }
 
     // MARK: - Feed store

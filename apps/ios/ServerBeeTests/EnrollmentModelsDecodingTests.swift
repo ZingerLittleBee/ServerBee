@@ -42,12 +42,6 @@ final class EnrollmentModelsDecodingTests: XCTestCase {
         XCTAssertTrue(json.contains("\"group_id\":\"grp-1\""))
     }
 
-    func test_createServerRequest_omitsNilGroupId() throws {
-        let json = try encode(CreateServerRequest(onboardingRequestId: "request-2", name: "edge-02", groupId: nil))
-        XCTAssertTrue(json.contains("\"name\":\"edge-02\""))
-        XCTAssertFalse(json.contains("group_id"))
-    }
-
     // MARK: - Agent Authority
 
     func test_enrollmentOnlyResponse_decodes() throws {
@@ -124,10 +118,6 @@ final class EnrollmentModelsDecodingTests: XCTestCase {
     }
 
     // MARK: - Upgrade
-
-    func test_upgradeRequest_encodes() throws {
-        XCTAssertTrue(try encode(UpgradeRequest(version: "1.0.0-alpha.6")).contains("\"version\":\"1.0.0-alpha.6\""))
-    }
 
     func test_latestAgentVersion_decodes() throws {
         let json = """

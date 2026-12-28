@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Ban, KeyRound, ShieldAlert, UserCheck } from 'lucide-react'
-import { useReducer } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -106,8 +106,6 @@ interface PresetDialogState extends SecurityFormState {
   open: boolean
 }
 
-type PresetDialogAction = { type: 'patch'; value: Partial<PresetDialogState> } | { type: 'setOpen'; value: boolean }
-
 function presetDialogInitialState(preset: PresetDef): PresetDialogState {
   return {
     autoBlock: AUTO_BLOCK_KINDS.includes(preset.kind),
@@ -119,17 +117,6 @@ function presetDialogInitialState(preset: PresetDef): PresetDialogState {
     minFailedCount: '20',
     name: preset.defaultName,
     open: false
-  }
-}
-
-function presetDialogReducer(state: PresetDialogState, action: PresetDialogAction): PresetDialogState {
-  switch (action.type) {
-    case 'patch':
-      return { ...state, ...action.value }
-    case 'setOpen':
-      return { ...state, open: action.value }
-    default:
-      return state
   }
 }
 
@@ -218,7 +205,8 @@ function PresetCard({ preset }: { preset: PresetDef }) {
 
 function PresetDialog({ preset }: { preset: PresetDef }) {
   const { t } = useTranslation('security')
-  const [state, dispatch] = useReducer(presetDialogReducer, preset, presetDialogInitialState)
+  const [state, setState] = useState<PresetDialogState>(() => presetDialogInitialState(preset))
+  const patch = (value: Partial<PresetDialogState>) => setState((prev) => ({ ...prev, ...value }))
   const supportsAutoBlock = AUTO_BLOCK_KINDS.includes(preset.kind)
 
   const queryClient = useQueryClient()
@@ -234,7 +222,7 @@ function PresetDialog({ preset }: { preset: PresetDef }) {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['alert-rules'] }).catch(() => undefined)
       toast.success(t('preset.created', { defaultValue: 'Alert rule created' }))
-      dispatch({ type: 'setOpen', value: false })
+      patch({ open: false })
     },
     onError: (err) =>
       toast.error(err instanceof Error ? err.message : t('preset.create_failed', { defaultValue: 'Create failed' }))
@@ -263,7 +251,7 @@ function PresetDialog({ preset }: { preset: PresetDef }) {
   }
 
   return (
-    <Dialog onOpenChange={(open) => dispatch({ type: 'setOpen', value: open })} open={state.open}>
+    <Dialog onOpenChange={(open) => patch({ open })} open={state.open}>
       <DialogTrigger
         render={
           <Button size="sm" variant="outline">
@@ -284,7 +272,7 @@ function PresetDialog({ preset }: { preset: PresetDef }) {
             </Label>
             <Input
               id={`preset-name-${preset.kind}`}
-              onChange={(e) => dispatch({ type: 'patch', value: { name: e.target.value } })}
+              onChange={(e) => patch({ name: e.target.value })}
               placeholder={preset.defaultName}
               value={state.name}
             />
@@ -299,7 +287,7 @@ function PresetDialog({ preset }: { preset: PresetDef }) {
                 '': t('preset.field_group_none', { defaultValue: 'None' }),
                 ...Object.fromEntries((groups ?? []).map((g) => [g.id, g.name]))
               }}
-              onValueChange={(value) => dispatch({ type: 'patch', value: { groupId: value ?? '' } })}
+              onValueChange={(value) => patch({ groupId: value ?? '' })}
               value={state.groupId}
             >
               <SelectTrigger id={`preset-group-${preset.kind}`}>
@@ -324,7 +312,7 @@ function PresetDialog({ preset }: { preset: PresetDef }) {
               <Input
                 id={`preset-min-failed-${preset.kind}`}
                 inputMode="numeric"
-                onChange={(e) => dispatch({ type: 'patch', value: { minFailedCount: e.target.value } })}
+                onChange={(e) => patch({ minFailedCount: e.target.value })}
                 value={state.minFailedCount}
               />
             </div>
@@ -338,7 +326,7 @@ function PresetDialog({ preset }: { preset: PresetDef }) {
               <Input
                 id={`preset-min-ports-${preset.kind}`}
                 inputMode="numeric"
-                onChange={(e) => dispatch({ type: 'patch', value: { minDistinctPorts: e.target.value } })}
+                onChange={(e) => patch({ minDistinctPorts: e.target.value })}
                 value={state.minDistinctPorts}
               />
             </div>
@@ -352,7 +340,7 @@ function PresetDialog({ preset }: { preset: PresetDef }) {
                 </Label>
                 <Input
                   id={`preset-exclude-users-${preset.kind}`}
-                  onChange={(e) => dispatch({ type: 'patch', value: { excludeUsers: e.target.value } })}
+                  onChange={(e) => patch({ excludeUsers: e.target.value })}
                   placeholder="nagios, backup"
                   value={state.excludeUsers}
                 />
@@ -363,7 +351,7 @@ function PresetDialog({ preset }: { preset: PresetDef }) {
                 </Label>
                 <Input
                   id={`preset-exclude-cidrs-${preset.kind}`}
-                  onChange={(e) => dispatch({ type: 'patch', value: { excludeCidrs: e.target.value } })}
+                  onChange={(e) => patch({ excludeCidrs: e.target.value })}
                   placeholder="10.0.0.0/8"
                   value={state.excludeCidrs}
                 />
@@ -378,7 +366,7 @@ function PresetDialog({ preset }: { preset: PresetDef }) {
             <Input
               id={`preset-dedupe-${preset.kind}`}
               inputMode="numeric"
-              onChange={(e) => dispatch({ type: 'patch', value: { dedupe: e.target.value } })}
+              onChange={(e) => patch({ dedupe: e.target.value })}
               value={state.dedupe}
             />
           </div>
@@ -388,7 +376,7 @@ function PresetDialog({ preset }: { preset: PresetDef }) {
             <label className="flex items-center gap-2 text-sm">
               <Checkbox
                 checked={state.autoBlock}
-                onCheckedChange={(checked) => dispatch({ type: 'patch', value: { autoBlock: checked === true } })}
+                onCheckedChange={(checked) => patch({ autoBlock: checked === true })}
               />
               <span>{t('preset.field_auto_block', { defaultValue: 'Auto-block source IP on every match' })}</span>
             </label>
@@ -396,7 +384,7 @@ function PresetDialog({ preset }: { preset: PresetDef }) {
         </div>
 
         <DialogFooter>
-          <Button onClick={() => dispatch({ type: 'setOpen', value: false })} variant="outline">
+          <Button onClick={() => patch({ open: false })} variant="outline">
             {t('preset.cancel', { defaultValue: 'Cancel' })}
           </Button>
           <Button disabled={createMutation.isPending} onClick={submit}>

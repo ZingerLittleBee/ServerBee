@@ -9,9 +9,7 @@ enum AppLog {
     private static let subsystem = "app.serverbee"
 
     static let ws = Logger(subsystem: subsystem, category: "ws")
-    static let api = Logger(subsystem: subsystem, category: "api")
     static let auth = Logger(subsystem: subsystem, category: "auth")
     static let push = Logger(subsystem: subsystem, category: "push")
-    static let ui = Logger(subsystem: subsystem, category: "ui")
     static let viewModel = Logger(subsystem: subsystem, category: "viewmodel")
 }

@@ -1,10 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
-
-vi.mock('@tanstack/react-router', () => ({
-  createFileRoute: () => (config: Record<string, unknown>) => config
-}))
-
-const { buildStatusPageUpdatePayload, parseServerIds } = await import('./status-page-config-utils')
+import { describe, expect, it } from 'vitest'
+import { buildStatusPageUpdatePayload, parseServerIds } from './status-page-config-utils'
 
 describe('parseServerIds', () => {
   it('decodes a JSON-encoded string array', () => {

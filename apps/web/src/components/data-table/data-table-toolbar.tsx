@@ -5,12 +5,9 @@ import { X } from 'lucide-react'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { DataTableDateFilter } from '@/components/data-table/data-table-date-filter'
 import { DataTableFacetedFilter } from '@/components/data-table/data-table-faceted-filter'
-import { DataTableSliderFilter } from '@/components/data-table/data-table-slider-filter'
 import { DataTableViewOptions } from '@/components/data-table/data-table-view-options'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 
 interface DataTableToolbarProps<TData> extends React.ComponentProps<'div'> {
@@ -69,73 +66,17 @@ interface DataTableToolbarFilterProps<TData> {
 }
 
 function DataTableToolbarFilter<TData>({ column }: DataTableToolbarFilterProps<TData>) {
-  {
-    const columnMeta = column.columnDef.meta
-
-    const onFilterRender = React.useCallback(() => {
-      if (!columnMeta?.variant) {
-        return null
-      }
-
-      switch (columnMeta.variant) {
-        case 'text':
-          return (
-            <Input
-              className="h-8 w-full min-w-36 sm:w-40 lg:w-56"
-              onChange={(event) => column.setFilterValue(event.target.value)}
-              placeholder={columnMeta.placeholder ?? columnMeta.label}
-              value={(column.getFilterValue() as string) ?? ''}
-            />
-          )
-
-        case 'number':
-          return (
-            <div className="relative min-w-32">
-              <Input
-                className={cn('h-8 w-full', columnMeta.unit && 'pr-8')}
-                inputMode="numeric"
-                onChange={(event) => column.setFilterValue(event.target.value)}
-                placeholder={columnMeta.placeholder ?? columnMeta.label}
-                type="number"
-                value={(column.getFilterValue() as string) ?? ''}
-              />
-              {columnMeta.unit && (
-                <span className="absolute top-0 right-0 bottom-0 flex items-center rounded-r-md bg-accent px-2 text-muted-foreground text-sm">
-                  {columnMeta.unit}
-                </span>
-              )}
-            </div>
-          )
-
-        case 'range':
-          return <DataTableSliderFilter column={column} title={columnMeta.label ?? column.id} />
-
-        case 'date':
-        case 'dateRange':
-          return (
-            <DataTableDateFilter
-              column={column}
-              multiple={columnMeta.variant === 'dateRange'}
-              title={columnMeta.label ?? column.id}
-            />
-          )
-
-        case 'select':
-        case 'multiSelect':
-          return (
-            <DataTableFacetedFilter
-              column={column}
-              multiple={columnMeta.variant === 'multiSelect'}
-              options={columnMeta.options ?? []}
-              title={columnMeta.label ?? column.id}
-            />
-          )
-
-        default:
-          return null
-      }
-    }, [column, columnMeta])
-
-    return onFilterRender()
+  const columnMeta = column.columnDef.meta
+  if (columnMeta?.variant !== 'select' && columnMeta?.variant !== 'multiSelect') {
+    return null
   }
+
+  return (
+    <DataTableFacetedFilter
+      column={column}
+      multiple={columnMeta.variant === 'multiSelect'}
+      options={columnMeta.options ?? []}
+      title={columnMeta.label ?? column.id}
+    />
+  )
 }

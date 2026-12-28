@@ -1,7 +1,7 @@
 'use client'
 
 import { motion, useSpring, useTransform } from 'motion/react'
-import { type SpringConfig, useChartConfig } from '../chart-config-context'
+import { DEFAULT_CHART_CONFIG, type SpringConfig } from '../chart-config-context'
 import { chartCssVars } from '../chart-context'
 
 export interface TooltipDotProps {
@@ -15,7 +15,7 @@ export interface TooltipDotProps {
   cornerRadiusFraction?: number
   /** Half of width/height for dots; half-extent for ring squares. Default: 5 */
   size?: number
-  /** Per-chart override; falls back to `ChartConfigProvider.tooltipSpring`. */
+  /** Per-chart override; falls back to `DEFAULT_CHART_CONFIG.tooltipSpring`. */
   springConfig?: SpringConfig
   strokeColor?: string
   strokeWidth?: number
@@ -50,8 +50,7 @@ function AnimatedRingDot({
   strokeWidth: number
   springConfig?: SpringConfig
 }) {
-  const { tooltipSpring } = useChartConfig()
-  const effectiveSpring = springConfig ?? tooltipSpring
+  const effectiveSpring = springConfig ?? DEFAULT_CHART_CONFIG.tooltipSpring
   const animatedX = useSpring(x, effectiveSpring)
   const animatedY = useSpring(y, effectiveSpring)
   const side = halfExtent * 2
@@ -90,8 +89,7 @@ export function TooltipDot({
   springConfig,
   animate = true
 }: TooltipDotProps) {
-  const { tooltipSpring } = useChartConfig()
-  const effectiveSpring = springConfig ?? tooltipSpring
+  const effectiveSpring = springConfig ?? DEFAULT_CHART_CONFIG.tooltipSpring
   const animatedX = useSpring(x, effectiveSpring)
   const animatedY = useSpring(y, effectiveSpring)
 

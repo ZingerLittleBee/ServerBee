@@ -81,10 +81,6 @@ export function useMetricSeries({ records, server, metric }: Params): MetricSeri
       points.push(liveTick)
     }
 
-    if (points.length === 0) {
-      return { points, current: 0, peak: null, avg: null, oneHourDelta: null }
-    }
-
     const current = points.at(-1)?.v ?? 0
     const { peak, avg } = computePeakAndAvg(points)
     const oneHourDelta = computeOneHourDelta(points, liveTick.t, current)

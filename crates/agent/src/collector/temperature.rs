@@ -18,9 +18,3 @@ pub fn get_temperature_from_components(components: &Components) -> Option<f64> {
         Some(sum / count as f64)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    
-
-}

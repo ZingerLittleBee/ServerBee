@@ -1,8 +1,7 @@
 'use client'
 
 import { motion, useSpring } from 'motion/react'
-import { useEffect } from 'react'
-import { type SpringConfig, useChartConfig } from '../chart-config-context'
+import { DEFAULT_CHART_CONFIG, type SpringConfig } from '../chart-config-context'
 import { chartCssVars } from '../chart-context'
 import { type IndicatorFadeEdges, indicatorFadeGradientStops, resolveVerticalFadeSides } from '../indicator-fade'
 
@@ -35,7 +34,7 @@ export interface TooltipIndicatorProps {
    * Requires `columnWidth` to be set.
    */
   span?: number
-  /** Per-chart override; falls back to `ChartConfigProvider.tooltipSpring`. */
+  /** Per-chart override; falls back to `DEFAULT_CHART_CONFIG.tooltipSpring`. */
   springConfig?: SpringConfig
   /** SVG stroke dash pattern. When set, renders a dashed stroke instead of a solid fill. */
   strokeDasharray?: string
@@ -79,7 +78,6 @@ export function TooltipIndicator(props: TooltipIndicatorProps) {
 
 function TooltipIndicatorInner({
   x,
-  visible,
   height,
   width = 'line',
   span,
@@ -93,8 +91,7 @@ function TooltipIndicatorInner({
   springConfig,
   strokeDasharray
 }: TooltipIndicatorProps) {
-  const { tooltipSpring } = useChartConfig()
-  const effectiveSpring = springConfig ?? tooltipSpring
+  const effectiveSpring = springConfig ?? DEFAULT_CHART_CONFIG.tooltipSpring
 
   const pixelWidth = span !== undefined && columnWidth !== undefined ? span * columnWidth : resolveWidth(width)
 
@@ -107,12 +104,6 @@ function TooltipIndicatorInner({
     animatedX.set(rectX)
     animatedLineX.set(lineX)
   }
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: we need to jump the animatedX when the visible prop changes
-  useEffect(() => {
-    animatedX.set(rectX)
-    animatedLineX.set(lineX)
-  }, [animatedLineX, animatedX, lineX, rectX, visible])
 
   const indicatorFill = colorMid || colorEdge
   const fadeSides = resolveVerticalFadeSides(fadeEdges)

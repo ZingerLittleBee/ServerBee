@@ -234,22 +234,12 @@ export function TrafficPage() {
     return overview.toSorted((a, b) => compareServers(a, b, sortField, sortDir))
   }, [overview, sortField, sortDir])
 
-  // Stat card aggregations
-  const totalIn = useMemo(() => (overview ?? []).reduce((sum, s) => sum + s.cycle_in, 0), [overview])
-  const totalOut = useMemo(() => (overview ?? []).reduce((sum, s) => sum + s.cycle_out, 0), [overview])
-
-  const highestServer = useMemo(() => {
-    if (!overview || overview.length === 0) {
-      return '-'
-    }
-    const top = overview.reduce((max, s) => (getTotal(s) > getTotal(max) ? s : max), overview[0])
-    return top.name
-  }, [overview])
-
-  const warnCount = useMemo(
-    () => (overview ?? []).filter((s) => s.percent_used != null && s.percent_used > 80).length,
-    [overview]
-  )
+  const items = overview ?? []
+  const totalIn = items.reduce((sum, s) => sum + s.cycle_in, 0)
+  const totalOut = items.reduce((sum, s) => sum + s.cycle_out, 0)
+  const highestServer =
+    items.length === 0 ? '-' : items.reduce((max, s) => (getTotal(s) > getTotal(max) ? s : max), items[0]).name
+  const warnCount = items.filter((s) => s.percent_used != null && s.percent_used > 80).length
   const hasOverviewData = sorted.length > 0
   const hasDailyData = (dailyData?.length ?? 0) > 0
 

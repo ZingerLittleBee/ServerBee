@@ -13,7 +13,6 @@ final class AuthViewModelPairTests: XCTestCase {
         URLProtocol.registerClass(URLProtocolStub.self)
         URLProtocolStub.stubResponse = nil
         URLProtocolStub.stubError = nil
-        URLProtocolStub.stubResponseFactory = nil
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [URLProtocolStub.self]
         session = URLSession(configuration: config)
@@ -23,7 +22,6 @@ final class AuthViewModelPairTests: XCTestCase {
         URLProtocol.unregisterClass(URLProtocolStub.self)
         URLProtocolStub.stubResponse = nil
         URLProtocolStub.stubError = nil
-        URLProtocolStub.stubResponseFactory = nil
         session = nil
         AuthManager().clearAuth()
         try KeychainService.deleteThrowing(for: PrivateSessionRevocationStorage.key)
