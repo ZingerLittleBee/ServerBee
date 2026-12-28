@@ -269,5 +269,76 @@ describe('WidgetRenderer', () => {
       render(<WidgetRenderer servers={[]} widget={makeWidget('module', {}, { module_id: 'com.test.missing' })} />)
       expect(screen.getByText(NOT_INSTALLED_RE)).toBeInTheDocument()
     })
+
+    it('re-renders module widgets with updated size when grid_w or grid_h changes without remounting', () => {
+      const mountSpy = vi.fn()
+      let renderCount = 0
+      registryActions.register(
+        'com.test.fake',
+        makeFakeModule(({ size }) => {
+          renderCount += 1
+          mountSpy(size)
+          return (
+            <div data-testid="sized-module">
+              {size.w}x{size.h}
+            </div>
+          )
+        }),
+        fakeManifest
+      )
+
+      const initial = makeWidget('module', {}, { module_id: 'com.test.fake', grid_w: 4, grid_h: 3 })
+      const { rerender } = render(<WidgetRenderer servers={[]} widget={initial} />)
+
+      expect(screen.getByTestId('sized-module')).toHaveTextContent('4x3')
+      expect(renderCount).toBe(1)
+
+      rerender(<WidgetRenderer servers={[]} widget={{ ...initial, grid_w: 8, grid_h: 5 }} />)
+
+      expect(screen.getByTestId('sized-module')).toHaveTextContent('8x5')
+      expect(renderCount).toBe(2)
+      expect(mountSpy).toHaveBeenLastCalledWith({ w: 8, h: 5 })
+    })
+
+    it('updates rendered module when module_id changes on the same widget', () => {
+      registryActions.register(
+        'com.test.alpha',
+        makeFakeModule(() => <div data-testid="mod-alpha">alpha</div>),
+        { ...fakeManifest, id: 'com.test.alpha', name: 'Alpha' }
+      )
+      registryActions.register(
+        'com.test.beta',
+        makeFakeModule(() => <div data-testid="mod-beta">beta</div>),
+        { ...fakeManifest, id: 'com.test.beta', name: 'Beta' }
+      )
+
+      const base = makeWidget('module', {}, { module_id: 'com.test.alpha' })
+      const { rerender } = render(<WidgetRenderer servers={[]} widget={base} />)
+      expect(screen.getByTestId('mod-alpha')).toBeInTheDocument()
+
+      rerender(<WidgetRenderer servers={[]} widget={{ ...base, module_id: 'com.test.beta' }} />)
+      expect(screen.queryByTestId('mod-alpha')).not.toBeInTheDocument()
+      expect(screen.getByTestId('mod-beta')).toBeInTheDocument()
+    })
+
+    it('does not re-render a module widget on unrelated server metric ticks', () => {
+      let renders = 0
+      registryActions.register(
+        'com.test.fake',
+        makeFakeModule(() => {
+          renders += 1
+          return <div data-testid="fake-module">stable</div>
+        }),
+        fakeManifest
+      )
+
+      const widget = makeWidget('module', {}, { module_id: 'com.test.fake' })
+      const server = makeServer({ id: 's1', cpu: 15 })
+      const { rerender } = render(<WidgetRenderer servers={[server]} widget={widget} />)
+      expect(renders).toBe(1)
+
+      rerender(<WidgetRenderer servers={[{ ...server, cpu: 95, last_active: 42 }]} widget={widget} />)
+      expect(renders).toBe(1)
+    })
   })
 })

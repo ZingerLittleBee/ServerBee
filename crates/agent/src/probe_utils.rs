@@ -116,17 +116,54 @@ pub struct BatchIcmpResult {
     pub packet_received: u32,
 }
 
-pub async fn probe_icmp(host: &str, timeout: Duration) -> ProbeResult {
-    if let Err(e) = guard_probe_target_async(host.to_string(), 0).await {
-        return ssrf_blocked(e);
-    }
+fn select_icmp_target_addr(addrs: &[SocketAddr]) -> Option<IpAddr> {
+    addrs
+        .iter()
+        .find(|addr| addr.is_ipv4())
+        .or_else(|| addrs.first())
+        .map(SocketAddr::ip)
+}
 
+fn build_ping_args(target_ip: IpAddr, count: u32) -> (&'static str, Vec<String>) {
+    let count_str = count.to_string();
+    let ip_str = target_ip.to_string();
+    #[cfg(target_os = "macos")]
+    if target_ip.is_ipv6() {
+        return (
+            "ping6",
+            vec!["-n".into(), "-c".into(), count_str, "--".into(), ip_str],
+        );
+    }
+    (
+        "ping",
+        vec![
+            "-n".into(),
+            "-c".into(),
+            count_str,
+            "-W".into(),
+            "5".into(),
+            "--".into(),
+            ip_str,
+        ],
+    )
+}
+
+pub async fn probe_icmp(host: &str, timeout: Duration) -> ProbeResult {
+    let addrs = match guard_probe_target_async(host.to_string(), 0).await {
+        Ok(addrs) => addrs,
+        Err(e) => return ssrf_blocked(e),
+    };
+    let Some(target_ip) = select_icmp_target_addr(&addrs) else {
+        return ssrf_blocked(format!("SSRF guard: could not resolve host '{host}'"));
+    };
+
+    let (program, args) = build_ping_args(target_ip, 1);
     let start = Instant::now();
 
     let output = tokio::time::timeout(
         timeout,
-        tokio::process::Command::new("ping")
-            .args(["-c", "1", "-W", "5", host])
+        tokio::process::Command::new(program)
+            .args(&args)
             .kill_on_drop(true)
             .output(),
     )
@@ -272,7 +309,7 @@ pub async fn probe_http(url: &str, timeout: Duration) -> ProbeResult {
 }
 
 pub async fn probe_icmp_batch(host: &str, count: u32, timeout: Duration) -> BatchIcmpResult {
-    if guard_probe_target_async(host.to_string(), 0).await.is_err() {
+    let Ok(addrs) = guard_probe_target_async(host.to_string(), 0).await else {
         return BatchIcmpResult {
             avg_latency: None,
             min_latency: None,
@@ -281,13 +318,23 @@ pub async fn probe_icmp_batch(host: &str, count: u32, timeout: Duration) -> Batc
             packet_sent: count,
             packet_received: 0,
         };
-    }
+    };
+    let Some(target_ip) = select_icmp_target_addr(&addrs) else {
+        return BatchIcmpResult {
+            avg_latency: None,
+            min_latency: None,
+            max_latency: None,
+            packet_loss: 1.0,
+            packet_sent: count,
+            packet_received: 0,
+        };
+    };
 
-    let count_str = count.to_string();
+    let (program, args) = build_ping_args(target_ip, count);
     let output = tokio::time::timeout(
         timeout,
-        tokio::process::Command::new("ping")
-            .args(["-c", &count_str, "-W", "5", host])
+        tokio::process::Command::new(program)
+            .args(&args)
             .kill_on_drop(true)
             .output(),
     )
@@ -664,5 +711,52 @@ mod tests {
         );
 
         accept.abort();
+    }
+
+    // ── RUST_AGENT2-BUG-002: ICMP pins validated IP literal after `--` ───────
+
+    #[test]
+    fn select_icmp_target_addr_prefers_ipv4_and_handles_ipv6_and_empty() {
+        assert_eq!(select_icmp_target_addr(&[]), None);
+
+        let v6: SocketAddr = "[2606:4700:4700::1111]:0".parse().unwrap();
+        let v4: SocketAddr = "1.1.1.1:0".parse().unwrap();
+        assert_eq!(
+            select_icmp_target_addr(&[v6, v4]),
+            Some("1.1.1.1".parse().unwrap())
+        );
+        assert_eq!(
+            select_icmp_target_addr(&[v6]),
+            Some("2606:4700:4700::1111".parse().unwrap())
+        );
+    }
+
+    #[test]
+    fn build_ping_args_passes_end_of_options_and_numeric_ip() {
+        let v4: IpAddr = "8.8.8.8".parse().unwrap();
+        let (prog, args) = build_ping_args(v4, 4);
+        assert_eq!(prog, "ping");
+        assert!(args.contains(&"-n".to_string()));
+        assert_eq!(args[args.len() - 2], "--");
+        assert_eq!(args[args.len() - 1], "8.8.8.8");
+
+        let v6: IpAddr = "2606:4700:4700::1111".parse().unwrap();
+        let (_prog6, args6) = build_ping_args(v6, 1);
+        assert_eq!(args6[args6.len() - 2], "--");
+        assert_eq!(args6[args6.len() - 1], "2606:4700:4700::1111");
+    }
+
+    #[tokio::test]
+    async fn probe_icmp_blocks_multicast_and_option_like_host() {
+        let r = probe_icmp("224.0.0.1", Duration::from_millis(500)).await;
+        assert!(!r.success);
+        assert!(r.error.unwrap_or_default().contains("SSRF guard"));
+
+        let r_flag = probe_icmp("-f", Duration::from_millis(500)).await;
+        assert!(!r_flag.success);
+
+        let batch = probe_icmp_batch("ff02::1", 3, Duration::from_millis(500)).await;
+        assert_eq!(batch.packet_received, 0);
+        assert!((batch.packet_loss - 1.0).abs() < f64::EPSILON);
     }
 }

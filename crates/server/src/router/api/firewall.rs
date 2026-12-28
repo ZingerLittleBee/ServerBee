@@ -3,9 +3,11 @@
 //! Read routes (`list`, `get`, `stats`) are exposed to any authenticated user.
 //! Create / delete are admin-only and live on `write_router`.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::{Extension, Path, Query, State};
+use axum::extract::{ConnectInfo, Extension, Path, Query, State};
+use axum::http::HeaderMap;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use base64::Engine;
@@ -17,6 +19,7 @@ use uuid::Uuid;
 use crate::entity::block_list;
 use crate::error::{ApiResponse, AppError, ok};
 use crate::middleware::auth::CurrentUser;
+use crate::router::utils::extract_client_ip;
 use crate::service::alert::{ORIGIN_AUTO, ORIGIN_MANUAL, VALID_COVER_TYPES};
 use crate::service::audit::AuditService;
 use crate::service::db_error::is_unique_violation;
@@ -243,11 +246,20 @@ fn validate_cover_type(cover_type: &str) -> Result<(), AppError> {
 )]
 async fn create_block(
     State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     Extension(current_user): Extension<CurrentUser>,
+    headers: HeaderMap,
     Json(req): Json<CreateBlockReq>,
 ) -> Result<Json<ApiResponse<BlockListItem>>, AppError> {
     validate_cover_type(&req.cover_type)?;
     let (target, family) = FirewallService::canonicalize_target(&req.target)?;
+
+    let ip = extract_client_ip(
+        &ConnectInfo(addr),
+        &headers,
+        &state.config.server.trusted_proxies,
+    )
+    .to_string();
 
     let dynamic_allow = state.firewall.collect_dynamic_allow().await;
     let mut effective_allow: Vec<String> = state.config.firewall.allow_list.clone();
@@ -259,7 +271,7 @@ async fn create_block(
             &current_user.user_id,
             "firewall_block_rejected_server",
             Some(&serde_json::json!({ "target": target, "reason": reason }).to_string()),
-            "",
+            &ip,
         )
         .await
         .ok();
@@ -311,7 +323,7 @@ async fn create_block(
             })
             .to_string(),
         ),
-        "",
+        &ip,
     )
     .await
     .ok();
@@ -339,7 +351,9 @@ async fn create_block(
 )]
 async fn delete_block(
     State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     Extension(current_user): Extension<CurrentUser>,
+    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<ApiResponse<bool>>, AppError> {
     let row = block_list::Entity::find_by_id(&id)
@@ -351,12 +365,19 @@ async fn delete_block(
         .exec(&state.db)
         .await?;
 
+    let ip = extract_client_ip(
+        &ConnectInfo(addr),
+        &headers,
+        &state.config.server.trusted_proxies,
+    )
+    .to_string();
+
     AuditService::log(
         &state.db,
         &current_user.user_id,
         "firewall_block_deleted",
         Some(&serde_json::json!({ "id": id, "target": row.target }).to_string()),
-        "",
+        &ip,
     )
     .await
     .ok();
@@ -408,6 +429,11 @@ async fn stats(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::HeaderValue;
+
+    fn test_conn(addr: &str) -> ConnectInfo<SocketAddr> {
+        ConnectInfo(addr.parse().unwrap())
+    }
 
     #[test]
     fn cursor_rejects_invalid_input() {
@@ -458,9 +484,15 @@ mod tests {
             comment: Some("typo test".into()),
         };
 
-        let err = create_block(State(state), Extension(user), Json(req))
-            .await
-            .expect_err("typo cover_type must be rejected");
+        let err = create_block(
+            State(state),
+            test_conn("198.51.100.7:54321"),
+            Extension(user),
+            HeaderMap::new(),
+            Json(req),
+        )
+        .await
+        .expect_err("typo cover_type must be rejected");
         assert!(matches!(err, AppError::Validation(_)));
 
         let rows = block_list::Entity::find().all(&db).await.unwrap();
@@ -468,5 +500,97 @@ mod tests {
             rows.is_empty(),
             "rejected cover_type must not insert a block_list row"
         );
+    }
+
+    #[tokio::test]
+    async fn create_and_delete_block_audit_logs_record_extracted_client_ip() {
+        use crate::config::AppConfig;
+        use crate::entity::audit_log;
+        use crate::service::auth::AuthService;
+        use crate::test_utils::setup_test_db;
+
+        let (db, tmp) = setup_test_db().await;
+        let mut config = AppConfig::default();
+        config.server.data_dir = tmp.path().to_str().unwrap().to_string();
+        config.server.trusted_proxies = vec!["10.0.0.0/8".parse().unwrap()];
+        let state = AppState::new(db.clone(), config).await.unwrap();
+
+        let created_user = AuthService::create_user(&db, "fw-admin", "pass1234", "admin")
+            .await
+            .unwrap();
+        let user = CurrentUser::from(created_user);
+
+        // 1. Guardrail-rejected block from a direct peer records the peer IP.
+        let rejected = create_block(
+            State(Arc::clone(&state)),
+            test_conn("198.51.100.11:40000"),
+            Extension(user.clone()),
+            HeaderMap::new(),
+            Json(CreateBlockReq {
+                target: "127.0.0.1".into(),
+                cover_type: "all".into(),
+                server_ids: None,
+                comment: None,
+            }),
+        )
+        .await
+        .expect_err("loopback target must be rejected by guardrail");
+        assert!(matches!(rejected, AppError::Conflict(_)));
+
+        // 2. Successful create behind a trusted proxy records X-Forwarded-For IP.
+        let mut proxy_headers = HeaderMap::new();
+        proxy_headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("203.0.113.99, 10.0.0.2"),
+        );
+        let created = create_block(
+            State(Arc::clone(&state)),
+            test_conn("10.0.0.1:40001"),
+            Extension(user.clone()),
+            proxy_headers,
+            Json(CreateBlockReq {
+                target: "203.0.113.50".into(),
+                cover_type: "all".into(),
+                server_ids: None,
+                comment: Some("audit ip test".into()),
+            }),
+        )
+        .await
+        .expect("create_block should succeed")
+        .0
+        .data;
+
+        // 3. Delete from an untrusted peer ignores spoofed XFF and records peer IP.
+        let mut spoofed_headers = HeaderMap::new();
+        spoofed_headers.insert("x-forwarded-for", HeaderValue::from_static("1.2.3.4"));
+        let deleted = delete_block(
+            State(Arc::clone(&state)),
+            test_conn("198.51.100.22:40002"),
+            Extension(user),
+            spoofed_headers,
+            Path(created.id),
+        )
+        .await
+        .expect("delete_block should succeed")
+        .0
+        .data;
+        assert!(deleted);
+
+        let logs = audit_log::Entity::find()
+            .order_by_asc(audit_log::Column::Id)
+            .all(&db)
+            .await
+            .unwrap();
+        let by_action = |action: &str| {
+            logs.iter()
+                .find(|row| row.action == action)
+                .unwrap_or_else(|| panic!("missing audit log for action {action}"))
+        };
+        assert_eq!(
+            by_action("firewall_block_rejected_server").ip,
+            "198.51.100.11"
+        );
+        assert_eq!(by_action("firewall_block_created").ip, "203.0.113.99");
+        assert_eq!(by_action("firewall_block_deleted").ip, "198.51.100.22");
     }
 }

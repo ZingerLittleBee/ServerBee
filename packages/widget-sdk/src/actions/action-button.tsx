@@ -11,20 +11,25 @@ async function askConfirm(action: ActionDefinition): Promise<boolean> {
   if (!action.confirm) {
     return true
   }
+  let requestConfirm: ((opts: NonNullable<ActionDefinition['confirm']>) => Promise<boolean>) | undefined
   try {
-    const rt = getRuntime()
-    if (rt.requestConfirm) {
-      return await rt.requestConfirm(action.confirm)
-    }
+    requestConfirm = getRuntime().requestConfirm
   } catch {
-    // runtime not installed — fall back to window.confirm
+    // runtime not installed — fall back to window.confirm below
+  }
+  if (requestConfirm) {
+    try {
+      return Boolean(await requestConfirm(action.confirm))
+    } catch {
+      return false
+    }
   }
   if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
     const body = action.confirm.body ? `\n\n${action.confirm.body}` : ''
     // biome-ignore lint/suspicious/noAlert: deliberate fallback when host runtime has not wired requestConfirm
     return window.confirm(`${action.confirm.title}${body}`)
   }
-  return true
+  return false
 }
 
 function notify(type: 'success' | 'error', message: string): void {

@@ -23,7 +23,7 @@ struct AddServerSheet: View {
                     Section {
                         Text(String(localized: "This onboarding request already created the server. The original plaintext code cannot be recovered."))
                         if let offer = replay.outstandingOffer {
-                            Button(String(localized: "Replace outstanding offer")) {
+                            Button {
                                 Task {
                                     await viewModel.replaceOffer(
                                         serverId: replay.serverId,
@@ -32,7 +32,16 @@ struct AddServerSheet: View {
                                         apiClient: apiClient
                                     )
                                 }
+                            } label: {
+                                HStack {
+                                    Text(String(localized: "Replace outstanding offer"))
+                                    if viewModel.isWorking {
+                                        Spacer()
+                                        ProgressView()
+                                    }
+                                }
                             }
+                            .disabled(viewModel.isWorking)
                         } else {
                             Text(String(localized: "No outstanding enrollment offer remains. Manage Agent Authority from the existing server."))
                                 .foregroundStyle(.secondary)
@@ -49,11 +58,11 @@ struct AddServerSheet: View {
                     } footer: {
                         Text(String(localized: "Creates a pending server and a one-time enrollment code. Run the install command on the host to connect its agent."))
                     }
-                    if let error = viewModel.errorMessage {
-                        Section {
-                            Label(error, systemImage: "exclamationmark.triangle.fill")
-                                .foregroundStyle(Color.serverOffline)
-                        }
+                }
+                if let error = viewModel.errorMessage {
+                    Section {
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Color.serverOffline)
                     }
                 }
             }

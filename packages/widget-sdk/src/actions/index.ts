@@ -3,16 +3,24 @@ import type { ActionContext, ActionDefinition, ActionsHelper } from '../define-w
 import { ActionButton } from './action-button'
 
 async function apiMutation<Req = unknown, Res = unknown>(method: string, path: string, body?: Req): Promise<Res> {
+  const hasBody = body !== undefined
   const res = await fetch(path, {
     method,
     credentials: 'include',
-    headers: body ? { 'content-type': 'application/json' } : undefined,
-    body: body ? JSON.stringify(body) : undefined
+    headers: hasBody ? { 'content-type': 'application/json' } : undefined,
+    body: hasBody ? JSON.stringify(body) : undefined
   })
   if (!res.ok) {
     throw new Error(`${method} ${path}: ${res.status}`)
   }
-  const json: unknown = await res.json()
+  if (res.status === 204 || res.status === 205) {
+    return undefined as Res
+  }
+  const text = await res.text()
+  if (text.trim().length === 0) {
+    return undefined as Res
+  }
+  const json: unknown = JSON.parse(text)
   if (json && typeof json === 'object' && 'data' in json) {
     return (json as { data: Res }).data
   }

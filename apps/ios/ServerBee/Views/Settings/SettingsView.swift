@@ -321,13 +321,14 @@ private extension SettingsView {
 // MARK: - Account header
 
 /// First Settings row: initials avatar, username and "<Role> · <server>".
-private struct AccountHeaderRow: View {
+struct AccountHeaderRow: View {
     let username: String?
     let roleName: String?
     let serverUrl: String?
 
     @ScaledMetric(relativeTo: .title3) private var avatarSize: CGFloat = 52
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.privacyMode) private var privacyMode
 
     /// Accessibility text sizes stack the avatar above the text and let it
     /// wrap; a single truncated line there collapses to a few characters.
@@ -356,7 +357,9 @@ private struct AccountHeaderRow: View {
         .padding(.vertical, 4)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: username ?? "-"))
-        .accessibilityValue(Text(verbatim: [roleName, serverUrl].compactMap { $0 }.joined(separator: ", ")))
+        .accessibilityValue(
+            Text(verbatim: Self.accessibilityValueText(roleName: roleName, serverUrl: serverUrl, privacyMode: privacyMode))
+        )
     }
 
     private var avatar: some View {
@@ -381,10 +384,21 @@ private struct AccountHeaderRow: View {
     }
 
     private var subtitle: String {
-        [roleName, serverUrl.map(Self.displayHost(for:))]
+        Self.subtitleText(roleName: roleName, serverUrl: serverUrl, privacyMode: privacyMode)
+    }
+
+    static func subtitleText(roleName: String?, serverUrl: String?, privacyMode: Bool) -> String {
+        [roleName, serverUrl.map { displayHost(for: $0, privacyMode: privacyMode) }]
             .compactMap { $0 }
             .filter { !$0.isEmpty }
             .joined(separator: " · ")
+    }
+
+    static func accessibilityValueText(roleName: String?, serverUrl: String?, privacyMode: Bool) -> String {
+        [roleName, serverUrl?.maskingIPs(privacyMode)]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+            .joined(separator: ", ")
     }
 
     /// Up to two uppercase initials: the first letter of the first two words
@@ -399,17 +413,18 @@ private struct AccountHeaderRow: View {
 
     /// Server URL without its scheme or trailing slash, keeping a non-default
     /// port and sub-path so reverse-proxied installs stay distinguishable.
-    static func displayHost(for serverUrl: String) -> String {
+    static func displayHost(for serverUrl: String, privacyMode: Bool = false) -> String {
         let trimmed = serverUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let components = URLComponents(string: trimmed),
               let host = components.host, !host.isEmpty
         else {
-            return trimmed
+            return trimmed.maskingIPs(privacyMode)
         }
-        var result = host.contains(":") ? "[\(host)]" : host
+        let alreadyBracketed = host.hasPrefix("[") && host.hasSuffix("]")
+        var result = (host.contains(":") && !alreadyBracketed) ? "[\(host)]" : host
         if let port = components.port { result += ":\(port)" }
         let path = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         if !path.isEmpty { result += "/\(path)" }
-        return result
+        return result.maskingIPs(privacyMode)
     }
 }

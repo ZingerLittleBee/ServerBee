@@ -18,7 +18,11 @@ final class SecurityEventActionsViewModel {
             let _: Bool = try await apiClient.delete("/api/security/events/\(id)")
             return true
         } catch {
-            errorMessage = DockerViewModel.unavailableText(for: error)
+            errorMessage = APIError.actionMessage(
+                for: error,
+                notFoundMessage: String(localized: "Security event not found."),
+                fallback: String(localized: "Couldn't delete security event.")
+            )
             return false
         }
     }

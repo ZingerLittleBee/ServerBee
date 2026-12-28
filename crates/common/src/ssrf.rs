@@ -67,32 +67,38 @@ pub fn validate_monitor_url(raw: &str) -> Result<Url> {
 /// Rejects:
 ///   IPv4: this-network (0.0.0.0/8), loopback (127.0.0.0/8),
 ///         private (10/8, 172.16/12, 192.168/16),
-///         link-local (169.254.0.0/16), broadcast (255.255.255.255),
+///         link-local (169.254.0.0/16), multicast (224.0.0.0/4),
+///         reserved (240.0.0.0/4, incl. broadcast 255.255.255.255),
+///         benchmarking (198.18.0.0/15),
 ///         documentation (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24),
 ///         shared address space (100.64.0.0/10)
 ///   IPv6: IPv4-mapped/-compatible (`::ffff:a.b.c.d` / `::a.b.c.d` — unwrapped
 ///         and re-checked through the IPv4 rules), loopback (::1),
 ///         unspecified (::), link-local (fe80::/10), ULA (fc00::/7),
-///         documentation (2001:db8::/32), NAT64 well-known prefix
-///         (64:ff9b::/96, RFC 6052)
+///         multicast (ff00::/8), documentation (2001:db8::/32), NAT64
+///         well-known prefix (64:ff9b::/96, RFC 6052)
 pub fn is_global_addr(addr: IpAddr) -> bool {
     match addr {
         IpAddr::V4(v4) => {
-            if v4.is_loopback() {
-                return false;
-            }
-            if v4.is_private() {
-                return false;
-            }
-            if v4.is_link_local() {
-                return false;
-            }
-            if v4.is_broadcast() {
+            if v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+            {
                 return false;
             }
             let octets = v4.octets();
             // "This network" (RFC 791): 0.0.0.0/8 — covers 0.0.0.0 as well.
             if octets[0] == 0 {
+                return false;
+            }
+            // Reserved for future use (RFC 1112): 240.0.0.0/4.
+            if octets[0] >= 240 {
+                return false;
+            }
+            // Benchmarking (RFC 2544): 198.18.0.0/15.
+            if octets[0] == 198 && (octets[1] & 0xfe) == 18 {
                 return false;
             }
             // Documentation ranges: 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24
@@ -119,10 +125,7 @@ pub fn is_global_addr(addr: IpAddr) -> bool {
             if let Some(v4) = v6.to_ipv4() {
                 return is_global_addr(IpAddr::V4(v4));
             }
-            if v6.is_loopback() {
-                return false;
-            }
-            if v6.is_unspecified() {
+            if v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() {
                 return false;
             }
             let segs = v6.segments();
@@ -193,23 +196,27 @@ fn validate_global_addrs(host: &str, addrs: Vec<SocketAddr>) -> Result<Vec<Socke
 /// legitimately monitor internal/LAN hosts. It still blocks the addresses that
 /// have no business being a monitoring target and are the real SSRF prizes:
 /// loopback, link-local (incl. the cloud-metadata 169.254.169.254), unspecified,
-/// broadcast, the NAT64 well-known prefix, and the IPv4-mapped/-compatible IPv6
-/// forms of any of those.
+/// multicast, reserved (incl. broadcast), benchmarking, the NAT64 well-known
+/// prefix, and the IPv4-mapped/-compatible IPv6 forms of any of those.
 pub fn is_monitor_safe_addr(addr: IpAddr) -> bool {
     match addr {
         IpAddr::V4(v4) => {
-            if v4.is_loopback() {
+            // Loopback, link-local (169.254.0.0/16, incl. cloud metadata),
+            // broadcast, and multicast (224.0.0.0/4).
+            if v4.is_loopback() || v4.is_link_local() || v4.is_broadcast() || v4.is_multicast() {
                 return false;
             }
-            // 169.254.0.0/16 — link-local, incl. the cloud metadata endpoint.
-            if v4.is_link_local() {
-                return false;
-            }
-            if v4.is_broadcast() {
-                return false;
-            }
+            let octets = v4.octets();
             // "This network" (RFC 791): 0.0.0.0/8.
-            if v4.octets()[0] == 0 {
+            if octets[0] == 0 {
+                return false;
+            }
+            // Reserved for future use (RFC 1112): 240.0.0.0/4.
+            if octets[0] >= 240 {
+                return false;
+            }
+            // Benchmarking (RFC 2544): 198.18.0.0/15.
+            if octets[0] == 198 && (octets[1] & 0xfe) == 18 {
                 return false;
             }
             // RFC1918 private ranges are intentionally ALLOWED for internal monitoring.
@@ -221,10 +228,7 @@ pub fn is_monitor_safe_addr(addr: IpAddr) -> bool {
             if let Some(v4) = v6.to_ipv4() {
                 return is_monitor_safe_addr(IpAddr::V4(v4));
             }
-            if v6.is_loopback() {
-                return false;
-            }
-            if v6.is_unspecified() {
+            if v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() {
                 return false;
             }
             let segs = v6.segments();
@@ -285,22 +289,27 @@ fn validate_monitor_addrs(host: &str, addrs: Vec<SocketAddr>) -> Result<Vec<Sock
 
 /// Extract the host component from a probe/monitor target string. Handles
 /// `http(s)://host[:port]/path` URLs, `[ipv6]` / `[ipv6]:port`, `host:port`,
-/// bare IPv6 literals, and bare hosts. Returns the target unchanged if no host
+/// bare IPv6 literals, and bare hosts. Returns the trimmed target if no host
 /// can be isolated.
 fn extract_target_host(target: &str) -> String {
+    let target = target.trim();
     if target.contains("://")
         && let Ok(url) = Url::parse(target)
         && let Some(h) = url.host_str()
     {
         // url returns bracketed IPv6 (`[::1]`); strip brackets so it parses as Ip.
-        return h.trim_start_matches('[').trim_end_matches(']').to_string();
+        return h
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .trim()
+            .to_string();
     }
     if let Some(rest) = target.strip_prefix('[') {
         if let Some((h, _)) = rest.split_once("]:") {
-            return h.to_string();
+            return h.trim().to_string();
         }
         if let Some(h) = rest.strip_suffix(']') {
-            return h.to_string();
+            return h.trim().to_string();
         }
     }
     if let Some((h, port)) = target.rsplit_once(':')
@@ -308,7 +317,7 @@ fn extract_target_host(target: &str) -> String {
         && !port.is_empty()
         && port.chars().all(|c| c.is_ascii_digit())
     {
-        return h.to_string();
+        return h.trim().to_string();
     }
     target.to_string()
 }
@@ -720,5 +729,56 @@ mod tests {
         // Bracketed public IPv6 passes through both extraction branches.
         assert!(reject_literal_unsafe_target("[2606:4700:4700::1111]:443").is_ok());
         assert!(reject_literal_unsafe_target("[2606:4700:4700::1111]").is_ok());
+    }
+
+    // ── RCA3-BUG-011: multicast, reserved, benchmarking, whitespace trimming ──
+
+    #[test]
+    fn is_global_addr_rejects_multicast_reserved_and_benchmarking() {
+        // IPv4 multicast: 224.0.0.0/4
+        assert!(!is_global_addr("224.0.0.1".parse().unwrap()));
+        assert!(!is_global_addr("239.255.255.255".parse().unwrap()));
+        // IPv4 reserved: 240.0.0.0/4
+        assert!(!is_global_addr("240.0.0.1".parse().unwrap()));
+        assert!(!is_global_addr("254.255.255.254".parse().unwrap()));
+        // IPv4 benchmarking: 198.18.0.0/15
+        assert!(!is_global_addr("198.18.0.1".parse().unwrap()));
+        assert!(!is_global_addr("198.19.255.254".parse().unwrap()));
+        // Adjacent public ranges stay global.
+        assert!(is_global_addr("198.17.255.254".parse().unwrap()));
+        assert!(is_global_addr("198.20.0.1".parse().unwrap()));
+        // IPv6 multicast: ff00::/8 (including link-local all-nodes ff02::1)
+        assert!(!is_global_addr("ff02::1".parse().unwrap()));
+        assert!(!is_global_addr("ff0e::1".parse().unwrap()));
+        // IPv4-mapped multicast/reserved/benchmarking
+        assert!(!is_global_addr("::ffff:224.0.0.1".parse().unwrap()));
+        assert!(!is_global_addr("::ffff:240.0.0.1".parse().unwrap()));
+        assert!(!is_global_addr("::ffff:198.18.0.1".parse().unwrap()));
+    }
+
+    #[test]
+    fn monitor_safe_blocks_multicast_reserved_and_benchmarking() {
+        assert!(!is_monitor_safe_addr("224.0.0.1".parse().unwrap()));
+        assert!(!is_monitor_safe_addr("239.255.255.250".parse().unwrap()));
+        assert!(!is_monitor_safe_addr("240.0.0.1".parse().unwrap()));
+        assert!(!is_monitor_safe_addr("198.18.0.1".parse().unwrap()));
+        assert!(!is_monitor_safe_addr("198.19.0.1".parse().unwrap()));
+        assert!(!is_monitor_safe_addr("ff02::1".parse().unwrap()));
+        assert!(!is_monitor_safe_addr("::ffff:224.0.0.1".parse().unwrap()));
+        assert!(is_monitor_safe_addr("198.20.0.1".parse().unwrap()));
+    }
+
+    #[test]
+    fn reject_literal_unsafe_target_blocks_whitespace_padded_targets() {
+        assert!(reject_literal_unsafe_target(" 127.0.0.1 ").is_err());
+        assert!(reject_literal_unsafe_target("\t169.254.169.254\n").is_err());
+        assert!(reject_literal_unsafe_target("  ::1  ").is_err());
+        assert!(reject_literal_unsafe_target(" [::1]:8080 ").is_err());
+        assert!(reject_literal_unsafe_target(" 127.0.0.1:80 ").is_err());
+        assert!(reject_literal_unsafe_target(" http://127.0.0.1/ ").is_err());
+        assert!(reject_literal_unsafe_target(" 224.0.0.1 ").is_err());
+        assert!(reject_literal_unsafe_target(" ff02::1 ").is_err());
+        // Public targets with whitespace still pass.
+        assert!(reject_literal_unsafe_target(" 8.8.8.8 ").is_ok());
     }
 }

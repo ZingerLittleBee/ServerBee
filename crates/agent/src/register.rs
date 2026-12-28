@@ -15,6 +15,8 @@ pub const EXIT_CODE_PERMANENT_AUTH_FAILURE: i32 = 78;
 const MAX_REGISTER_ATTEMPTS: u32 = 30;
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
 const DEFAULT_RATE_LIMIT_BACKOFF: Duration = Duration::from_secs(60);
+const REGISTER_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const REGISTER_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Serialize)]
 struct RegisterRequest<'a> {
@@ -120,11 +122,31 @@ pub async fn register_agent(
 }
 
 async fn register_once(config: &AgentConfig) -> Result<RegistrationOutcome, RegisterError> {
+    register_once_with_timeouts(config, REGISTER_CONNECT_TIMEOUT, REGISTER_REQUEST_TIMEOUT).await
+}
+
+async fn register_once_with_timeouts(
+    config: &AgentConfig,
+    connect_timeout: Duration,
+    request_timeout: Duration,
+) -> Result<RegistrationOutcome, RegisterError> {
+    let client = match reqwest::Client::builder()
+        .connect_timeout(connect_timeout)
+        .timeout(request_timeout)
+        .build()
+    {
+        Ok(client) => client,
+        Err(error) => {
+            tracing::warn!("Failed to build HTTP client for enrollment claim: {error}");
+            return Ok(RegistrationOutcome::Ambiguous);
+        }
+    };
+
     let url = format!(
         "{}/api/agent/register",
         config.server_url.trim_end_matches('/')
     );
-    let response = match reqwest::Client::new()
+    let response = match client
         .post(url)
         .bearer_auth(&config.enrollment_code)
         .json(&RegisterRequest {
@@ -355,5 +377,36 @@ mod tests {
 
         assert_eq!(outcome, RegistrationOutcome::Ambiguous);
         assert_eq!(config.token, "staged-token-0123456789abcdefghijkl");
+    }
+
+    #[tokio::test]
+    async fn stalled_server_times_out_as_ambiguous_instead_of_hanging() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("address");
+        let (release_tx, release_rx) = oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (_socket, _) = listener.accept().await.expect("accept");
+            // Hold the connection open without writing any response bytes.
+            let _ = release_rx.await;
+        });
+
+        let mut cfg = config(format!("http://{address}"));
+        cfg.token = "staged-token-0123456789abcdefghijkl".to_string();
+
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(3),
+            register_once_with_timeouts(
+                &cfg,
+                Duration::from_millis(150),
+                Duration::from_millis(150),
+            ),
+        )
+        .await
+        .expect("register_once must not hang when server stalls")
+        .expect("timeout should map to Ambiguous");
+
+        assert_eq!(outcome, RegistrationOutcome::Ambiguous);
+        let _ = release_tx.send(());
+        server.await.expect("server task");
     }
 }

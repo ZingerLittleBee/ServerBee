@@ -56,7 +56,7 @@ pub(super) struct ConnectionRuntime {
     ping_manager: PingManager,
     pub(super) terminal_manager: TerminalManager,
     network_prober: NetworkProber,
-    file_manager: FileManager,
+    pub(super) file_manager: FileManager,
     pub(super) unlock_checker: UnlockChecker,
     pub(super) cmd_result_tx: mpsc::Sender<AgentMessage>,
     file_tx: mpsc::Sender<FileEvent>,

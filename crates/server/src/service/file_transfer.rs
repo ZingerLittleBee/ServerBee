@@ -85,6 +85,10 @@ pub struct TransferInfo {
 
 pub struct FileTransferManager {
     transfers: DashMap<String, TransferMeta>,
+    /// Serializes concurrency-limit check + slot insertion in `create_transfer`
+    /// so concurrent requests for the same server cannot race past
+    /// `MAX_FILE_CONCURRENT_TRANSFERS`.
+    create_lock: std::sync::Mutex<()>,
     /// Persistent file handles for download transfers, keyed by transfer_id.
     /// Avoids opening/closing the file on every chunk write.
     open_files: DashMap<String, Arc<Mutex<tokio::fs::File>>>,
@@ -97,6 +101,7 @@ impl FileTransferManager {
         std::fs::create_dir_all(&temp_dir).ok();
         Self {
             transfers: DashMap::new(),
+            create_lock: std::sync::Mutex::new(()),
             open_files: DashMap::new(),
             temp_dir,
         }
@@ -113,6 +118,10 @@ impl FileTransferManager {
         direction: TransferDirection,
         file_path: String,
     ) -> Result<String, String> {
+        let _guard = self
+            .create_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         // Check concurrent limit per server (only count active transfers)
         let count = self.server_transfer_count(&server_id);
         if count >= MAX_FILE_CONCURRENT_TRANSFERS {
@@ -695,5 +704,62 @@ mod tests {
         // Handle and transfer are both gone after remove
         assert!(mgr.get_file_handle(&id).is_none());
         assert!(mgr.get(&id).is_none());
+    }
+
+    #[test]
+    fn test_create_transfer_concurrent_limit_is_atomic() {
+        use std::sync::Barrier;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mgr = Arc::new(FileTransferManager::new(tmp.path().to_path_buf()));
+        let workers = MAX_FILE_CONCURRENT_TRANSFERS * 4;
+
+        for round in 0..25 {
+            let server_id = format!("srv-race-{round}");
+            let barrier = Arc::new(Barrier::new(workers));
+            let mut handles = Vec::with_capacity(workers);
+
+            for idx in 0..workers {
+                let mgr = Arc::clone(&mgr);
+                let barrier = Arc::clone(&barrier);
+                let server_id = server_id.clone();
+                handles.push(std::thread::spawn(move || {
+                    barrier.wait();
+                    mgr.create_transfer(
+                        server_id,
+                        format!("user-{idx}"),
+                        TransferDirection::Download,
+                        format!("/tmp/file-{idx}.bin"),
+                    )
+                }));
+            }
+
+            let mut succeeded = Vec::new();
+            let mut rejected = 0usize;
+            for handle in handles {
+                match handle.join().unwrap() {
+                    Ok(id) => succeeded.push(id),
+                    Err(msg) => {
+                        assert!(msg.contains("Too many concurrent transfers"));
+                        rejected += 1;
+                    }
+                }
+            }
+
+            assert_eq!(
+                succeeded.len(),
+                MAX_FILE_CONCURRENT_TRANSFERS,
+                "round {round}: concurrent calls must never exceed MAX_FILE_CONCURRENT_TRANSFERS"
+            );
+            assert_eq!(rejected, workers - MAX_FILE_CONCURRENT_TRANSFERS);
+            assert_eq!(
+                mgr.server_transfer_count(&server_id),
+                MAX_FILE_CONCURRENT_TRANSFERS
+            );
+
+            for id in succeeded {
+                mgr.remove(&id);
+            }
+        }
     }
 }

@@ -9,13 +9,17 @@ struct DevicesView: View {
 
     var body: some View {
         List {
-            if let error = viewModel.actionError {
+            if let error = Self.displayedError(actionError: viewModel.actionError, loadError: viewModel.loadError) {
                 Section {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(Color.serverOffline)
                 }
             }
-            if viewModel.devices.isEmpty, !viewModel.isLoading {
+            if Self.shouldShowEmptyState(
+                hasDevices: !viewModel.devices.isEmpty,
+                isLoading: viewModel.isLoading,
+                loadError: viewModel.loadError
+            ) {
                 Section { Text(String(localized: "No active devices.")).foregroundStyle(.secondary) }
             }
             ForEach(viewModel.devices) { device in
@@ -78,5 +82,13 @@ struct DevicesView: View {
             }
         }
         .padding(.vertical, 2)
+    }
+
+    static func displayedError(actionError: String?, loadError: String?) -> String? {
+        actionError ?? loadError
+    }
+
+    static func shouldShowEmptyState(hasDevices: Bool, isLoading: Bool, loadError: String?) -> Bool {
+        !hasDevices && !isLoading && loadError == nil
     }
 }

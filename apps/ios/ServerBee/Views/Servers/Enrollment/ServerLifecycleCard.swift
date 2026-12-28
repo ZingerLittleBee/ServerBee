@@ -52,7 +52,7 @@ struct ServerLifecycleCard: View {
                 }
             }
         }
-        .sheet(item: $viewModel.issued) { issued in
+        .sheet(item: $viewModel.issued, onDismiss: { onConfigChanged() }) { issued in
             issuedSheet(issued)
         }
         .task {
@@ -422,7 +422,6 @@ private extension ServerLifecycleCard {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(String(localized: "Done")) {
                         viewModel.issued = nil
-                        onConfigChanged()
                     }
                 }
             }

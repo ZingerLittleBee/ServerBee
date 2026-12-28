@@ -17,6 +17,16 @@ import { useServerList } from '@/lib/server-catalog'
 
 const CRON_SPLIT_RE = /\s+/
 
+function isCronFormatValid(value: string): boolean {
+  const trimmed = value.trim()
+  if (!trimmed) {
+    return false
+  }
+  // Basic validation: must have 5-7 space-separated parts
+  const parts = trimmed.split(CRON_SPLIT_RE)
+  return parts.length >= 5 && parts.length <= 7
+}
+
 interface Props {
   onClose: () => void
   task?: ScheduledTask | null
@@ -69,6 +79,16 @@ export function ScheduledTaskDialog({ onClose, task }: Props) {
       return
     }
 
+    if (state.cronError || !isCronFormatValid(state.cronExpression)) {
+      const errorMessage =
+        state.cronError || t('tasks.scheduled.invalid_cron', { defaultValue: 'Invalid cron expression' })
+      if (!state.cronError) {
+        patch({ cronError: errorMessage })
+      }
+      toast.error(errorMessage)
+      return
+    }
+
     if (isEdit) {
       const input: UpdateScheduledTaskInput & { id: string } = {
         id: task.id,
@@ -118,14 +138,10 @@ export function ScheduledTaskDialog({ onClose, task }: Props) {
   }
 
   const handleCronChange = (value: string) => {
-    let cronError = ''
-    if (value.trim()) {
-      // Basic validation: must have 5-7 space-separated parts
-      const parts = value.trim().split(CRON_SPLIT_RE)
-      if (parts.length < 5 || parts.length > 7) {
-        cronError = t('tasks.scheduled.invalid_cron', { defaultValue: 'Invalid cron expression' })
-      }
-    }
+    const cronError =
+      value.trim() && !isCronFormatValid(value)
+        ? t('tasks.scheduled.invalid_cron', { defaultValue: 'Invalid cron expression' })
+        : ''
     patch({ cronExpression: value, cronError })
   }
 
@@ -280,6 +296,8 @@ export function ScheduledTaskDialog({ onClose, task }: Props) {
                 isPending ||
                 !state.name.trim() ||
                 !state.cronExpression.trim() ||
+                Boolean(state.cronError) ||
+                !isCronFormatValid(state.cronExpression) ||
                 !state.command.trim() ||
                 state.selectedServerIds.length === 0
               }

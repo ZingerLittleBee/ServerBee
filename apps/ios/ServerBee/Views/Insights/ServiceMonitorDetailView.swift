@@ -58,11 +58,19 @@ struct ServiceMonitorDetailView: View {
                         Spacer()
                         Text(Formatters.formatPercentage(uptime * 100))
                             .font(.subheadline.bold())
-                            .foregroundStyle(Formatters.usageColor(for: (1 - uptime) * 100))
+                            .foregroundStyle(Self.uptimeColor(for: uptime))
                     }
                 }
             }
         }
+    }
+
+    /// Colour for a recent uptime ratio in `0...1`, aligned with the app's
+    /// uptime health thresholds (≥99% healthy, 95–99% degraded, <95% down).
+    static func uptimeColor(for uptimeRatio: Double) -> Color {
+        if uptimeRatio >= 0.99 { return .serverOnline }
+        if uptimeRatio >= 0.95 { return .warningAmber }
+        return .serverOffline
     }
 
     private var statusText: String {

@@ -88,12 +88,14 @@ impl ScanDetector {
     pub fn observe(&mut self, source_ip: String, dst_port: u16) -> ScanEmit {
         let now = (self.clock)();
         self.ensure_capacity_for(&source_ip, now);
-        let cutoff = now.checked_sub(self.window).unwrap_or(now);
+        let cutoff = now.checked_sub(self.window);
         let state = self
             .per_ip
             .entry(source_ip.clone())
             .or_insert_with(|| ScanState::new(now));
-        Self::expire_head(state, cutoff);
+        if let Some(cutoff) = cutoff {
+            Self::expire_head(state, cutoff);
+        }
         state.events.push_back((now, dst_port));
         *state.port_counts.entry(dst_port).or_insert(0) += 1;
         state.total += 1;
@@ -143,12 +145,14 @@ impl ScanDetector {
     pub fn record_blocked(&mut self, source_ip: &str) {
         let now = (self.clock)();
         self.ensure_capacity_for(source_ip, now);
-        let cutoff = now.checked_sub(self.window).unwrap_or(now);
+        let cutoff = now.checked_sub(self.window);
         let state = self
             .per_ip
             .entry(source_ip.to_string())
             .or_insert_with(|| ScanState::new(now));
-        Self::expire_head(state, cutoff);
+        if let Some(cutoff) = cutoff {
+            Self::expire_head(state, cutoff);
+        }
         state.blocked = state.blocked.saturating_add(1);
         state.blocked_updated_at = Some(now);
         state.last_seen = now;
@@ -160,9 +164,10 @@ impl ScanDetector {
     }
 
     fn sweep_at(&mut self, now: Instant) {
-        let cutoff = now.checked_sub(self.window).unwrap_or(now);
-        for state in self.per_ip.values_mut() {
-            Self::expire_head(state, cutoff);
+        if let Some(cutoff) = now.checked_sub(self.window) {
+            for state in self.per_ip.values_mut() {
+                Self::expire_head(state, cutoff);
+            }
         }
         self.per_ip
             .retain(|_, s| !s.events.is_empty() || s.blocked > 0);
@@ -325,4 +330,44 @@ mod tests {
         assert_eq!(det.per_ip.get("9.9.9.9").unwrap().blocked, 1);
     }
 
+    #[test]
+    fn detects_scan_when_monotonic_uptime_is_shorter_than_window() {
+        let initial = Instant::now();
+        // Duration::MAX exceeds any Instant epoch on every OS, so checked_sub returns None.
+        let window = Duration::MAX;
+        assert!(
+            initial.checked_sub(window).is_none(),
+            "test requires checked_sub(window) to underflow"
+        );
+
+        let now = Arc::new(Mutex::new(initial));
+        let now_clock = Arc::clone(&now);
+        let mut det = ScanDetector::with_clock(window, 3, move || *now_clock.lock().unwrap());
+
+        assert!(matches!(det.observe("10.0.0.1".into(), 22), ScanEmit::None));
+        *now.lock().unwrap() += Duration::from_secs(1);
+        det.record_blocked("10.0.0.1");
+        *now.lock().unwrap() += Duration::from_secs(1);
+        det.sweep();
+        assert!(matches!(det.observe("10.0.0.1".into(), 80), ScanEmit::None));
+        *now.lock().unwrap() += Duration::from_secs(1);
+
+        match det.observe("10.0.0.1".into(), 443) {
+            ScanEmit::PortScan {
+                evidence:
+                    SecurityEvidence::PortScan {
+                        distinct_ports,
+                        total_attempts,
+                        blocked_count,
+                        ..
+                    },
+                ..
+            } => {
+                assert_eq!(distinct_ports, 3);
+                assert_eq!(total_attempts, 3);
+                assert_eq!(blocked_count, 1);
+            }
+            other => panic!("expected PortScan emit without underflow eviction, got {other:?}"),
+        }
+    }
 }

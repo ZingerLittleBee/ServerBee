@@ -80,17 +80,20 @@ impl SshDetector {
     }
 
     fn sweep_at(&mut self, now: Instant) {
-        let cutoff = now.checked_sub(self.window).unwrap_or(now);
-        self.per_ip.retain(|_, q| {
-            while let Some((ts, _)) = q.front() {
-                if *ts < cutoff {
-                    q.pop_front();
-                } else {
-                    break;
+        if let Some(cutoff) = now.checked_sub(self.window) {
+            self.per_ip.retain(|_, q| {
+                while let Some((ts, _)) = q.front() {
+                    if *ts < cutoff {
+                        q.pop_front();
+                    } else {
+                        break;
+                    }
                 }
-            }
-            !q.is_empty()
-        });
+                !q.is_empty()
+            });
+        } else {
+            self.per_ip.retain(|_, q| !q.is_empty());
+        }
         if self.per_ip.capacity() > SHRINK_MIN_CAPACITY
             && self.per_ip.capacity() > self.per_ip.len().saturating_mul(4)
         {
@@ -129,16 +132,18 @@ impl SshDetector {
 
     fn observe_failure(&mut self, attempt: AuthAttempt) -> DetectorEmit {
         let now = (self.clock)();
-        let cutoff = now.checked_sub(self.window).unwrap_or(now);
+        let cutoff = now.checked_sub(self.window);
         let ip = attempt.source_ip.clone();
         self.ensure_capacity_for(&ip, now);
         let entry = self.per_ip.entry(ip.clone()).or_default();
-        // Expire old entries.
-        while let Some((ts, _)) = entry.front() {
-            if *ts < cutoff {
-                entry.pop_front();
-            } else {
-                break;
+        // Expire old entries when monotonic uptime has passed the window.
+        if let Some(cutoff) = cutoff {
+            while let Some((ts, _)) = entry.front() {
+                if *ts < cutoff {
+                    entry.pop_front();
+                } else {
+                    break;
+                }
             }
         }
         entry.push_back((now, attempt));
@@ -486,6 +491,49 @@ mod tests {
                 }
             }
             _ => panic!("expected fire"),
+        }
+    }
+
+    #[test]
+    fn detects_brute_force_when_monotonic_uptime_is_shorter_than_window() {
+        let initial = Instant::now();
+        // Duration::MAX exceeds any Instant epoch on every OS, so checked_sub returns None.
+        let window = Duration::MAX;
+        assert!(
+            initial.checked_sub(window).is_none(),
+            "test requires checked_sub(window) to underflow"
+        );
+
+        let now = Arc::new(Mutex::new(initial));
+        let now_clock = Arc::clone(&now);
+        let mut det = SshDetector::with_clock(window, 3, move || *now_clock.lock().unwrap());
+
+        assert!(matches!(
+            det.observe(attempt("root", "10.0.0.2", false)),
+            DetectorEmit::None
+        ));
+        *now.lock().unwrap() += Duration::from_secs(1);
+        det.sweep();
+        assert!(matches!(
+            det.observe(attempt("root", "10.0.0.2", false)),
+            DetectorEmit::None
+        ));
+        *now.lock().unwrap() += Duration::from_secs(1);
+
+        match det.observe(attempt("root", "10.0.0.2", false)) {
+            DetectorEmit::BruteForce {
+                evidence:
+                    SecurityEvidence::SshBruteForce {
+                        failed_count,
+                        threshold,
+                        ..
+                    },
+                ..
+            } => {
+                assert_eq!(failed_count, 3);
+                assert_eq!(threshold, 3);
+            }
+            other => panic!("expected BruteForce emit without underflow eviction, got {other:?}"),
         }
     }
 }

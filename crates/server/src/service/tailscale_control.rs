@@ -3603,6 +3603,12 @@ fn parse_raw_http_response_with_headers(raw: &[u8]) -> Option<(u16, HashMap<Stri
 
     let decoded = if is_chunked {
         decode_chunked_body(body_bytes)?
+    } else if let Some(content_length) = headers.get("content-length") {
+        let len: usize = content_length.parse().ok()?;
+        if body_bytes.len() < len {
+            return None;
+        }
+        body_bytes[..len].to_vec()
     } else {
         body_bytes.to_vec()
     };
@@ -3628,11 +3634,12 @@ fn decode_chunked_body(mut input: &[u8]) -> Option<Vec<u8>> {
         if chunk_len == 0 {
             break;
         }
-        if input.len() < chunk_len + 2 {
+        let needed = chunk_len.checked_add(2)?;
+        if input.len() < needed || &input[chunk_len..needed] != b"\r\n" {
             return None;
         }
         out.extend_from_slice(&input[..chunk_len]);
-        input = &input[chunk_len + 2..];
+        input = &input[needed..];
     }
     Some(out)
 }
@@ -4257,5 +4264,42 @@ mod tests {
         .await;
         let seen_line = server.await.unwrap();
         assert!(ok, "IPv6 WhoIs check should succeed; request line was: {seen_line}");
+    }
+
+    #[test]
+    fn decode_chunked_body_rejects_overflow_and_missing_trailing_crlf() {
+        // Overflowing chunk sizes must return None rather than panicking on chunk_len + 2.
+        let max_hex = format!("{:x}\r\nabc\r\n", usize::MAX);
+        assert!(decode_chunked_body(max_hex.as_bytes()).is_none());
+
+        let max_minus_one_hex = format!("{:x}\r\nabc\r\n", usize::MAX - 1);
+        assert!(decode_chunked_body(max_minus_one_hex.as_bytes()).is_none());
+
+        // Missing or corrupted trailing CRLF after chunk payload must be rejected.
+        assert!(decode_chunked_body(b"5\r\nhelloXX0\r\n\r\n").is_none());
+        assert!(decode_chunked_body(b"5\r\nhello\n0\r\n\r\n").is_none());
+
+        // Valid multi-chunk payload with chunk extension still decodes cleanly.
+        let decoded = decode_chunked_body(b"5;ext=1\r\nhello\r\n6\r\n world\r\n0\r\n\r\n")
+            .expect("valid chunked body should decode");
+        assert_eq!(decoded, b"hello world");
+    }
+
+    #[test]
+    fn parse_raw_http_response_validates_content_length() {
+        // Truncated body shorter than Content-Length must be rejected.
+        let truncated = b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\nshort";
+        assert!(parse_raw_http_response_with_headers(truncated).is_none());
+
+        // Invalid non-numeric Content-Length must be rejected.
+        let invalid_cl = b"HTTP/1.1 200 OK\r\nContent-Length: nope\r\n\r\nhello";
+        assert!(parse_raw_http_response_with_headers(invalid_cl).is_none());
+
+        // Body with extra trailing bytes is sliced to Content-Length.
+        let exact = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhelloEXTRA";
+        let (status, _, body) =
+            parse_raw_http_response_with_headers(exact).expect("valid Content-Length should parse");
+        assert_eq!(status, 200);
+        assert_eq!(body, "hello");
     }
 }

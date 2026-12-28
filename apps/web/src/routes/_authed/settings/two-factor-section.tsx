@@ -103,6 +103,7 @@ export function TwoFactorSection() {
   const disableMutation = useMutation({
     mutationFn: (password: string) => api.post('/api/auth/2fa/disable', { password }),
     onSuccess: () => {
+      dispatch({ type: 'disableSubmitted' })
       queryClient.invalidateQueries({ queryKey: ['auth', '2fa', 'status'] }).catch(() => undefined)
       toast.success(t('security.toast_2fa_disabled'))
     },
@@ -121,11 +122,10 @@ export function TwoFactorSection() {
 
   const handleDisable = (e: FormEvent) => {
     e.preventDefault()
-    if (state.disablePassword.length === 0) {
+    if (disableMutation.isPending || state.disablePassword.length === 0) {
       return
     }
     disableMutation.mutate(state.disablePassword)
-    dispatch({ type: 'disableSubmitted' })
   }
 
   if (isLoading) {
@@ -167,7 +167,15 @@ export function TwoFactorSection() {
                 <Button disabled={disableMutation.isPending} type="submit" variant="destructive">
                   {t('security.confirm_disable')}
                 </Button>
-                <Button onClick={() => dispatch({ type: 'cancelDisable' })} type="button" variant="outline">
+                <Button
+                  disabled={disableMutation.isPending}
+                  onClick={() => {
+                    disableMutation.reset()
+                    dispatch({ type: 'cancelDisable' })
+                  }}
+                  type="button"
+                  variant="outline"
+                >
                   {t('common:cancel')}
                 </Button>
               </div>
@@ -178,7 +186,13 @@ export function TwoFactorSection() {
               )}
             </form>
           ) : (
-            <Button onClick={() => dispatch({ type: 'setShowDisable', value: true })} variant="destructive">
+            <Button
+              onClick={() => {
+                disableMutation.reset()
+                dispatch({ type: 'setShowDisable', value: true })
+              }}
+              variant="destructive"
+            >
               <ShieldOff aria-hidden="true" className="size-4" />
               {t('security.disable_2fa')}
             </Button>

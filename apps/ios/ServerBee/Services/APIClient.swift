@@ -98,7 +98,7 @@ actor APIClient {
     /// before consumption or through retained history after a lost response.
     func revokeSession(context capturedContext: MobileAuthenticationContext,
                        expectedSessionId: String? = nil, session: URLSession? = nil) async throws {
-        let cleanupTransport = session ?? Self.makeCleanupSession()
+        let cleanupTransport = Self.resolveCleanupSession(session)
         let context = await cleanupContext(capturedContext)
         var credentials = [String]()
         for candidate in [context.revocationToken, context.refreshToken] {
@@ -144,6 +144,10 @@ actor APIClient {
 
     private static let cleanupSession = makeCleanupSession()
 
+    static func resolveCleanupSession(_ session: URLSession? = nil) -> URLSession {
+        session ?? cleanupSession
+    }
+
     /// Inject only the HTTP transport in tests; production and fixtures share
     /// the same cookie-, credential-, and cache-free replay configuration.
     static func makeCleanupSession(protocolClasses: [AnyClass]? = nil) -> URLSession {
@@ -166,7 +170,7 @@ actor APIClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder.snakeCase.encode(MobileRevokeRequest(
             installationId: record.installationId, revocationToken: record.proof, expectedSessionId: record.mobileSessionId))
-        let (data, response) = try await ServerHTTPTransport.data(for: request, session: session ?? cleanupSession)
+        let (data, response) = try await ServerHTTPTransport.data(for: request, session: resolveCleanupSession(session))
         guard let response = response as? HTTPURLResponse, response.statusCode == 200 else {
             throw APIError.httpError(statusCode: (response as? HTTPURLResponse)?.statusCode ?? -1, data: data)
         }
@@ -304,6 +308,45 @@ enum APIError: Error, LocalizedError {
             return String(localized: "Server returned HTTP \(statusCode)")
         case .decodingError(let error):
             return String(localized: "Failed to decode response: \(error.localizedDescription)")
+        }
+    }
+
+    /// Best-effort extraction of `error.message` from a JSON error response body.
+    static func serverErrorMessage(from data: Data) -> String? {
+        guard
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let err = obj["error"] as? [String: Any],
+            let msg = err["message"] as? String
+        else { return nil }
+        let trimmed = msg.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Maps an API/transport error to a user-facing message for a given domain,
+    /// preferring the server's JSON `error.message` and falling back to generic
+    /// HTTP status copy or the caller's domain-specific `fallback`.
+    static func actionMessage(for error: Error, notFoundMessage: String? = nil, fallback: String) -> String {
+        guard let apiError = error as? APIError else { return fallback }
+        switch apiError {
+        case .unauthorized:
+            return String(localized: "Session expired. Please log in again.")
+        case .httpError(let code, let data):
+            if let msg = serverErrorMessage(from: data) { return msg }
+            switch code {
+            case 400, 422:
+                return String(localized: "Check your input and try again")
+            case 401:
+                return String(localized: "Not authorized")
+            case 403:
+                return String(localized: "Admin permission required")
+            case 404:
+                if let notFoundMessage { return notFoundMessage }
+            default:
+                break
+            }
+            return fallback
+        case .noServerUrl, .network, .decodingError:
+            return fallback
         }
     }
 }

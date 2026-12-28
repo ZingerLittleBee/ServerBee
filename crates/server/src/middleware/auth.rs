@@ -260,6 +260,7 @@ async fn resolve_tailscale_serve_connection(
     let user = match_or_provision_tailscale_user(
         &state.db,
         &login,
+        &effective.tailnet,
         &effective.auto_provision_role,
         &peer.ip().to_string(),
     )
@@ -276,6 +277,7 @@ async fn resolve_tailscale_serve_connection(
 async fn match_or_provision_tailscale_user(
     db: &DatabaseConnection,
     login: &str,
+    configured_tailnet: &str,
     auto_provision_role: &str,
     audit_ip: &str,
 ) -> Option<user::Model> {
@@ -323,16 +325,32 @@ async fn match_or_provision_tailscale_user(
     }
 
     // 3. Unique local-part match when login is an email/domain handle (`local@domain`).
-    if let Some((local_part, _domain)) = login.split_once('@') {
+    //    SECURITY INVARIANT:
+    //    - Require an explicitly configured tailnet domain (non-empty and not "-")
+    //      that matches the login's domain, so arbitrary external email domains
+    //      cannot match local accounts.
+    //    - Never match `admin` accounts via local-part fallback (admins must match
+    //      exact full username or a linked OAuth identity, mirroring step 4's
+    //      prohibition on auto-provisioning `admin`).
+    //    - Never strip `@domain` from existing email-style usernames so
+    //      `alice@other.example` cannot authenticate as `alice@corp.example`.
+    let expected_domain = configured_tailnet.trim().trim_end_matches('.');
+    if !expected_domain.is_empty()
+        && expected_domain != "-"
+        && let Some((local_part, domain)) = login.split_once('@')
+    {
         let local_part = local_part.trim();
-        if !local_part.is_empty() {
+        let domain = domain.trim().trim_end_matches('.');
+        if !local_part.is_empty()
+            && !domain.contains('@')
+            && domain.eq_ignore_ascii_case(expected_domain)
+        {
             let local_matches: Vec<&user::Model> = all_users
                 .iter()
                 .filter(|u| {
-                    u.username.eq_ignore_ascii_case(local_part)
-                        || u.username
-                            .split_once('@')
-                            .is_some_and(|(ulocal, _)| ulocal.eq_ignore_ascii_case(local_part))
+                    u.role != "admin"
+                        && !u.username.contains('@')
+                        && u.username.eq_ignore_ascii_case(local_part)
                 })
                 .collect();
             if local_matches.len() == 1 {
@@ -693,6 +711,111 @@ mod tests {
                 resolve_connection_with_peer(&with_forwarded, Some(loopback_v4), &state)
                     .await
                     .is_none()
+            );
+        }
+
+        #[tokio::test]
+        async fn tailscale_local_part_never_hijacks_admin_or_mismatched_domains() {
+            let (db, _tmp) = setup_test_db().await;
+            AuthService::create_user(&db, "admin", "pass1234", "admin")
+                .await
+                .unwrap();
+            AuthService::create_user(&db, "bob", "pass1234", "member")
+                .await
+                .unwrap();
+            AuthService::create_user(&db, "alice@corp.example", "pass1234", "member")
+                .await
+                .unwrap();
+
+            let loopback: SocketAddr = "127.0.0.1:41235".parse().unwrap();
+
+            // 1. Default wildcard tailnet ("-"): local-part fallback must NOT match
+            //    any user (especially `admin`), while exact matches still work.
+            let mut wild_cfg = AppConfig::default();
+            wild_cfg.tailscale.auth_enabled = true;
+            wild_cfg.tailscale.tailnet = "-".to_string();
+            let wild_state = AppState::new(db.clone(), wild_cfg).await.unwrap();
+
+            for rejected_login in [
+                "admin@external.example",
+                "admin@tailnet.ts.net",
+                "bob@tailnet.ts.net",
+                "alice@evil.example",
+            ] {
+                let h = headers_with("tailscale-user-login", rejected_login);
+                assert!(
+                    resolve_connection_with_peer(&h, Some(loopback), &wild_state)
+                        .await
+                        .is_none(),
+                    "wildcard tailnet must reject local-part fallback for {rejected_login}"
+                );
+            }
+            let exact_admin = resolve_connection_with_peer(
+                &headers_with("tailscale-user-login", "admin"),
+                Some(loopback),
+                &wild_state,
+            )
+            .await
+            .expect("exact admin username must still authenticate");
+            assert_eq!(exact_admin.user.username, "admin");
+            assert_eq!(exact_admin.user.role, "admin");
+
+            // 2. Explicit tailnet ("corp.ts.net"):
+            //    - `admin@corp.ts.net` is STILL rejected (never local-part match admin).
+            //    - `bob@other.example` is rejected (domain mismatch).
+            //    - `bob@corp.ts.net` / `BOB@CORP.TS.NET.` matches bare member `bob`.
+            let mut explicit_cfg = AppConfig::default();
+            explicit_cfg.tailscale.auth_enabled = true;
+            explicit_cfg.tailscale.tailnet = "corp.ts.net".to_string();
+            let explicit_state = AppState::new(db.clone(), explicit_cfg).await.unwrap();
+
+            assert!(
+                resolve_connection_with_peer(
+                    &headers_with("tailscale-user-login", "admin@corp.ts.net"),
+                    Some(loopback),
+                    &explicit_state,
+                )
+                .await
+                .is_none(),
+                "local-part fallback must never match an admin account"
+            );
+            assert!(
+                resolve_connection_with_peer(
+                    &headers_with("tailscale-user-login", "bob@other.example"),
+                    Some(loopback),
+                    &explicit_state,
+                )
+                .await
+                .is_none(),
+                "mismatched domain must be rejected"
+            );
+            for ok_login in ["bob@corp.ts.net", "BOB@CORP.TS.NET."] {
+                let conn = resolve_connection_with_peer(
+                    &headers_with("tailscale-user-login", ok_login),
+                    Some(loopback),
+                    &explicit_state,
+                )
+                .await
+                .unwrap_or_else(|| panic!("expected bare member match for {ok_login}"));
+                assert_eq!(conn.user.username, "bob");
+                assert_eq!(conn.user.role, "member");
+            }
+
+            // 3. Existing email-style username (`alice@corp.example`) must never
+            //    have its `@domain` stripped to match another domain.
+            let mut other_cfg = AppConfig::default();
+            other_cfg.tailscale.auth_enabled = true;
+            other_cfg.tailscale.tailnet = "evil.example".to_string();
+            let other_state = AppState::new(db, other_cfg).await.unwrap();
+            assert!(
+                resolve_connection_with_peer(
+                    &headers_with("tailscale-user-login", "alice@evil.example"),
+                    Some(loopback),
+                    &other_state,
+                )
+                .await
+                .is_none(),
+                "email-style local username must not match a different domain"
             );
         }
     }

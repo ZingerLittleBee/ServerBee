@@ -37,6 +37,7 @@ export function TerminalPage() {
   const { data: server } = useServer(serverId)
   const terminalDisabled =
     !!server && !getEffectiveCapabilityEnabled(server.effective_capabilities, server.capabilities, CAP_TERMINAL)
+  const canConnect = !!server && !terminalDisabled
   const { connect, disconnect, error, onData, sendInput, sendResize, status } = useTerminalWs(serverId)
   const writeRef = useRef<((data: string) => void) | null>(null)
 
@@ -49,16 +50,17 @@ export function TerminalPage() {
   }, [onData])
 
   useEffect(() => {
-    // Don't open the PTY socket when the server has the terminal capability
-    // disabled — it would only be rejected server-side. Show the notice instead.
-    if (terminalDisabled) {
+    // Wait until server capabilities load, and don't open the PTY socket when
+    // the server has the terminal capability disabled — it would only be
+    // rejected server-side. Show the notice instead.
+    if (!canConnect) {
       return
     }
     connect()
     return () => {
       disconnect()
     }
-  }, [connect, disconnect, terminalDisabled])
+  }, [canConnect, connect, disconnect])
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -78,7 +80,7 @@ export function TerminalPage() {
             {error && status !== 'connected' && status !== 'connecting' && (
               <span className="text-red-500 text-xs">{error}</span>
             )}
-            {status === 'closed' && (
+            {canConnect && status === 'closed' && (
               <Button onClick={connect} size="sm" variant="outline">
                 {t('reconnect')}
               </Button>

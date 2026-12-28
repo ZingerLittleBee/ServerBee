@@ -86,8 +86,8 @@ export function GaugeWidget({ config, servers }: GaugeWidgetProps) {
   }
 
   const label = config.label ?? metricLabel(metric, t)
-  const gradient = getGaugeGradient(value, config.color)
   const percent = max > 0 ? (value / max) * 100 : 0
+  const gradient = getGaugeGradient(percent, config.color)
   const severity = getUtilizationSeverity(percent)
   const reading = splitValueUnit(`${value.toFixed(1)}%`)
   const [whole, fraction = ''] = reading.value.split('.')

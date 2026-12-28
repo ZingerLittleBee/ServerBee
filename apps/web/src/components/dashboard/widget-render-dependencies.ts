@@ -73,6 +73,7 @@ function computeWidgetServerScope(widgetType: string, configJson: string): Serve
     case 'server-cards':
       return selectedServerScope(config.server_ids, 'live')
     case 'gauge':
+    case 'metric-card':
       return singleServerScope(config.server_id, 'live')
     case 'line-chart':
       return singleServerScope(config.server_id, 'historical-chart', readString(config.metric))
@@ -93,6 +94,7 @@ function computeWidgetServerScope(widgetType: string, configJson: string): Serve
     case 'network-overview':
       return selectedServerScope(config.server_ids, 'name')
     case 'markdown':
+    case 'module':
     case 'service-status':
       return { mode: 'none' }
     default:

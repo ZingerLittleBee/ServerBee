@@ -987,8 +987,14 @@ async fn captured_notification_group_cannot_consume_once_after_committed_channel
         ),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let webhook = format!("http://{}", listener.local_addr().unwrap());
+    let addr = listener.local_addr().unwrap();
+    let webhook = format!("http://{addr}");
+    let loopback_guard =
+        serverbee_server::service::notification::NotificationService::allow_test_loopback_port(
+            addr.port(),
+        );
     tokio::spawn(async move {
+        let _guard = loopback_guard;
         axum::serve(listener, app).await.unwrap();
     });
     let mut groups = Vec::new();
