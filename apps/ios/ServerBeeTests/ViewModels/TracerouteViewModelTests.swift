@@ -135,4 +135,42 @@ final class TracerouteViewModelTests: XCTestCase {
         XCTAssertNil(viewModel.errorMessage)
         XCTAssertNil(viewModel.snapshot)
     }
+
+    func testExternalTaskCancellationDuringRunResetsIsRunningWithoutError() async throws {
+        let api = makeClient()
+        let viewModel = TracerouteViewModel(maxPolls: 2, pollInterval: .milliseconds(20))
+        viewModel.target = "1.1.1.1"
+        defer { viewModel.cancel() }
+
+        let triggerStarted = expectation(description: "trigger POST started")
+        let triggerRequest = AuthenticationRequestLog()
+        let pollRequests = AuthenticationRequestLog()
+
+        AuthenticationURLProtocol.handler = { request in
+            switch request.request.url?.path {
+            case "/api/servers/srv-1/traceroute" where request.request.httpMethod == "POST":
+                triggerRequest.hold(request)
+                triggerStarted.fulfill()
+            default:
+                _ = pollRequests.append(request.request)
+                request.respond(404, data: Data())
+            }
+        }
+
+        let runTask = Task {
+            await viewModel.run(serverId: "srv-1", apiClient: api)
+        }
+        await fulfillment(of: [triggerStarted], timeout: 3)
+        XCTAssertTrue(viewModel.isRunning)
+
+        // Cancel the external task directly without invoking viewModel.cancel().
+        runTask.cancel()
+        await runTask.value
+
+        XCTAssertFalse(viewModel.isRunning, "External task cancellation during run must reset isRunning to false")
+        XCTAssertNil(viewModel.errorMessage, "External task cancellation must not surface a user-facing error")
+        XCTAssertNil(viewModel.snapshot)
+        XCTAssertTrue(pollRequests.snapshot().isEmpty)
+        _ = triggerRequest.takeHeld()
+    }
 }

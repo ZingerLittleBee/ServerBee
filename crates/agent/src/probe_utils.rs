@@ -116,12 +116,22 @@ pub struct BatchIcmpResult {
     pub packet_received: u32,
 }
 
-fn select_icmp_target_addr(addrs: &[SocketAddr]) -> Option<IpAddr> {
-    addrs
+/// Choose up to one ICMP target IP per address family, preserving the OS
+/// `getaddrinfo` family order first and appending the alternate family as a
+/// fallback (e.g. for IPv6-only or IPv4-only agents probing dual-stack hosts).
+fn select_icmp_target_addrs(addrs: &[SocketAddr]) -> Vec<IpAddr> {
+    let Some(first) = addrs.first().map(SocketAddr::ip) else {
+        return Vec::new();
+    };
+    let mut candidates = vec![first];
+    if let Some(alt) = addrs
         .iter()
-        .find(|addr| addr.is_ipv4())
-        .or_else(|| addrs.first())
         .map(SocketAddr::ip)
+        .find(|ip| ip.is_ipv4() != first.is_ipv4())
+    {
+        candidates.push(alt);
+    }
+    candidates
 }
 
 fn build_ping_args(target_ip: IpAddr, count: u32) -> (&'static str, Vec<String>) {
@@ -134,6 +144,11 @@ fn build_ping_args(target_ip: IpAddr, count: u32) -> (&'static str, Vec<String>)
             vec!["-n".into(), "-c".into(), count_str, "--".into(), ip_str],
         );
     }
+    // On macOS, IPv4 ping(8) -W is in milliseconds; on Linux (iputils/busybox), it is in seconds.
+    #[cfg(target_os = "macos")]
+    let wait_arg = "5000";
+    #[cfg(not(target_os = "macos"))]
+    let wait_arg = "5";
     (
         "ping",
         vec![
@@ -141,22 +156,14 @@ fn build_ping_args(target_ip: IpAddr, count: u32) -> (&'static str, Vec<String>)
             "-c".into(),
             count_str,
             "-W".into(),
-            "5".into(),
+            wait_arg.into(),
             "--".into(),
             ip_str,
         ],
     )
 }
 
-pub async fn probe_icmp(host: &str, timeout: Duration) -> ProbeResult {
-    let addrs = match guard_probe_target_async(host.to_string(), 0).await {
-        Ok(addrs) => addrs,
-        Err(e) => return ssrf_blocked(e),
-    };
-    let Some(target_ip) = select_icmp_target_addr(&addrs) else {
-        return ssrf_blocked(format!("SSRF guard: could not resolve host '{host}'"));
-    };
-
+async fn run_icmp_probe_once(target_ip: IpAddr, timeout: Duration) -> ProbeResult {
     let (program, args) = build_ping_args(target_ip, 1);
     let start = Instant::now();
 
@@ -200,6 +207,51 @@ pub async fn probe_icmp(host: &str, timeout: Duration) -> ProbeResult {
             error: Some("Ping timed out".to_string()),
         },
     }
+}
+
+async fn try_icmp_candidates<F, Fut>(
+    candidates: &[IpAddr],
+    timeout: Duration,
+    mut run: F,
+) -> ProbeResult
+where
+    F: FnMut(IpAddr, Duration) -> Fut,
+    Fut: std::future::Future<Output = ProbeResult>,
+{
+    let deadline = Instant::now() + timeout;
+    let mut last_result: Option<ProbeResult> = None;
+
+    for &target_ip in candidates {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+
+        let result = run(target_ip, remaining).await;
+        if result.success {
+            return result;
+        }
+        last_result = Some(result);
+    }
+
+    last_result.unwrap_or_else(|| ProbeResult {
+        success: false,
+        latency_ms: 0.0,
+        error: Some("Ping timed out".to_string()),
+    })
+}
+
+pub async fn probe_icmp(host: &str, timeout: Duration) -> ProbeResult {
+    let addrs = match guard_probe_target_async(host.to_string(), 0).await {
+        Ok(addrs) => addrs,
+        Err(e) => return ssrf_blocked(e),
+    };
+    let candidates = select_icmp_target_addrs(&addrs);
+    if candidates.is_empty() {
+        return ssrf_blocked(format!("SSRF guard: could not resolve host '{host}'"));
+    }
+
+    try_icmp_candidates(&candidates, timeout, run_icmp_probe_once).await
 }
 
 pub async fn probe_tcp(host: &str, timeout: Duration) -> ProbeResult {
@@ -308,28 +360,22 @@ pub async fn probe_http(url: &str, timeout: Duration) -> ProbeResult {
     }
 }
 
-pub async fn probe_icmp_batch(host: &str, count: u32, timeout: Duration) -> BatchIcmpResult {
-    let Ok(addrs) = guard_probe_target_async(host.to_string(), 0).await else {
-        return BatchIcmpResult {
-            avg_latency: None,
-            min_latency: None,
-            max_latency: None,
-            packet_loss: 1.0,
-            packet_sent: count,
-            packet_received: 0,
-        };
-    };
-    let Some(target_ip) = select_icmp_target_addr(&addrs) else {
-        return BatchIcmpResult {
-            avg_latency: None,
-            min_latency: None,
-            max_latency: None,
-            packet_loss: 1.0,
-            packet_sent: count,
-            packet_received: 0,
-        };
-    };
+fn empty_batch_icmp_result(count: u32) -> BatchIcmpResult {
+    BatchIcmpResult {
+        avg_latency: None,
+        min_latency: None,
+        max_latency: None,
+        packet_loss: 1.0,
+        packet_sent: count,
+        packet_received: 0,
+    }
+}
 
+async fn run_icmp_batch_once(
+    target_ip: IpAddr,
+    count: u32,
+    timeout: Duration,
+) -> Option<BatchIcmpResult> {
     let (program, args) = build_ping_args(target_ip, count);
     let output = tokio::time::timeout(
         timeout,
@@ -343,17 +389,53 @@ pub async fn probe_icmp_batch(host: &str, count: u32, timeout: Duration) -> Batc
     match output {
         Ok(Ok(out)) => {
             let stdout = String::from_utf8_lossy(&out.stdout);
-            parse_ping_batch_output(&stdout, count)
+            let parsed = parse_ping_batch_output(&stdout, count);
+            if parsed.packet_received > 0 || (count == 0 && out.status.success()) {
+                Some(parsed)
+            } else {
+                None
+            }
         }
-        _ => BatchIcmpResult {
-            avg_latency: None,
-            min_latency: None,
-            max_latency: None,
-            packet_loss: 1.0,
-            packet_sent: count,
-            packet_received: 0,
-        },
+        _ => None,
     }
+}
+
+async fn try_icmp_batch_candidates<F, Fut>(
+    candidates: &[IpAddr],
+    count: u32,
+    timeout: Duration,
+    mut run: F,
+) -> BatchIcmpResult
+where
+    F: FnMut(IpAddr, u32, Duration) -> Fut,
+    Fut: std::future::Future<Output = Option<BatchIcmpResult>>,
+{
+    let deadline = Instant::now() + timeout;
+
+    for &target_ip in candidates {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+
+        if let Some(result) = run(target_ip, count, remaining).await {
+            return result;
+        }
+    }
+
+    empty_batch_icmp_result(count)
+}
+
+pub async fn probe_icmp_batch(host: &str, count: u32, timeout: Duration) -> BatchIcmpResult {
+    let Ok(addrs) = guard_probe_target_async(host.to_string(), 0).await else {
+        return empty_batch_icmp_result(count);
+    };
+    let candidates = select_icmp_target_addrs(&addrs);
+    if candidates.is_empty() {
+        return empty_batch_icmp_result(count);
+    }
+
+    try_icmp_batch_candidates(&candidates, count, timeout, run_icmp_batch_once).await
 }
 
 /// Parse the output of a `ping -c N` invocation into a [`BatchIcmpResult`].
@@ -716,19 +798,24 @@ mod tests {
     // ── RUST_AGENT2-BUG-002: ICMP pins validated IP literal after `--` ───────
 
     #[test]
-    fn select_icmp_target_addr_prefers_ipv4_and_handles_ipv6_and_empty() {
-        assert_eq!(select_icmp_target_addr(&[]), None);
+    fn select_icmp_target_addrs_preserves_order_with_alternate_family_fallback() {
+        assert!(select_icmp_target_addrs(&[]).is_empty());
 
-        let v6: SocketAddr = "[2606:4700:4700::1111]:0".parse().unwrap();
-        let v4: SocketAddr = "1.1.1.1:0".parse().unwrap();
+        let v6_a: SocketAddr = "[2606:4700:4700::1111]:0".parse().unwrap();
+        let v6_b: SocketAddr = "[2606:4700:4700::1001]:0".parse().unwrap();
+        let v4_a: SocketAddr = "1.1.1.1:0".parse().unwrap();
+        let v4_b: SocketAddr = "1.0.0.1:0".parse().unwrap();
+
         assert_eq!(
-            select_icmp_target_addr(&[v6, v4]),
-            Some("1.1.1.1".parse().unwrap())
+            select_icmp_target_addrs(&[v6_a, v6_b, v4_a, v4_b]),
+            vec![v6_a.ip(), v4_a.ip()]
         );
         assert_eq!(
-            select_icmp_target_addr(&[v6]),
-            Some("2606:4700:4700::1111".parse().unwrap())
+            select_icmp_target_addrs(&[v4_a, v4_b, v6_a]),
+            vec![v4_a.ip(), v6_a.ip()]
         );
+        assert_eq!(select_icmp_target_addrs(&[v6_a, v6_b]), vec![v6_a.ip()]);
+        assert_eq!(select_icmp_target_addrs(&[v4_a, v4_b]), vec![v4_a.ip()]);
     }
 
     #[test]
@@ -737,6 +824,14 @@ mod tests {
         let (prog, args) = build_ping_args(v4, 4);
         assert_eq!(prog, "ping");
         assert!(args.contains(&"-n".to_string()));
+        let wait_pos = args
+            .iter()
+            .position(|a| a == "-W")
+            .expect("IPv4 ping must pass -W timeout");
+        #[cfg(target_os = "macos")]
+        assert_eq!(args[wait_pos + 1], "5000");
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(args[wait_pos + 1], "5");
         assert_eq!(args[args.len() - 2], "--");
         assert_eq!(args[args.len() - 1], "8.8.8.8");
 
@@ -744,6 +839,113 @@ mod tests {
         let (_prog6, args6) = build_ping_args(v6, 1);
         assert_eq!(args6[args6.len() - 2], "--");
         assert_eq!(args6[args6.len() - 1], "2606:4700:4700::1111");
+    }
+
+    #[tokio::test]
+    async fn try_icmp_candidates_falls_back_to_alternate_family_on_failure() {
+        let v4: IpAddr = "1.1.1.1".parse().unwrap();
+        let v6: IpAddr = "2606:4700:4700::1111".parse().unwrap();
+
+        let mut tried = Vec::new();
+        let result = try_icmp_candidates(&[v4, v6], Duration::from_secs(5), |ip, _timeout| {
+            tried.push(ip);
+            async move {
+                if ip == v4 {
+                    ProbeResult {
+                        success: false,
+                        latency_ms: 0.0,
+                        error: Some("Ping failed: Network is unreachable".to_string()),
+                    }
+                } else {
+                    ProbeResult {
+                        success: true,
+                        latency_ms: 12.5,
+                        error: None,
+                    }
+                }
+            }
+        })
+        .await;
+        assert!(result.success);
+        assert!((result.latency_ms - 12.5).abs() < f64::EPSILON);
+        assert_eq!(tried, vec![v4, v6]);
+
+        // When the first candidate succeeds, do not try the fallback.
+        let mut tried_fast = Vec::new();
+        let fast = try_icmp_candidates(&[v6, v4], Duration::from_secs(5), |ip, _timeout| {
+            tried_fast.push(ip);
+            async move {
+                ProbeResult {
+                    success: true,
+                    latency_ms: 4.0,
+                    error: None,
+                }
+            }
+        })
+        .await;
+        assert!(fast.success);
+        assert_eq!(tried_fast, vec![v6]);
+
+        // When every candidate fails, return the final failure.
+        let mut tried_all_fail = Vec::new();
+        let failed = try_icmp_candidates(&[v4, v6], Duration::from_secs(5), |ip, _timeout| {
+            tried_all_fail.push(ip);
+            async move {
+                ProbeResult {
+                    success: false,
+                    latency_ms: 0.0,
+                    error: Some(format!("Ping failed for {ip}")),
+                }
+            }
+        })
+        .await;
+        assert!(!failed.success);
+        assert!(
+            failed
+                .error
+                .unwrap_or_default()
+                .contains("2606:4700:4700::1111")
+        );
+        assert_eq!(tried_all_fail, vec![v4, v6]);
+    }
+
+    #[tokio::test]
+    async fn try_icmp_batch_candidates_falls_back_to_alternate_family_on_failure() {
+        let v4: IpAddr = "1.1.1.1".parse().unwrap();
+        let v6: IpAddr = "2606:4700:4700::1111".parse().unwrap();
+
+        let mut tried = Vec::new();
+        let result =
+            try_icmp_batch_candidates(&[v4, v6], 3, Duration::from_secs(5), |ip, count, _| {
+                tried.push(ip);
+                async move {
+                    if ip == v4 {
+                        None
+                    } else {
+                        Some(BatchIcmpResult {
+                            avg_latency: Some(8.5),
+                            min_latency: Some(7.0),
+                            max_latency: Some(10.0),
+                            packet_loss: 0.0,
+                            packet_sent: count,
+                            packet_received: count,
+                        })
+                    }
+                }
+            })
+            .await;
+        assert_eq!(result.packet_received, 3);
+        assert!((result.packet_loss - 0.0).abs() < f64::EPSILON);
+        assert_eq!(tried, vec![v4, v6]);
+
+        let all_failed =
+            try_icmp_batch_candidates(&[v4, v6], 3, Duration::from_secs(5), |_, _, _| async {
+                None
+            })
+            .await;
+        assert_eq!(all_failed.packet_sent, 3);
+        assert_eq!(all_failed.packet_received, 0);
+        assert!((all_failed.packet_loss - 1.0).abs() < f64::EPSILON);
     }
 
     #[tokio::test]

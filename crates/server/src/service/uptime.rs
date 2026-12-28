@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{NaiveDate, SecondsFormat, Utc};
 use sea_orm::*;
@@ -157,21 +157,37 @@ impl UptimeService {
 
         let today_total_minutes = (now - today_start_dt).num_minutes().max(1) as i32;
 
-        // Also aggregate yesterday so hourly ticks straddling UTC midnight
-        // capture yesterday's final partial hour instead of permanently dropping it.
-        let yesterday_stats = Self::query_record_stats(db, &yesterday_start, &today_start).await?;
-        let today_stats = Self::query_record_stats(db, &today_start, &today_end).await?;
-
-        // Track servers that already have an incomplete yesterday row (< 1440m)
-        // so they get finalized to 1440 total_minutes even if offline at midnight.
-        let incomplete_yesterday: std::collections::HashSet<String> = uptime_daily::Entity::find()
+        // Fetch existing yesterday rows in one query so we can:
+        // 1. Skip servers whose yesterday row is already finalized (>= 1440m), preventing
+        //    later ticks (after record retention prunes yesterday's records) from overwriting it.
+        // 2. Finalize servers with an incomplete yesterday row (< 1440m) even if offline at midnight.
+        let existing_yesterday = uptime_daily::Entity::find()
             .filter(uptime_daily::Column::Date.eq(yesterday))
-            .filter(uptime_daily::Column::TotalMinutes.lt(1440))
             .all(db)
-            .await?
-            .into_iter()
-            .map(|r| r.server_id)
-            .collect();
+            .await?;
+
+        let mut finalized_yesterday = HashSet::new();
+        let mut incomplete_yesterday = HashSet::new();
+        for row in existing_yesterday {
+            if row.total_minutes >= 1440 {
+                finalized_yesterday.insert(row.server_id);
+            } else {
+                incomplete_yesterday.insert(row.server_id);
+            }
+        }
+
+        // Also aggregate yesterday when at least one server is not yet finalized,
+        // so hourly ticks straddling UTC midnight capture yesterday's final partial
+        // hour instead of permanently dropping it.
+        let yesterday_stats = if servers
+            .iter()
+            .all(|srv| finalized_yesterday.contains(&srv.id))
+        {
+            HashMap::new()
+        } else {
+            Self::query_record_stats(db, &yesterday_start, &today_start).await?
+        };
+        let today_stats = Self::query_record_stats(db, &today_start, &today_end).await?;
 
         let yesterday_date_str = yesterday.format("%Y-%m-%d").to_string();
         let today_date_str = today.format("%Y-%m-%d").to_string();
@@ -179,7 +195,9 @@ impl UptimeService {
         let mut aggregated_servers = 0u32;
 
         for srv in &servers {
-            if yesterday_stats.contains_key(&srv.id) || incomplete_yesterday.contains(&srv.id) {
+            if !finalized_yesterday.contains(&srv.id)
+                && (yesterday_stats.contains_key(&srv.id) || incomplete_yesterday.contains(&srv.id))
+            {
                 let (online_minutes, downtime_incidents) =
                     yesterday_stats.get(&srv.id).copied().unwrap_or((0, 0));
                 Self::upsert_uptime_row(
@@ -556,5 +574,147 @@ mod tests {
             brand_new_yest.is_none(),
             "must not fabricate a yesterday outage row for a server with no yesterday data"
         );
+    }
+
+    #[tokio::test]
+    async fn test_aggregate_daily_does_not_overwrite_finalized_yesterday_after_record_pruning() {
+        use chrono::TimeZone;
+
+        let (db, _tmp) = setup_test_db().await;
+        let srv_id = "srv-finalized-yesterday";
+
+        let created = Utc.with_ymd_and_hms(2026, 6, 1, 0, 0, 0).unwrap();
+        let created_str = created.to_rfc3339_opts(SecondsFormat::AutoSi, false);
+        db.execute(Statement::from_sql_and_values(
+            db.get_database_backend(),
+            "INSERT INTO servers (id, token_hash, token_prefix, name, weight, hidden, capabilities, protocol_version, features, created_at, updated_at) \
+             VALUES ($1, $2, $3, $4, 0, 0, 0, 1, '[]', $5, $5)",
+            [
+                srv_id.into(),
+                "hash".into(),
+                "prefix".into(),
+                srv_id.into(),
+                created_str.into(),
+            ],
+        ))
+        .await
+        .unwrap();
+
+        let insert_rec = |ts: chrono::DateTime<Utc>| {
+            let db = db.clone();
+            async move {
+                db.execute(Statement::from_sql_and_values(
+                    db.get_database_backend(),
+                    "INSERT INTO records (server_id, time, cpu, mem_used, swap_used, disk_used, \
+                     net_in_speed, net_out_speed, net_in_transfer, net_out_transfer, \
+                     load1, load5, load15, tcp_conn, udp_conn, process_count) \
+                     VALUES ($1, $2, 0.5, 100, 0, 200, 0, 0, 0, 0, 0.1, 0.1, 0.1, 10, 5, 50)",
+                    [
+                        srv_id.into(),
+                        ts.to_rfc3339_opts(SecondsFormat::AutoSi, false).into(),
+                    ],
+                ))
+                .await
+                .unwrap();
+            }
+        };
+
+        // 5 records spread across 2026-06-01 (4 gaps > 120s => 4 downtime incidents).
+        for (hour, min) in [(1, 0), (6, 0), (12, 0), (18, 0), (23, 55)] {
+            insert_rec(Utc.with_ymd_and_hms(2026, 6, 1, hour, min, 0).unwrap()).await;
+        }
+
+        // First post-midnight tick finalizes June 1 to 1440 total_minutes.
+        UptimeService::aggregate_daily_at(&db, Utc.with_ymd_and_hms(2026, 6, 2, 0, 30, 0).unwrap())
+            .await
+            .unwrap();
+
+        let june_1 = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
+        let june_2 = NaiveDate::from_ymd_opt(2026, 6, 2).unwrap();
+
+        let finalized = uptime_daily::Entity::find()
+            .filter(uptime_daily::Column::ServerId.eq(srv_id))
+            .filter(uptime_daily::Column::Date.eq(june_1))
+            .one(&db)
+            .await
+            .unwrap()
+            .expect("June 1 row must be finalized");
+        assert_eq!(finalized.total_minutes, 1440);
+        assert_eq!(finalized.online_minutes, 5);
+        assert_eq!(finalized.downtime_incidents, 4);
+
+        // Simulate retention.records_days == 1 partial pruning during June 2.
+        let partial_cutoff = Utc
+            .with_ymd_and_hms(2026, 6, 1, 15, 0, 0)
+            .unwrap()
+            .to_rfc3339_opts(SecondsFormat::AutoSi, false);
+        db.execute(Statement::from_sql_and_values(
+            db.get_database_backend(),
+            "DELETE FROM records WHERE time < $1",
+            [partial_cutoff.into()],
+        ))
+        .await
+        .unwrap();
+
+        UptimeService::aggregate_daily_at(&db, Utc.with_ymd_and_hms(2026, 6, 2, 15, 0, 0).unwrap())
+            .await
+            .unwrap();
+
+        let after_partial_prune = uptime_daily::Entity::find()
+            .filter(uptime_daily::Column::ServerId.eq(srv_id))
+            .filter(uptime_daily::Column::Date.eq(june_1))
+            .one(&db)
+            .await
+            .unwrap()
+            .expect("June 1 row must remain");
+        assert_eq!(after_partial_prune.total_minutes, 1440);
+        assert_eq!(
+            after_partial_prune.online_minutes, 5,
+            "partial record pruning must not overwrite finalized yesterday row"
+        );
+        assert_eq!(after_partial_prune.downtime_incidents, 4);
+
+        // Simulate full pruning of June 1 records plus a new June 2 record.
+        let full_cutoff = Utc
+            .with_ymd_and_hms(2026, 6, 2, 0, 0, 0)
+            .unwrap()
+            .to_rfc3339_opts(SecondsFormat::AutoSi, false);
+        db.execute(Statement::from_sql_and_values(
+            db.get_database_backend(),
+            "DELETE FROM records WHERE time < $1",
+            [full_cutoff.into()],
+        ))
+        .await
+        .unwrap();
+        insert_rec(Utc.with_ymd_and_hms(2026, 6, 2, 22, 0, 0).unwrap()).await;
+
+        UptimeService::aggregate_daily_at(&db, Utc.with_ymd_and_hms(2026, 6, 2, 23, 0, 0).unwrap())
+            .await
+            .unwrap();
+
+        let after_full_prune = uptime_daily::Entity::find()
+            .filter(uptime_daily::Column::ServerId.eq(srv_id))
+            .filter(uptime_daily::Column::Date.eq(june_1))
+            .one(&db)
+            .await
+            .unwrap()
+            .expect("June 1 row must remain");
+        assert_eq!(after_full_prune.total_minutes, 1440);
+        assert_eq!(
+            after_full_prune.online_minutes, 5,
+            "full record pruning must not overwrite finalized yesterday row"
+        );
+        assert_eq!(after_full_prune.downtime_incidents, 4);
+
+        // Today's aggregation still updates normally.
+        let today_row = uptime_daily::Entity::find()
+            .filter(uptime_daily::Column::ServerId.eq(srv_id))
+            .filter(uptime_daily::Column::Date.eq(june_2))
+            .one(&db)
+            .await
+            .unwrap()
+            .expect("June 2 row must exist");
+        assert_eq!(today_row.total_minutes, 23 * 60);
+        assert_eq!(today_row.online_minutes, 1);
     }
 }

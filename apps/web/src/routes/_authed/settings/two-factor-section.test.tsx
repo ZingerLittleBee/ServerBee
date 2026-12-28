@@ -126,4 +126,52 @@ describe('TwoFactorSection', () => {
     await waitFor(() => expect(screen.queryByLabelText('security.current_password')).not.toBeInTheDocument())
     expect(mockPost).toHaveBeenCalledWith('/api/auth/2fa/disable', { password: 'correct-pass' })
   })
+
+  it('guards enable against double submit, disables Cancel while pending, and clears stale error on cancel and re-setup', async () => {
+    mockGet.mockResolvedValue({ enabled: false })
+    let rejectEnable!: (err: Error) => void
+    const pendingEnable = new Promise<never>((_, reject) => {
+      rejectEnable = reject
+    })
+    mockPost
+      .mockResolvedValueOnce({ qr_code_base64: 'AA==', secret: 'SECRET1' })
+      .mockReturnValueOnce(pendingEnable)
+      .mockResolvedValueOnce({ qr_code_base64: 'BB==', secret: 'SECRET2' })
+
+    renderSection()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'security.setup_2fa' }))
+
+    const codeInput = await screen.findByLabelText('security.enter_code')
+    fireEvent.change(codeInput, { target: { value: '123456' } })
+
+    const verifyBtn = screen.getByRole('button', { name: 'security.verify_enable' })
+    const cancelBtn = screen.getByRole('button', { name: 'common:cancel' })
+    const form = verifyBtn.closest('form')
+    if (!form) {
+      throw new Error('enable form not found')
+    }
+
+    fireEvent.submit(form)
+
+    // Both submit and Cancel must be disabled while enableMutation is pending
+    await waitFor(() => expect(verifyBtn).toBeDisabled())
+    expect(cancelBtn).toBeDisabled()
+
+    // Programmatic double submit while pending must be ignored
+    fireEvent.submit(form)
+    expect(mockPost).toHaveBeenCalledTimes(2)
+    expect(mockPost).toHaveBeenLastCalledWith('/api/auth/2fa/enable', { code: '123456' })
+
+    // Failure shows inline invalid_code error and re-enables Cancel
+    rejectEnable(new Error('Invalid code'))
+    expect(await screen.findByText('security.invalid_code')).toBeInTheDocument()
+    expect(cancelBtn).not.toBeDisabled()
+
+    // Canceling and starting setup again must not show the stale error
+    fireEvent.click(cancelBtn)
+    fireEvent.click(await screen.findByRole('button', { name: 'security.setup_2fa' }))
+    await screen.findByLabelText('security.enter_code')
+    expect(screen.queryByText('security.invalid_code')).not.toBeInTheDocument()
+  })
 })

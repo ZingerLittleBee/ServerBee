@@ -110,6 +110,11 @@ impl AuthService {
     /// Minimum length for a user-chosen password.
     pub const MIN_PASSWORD_LEN: usize = 8;
 
+    /// Valid Argon2id PHC string matching `Argon2::default()` parameters
+    /// (`m=19456, t=2, p=1`), used to equalize verification timing when a
+    /// username does not exist.
+    pub(crate) const DUMMY_PASSWORD_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$c2VydmVyYmVlZHVtbXlzYWx0$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
     /// Validate a user-chosen password against the minimum strength policy.
     /// Applied wherever a user sets their own password (onboarding, change
     /// password); not applied to system-generated secrets.
@@ -228,8 +233,12 @@ impl AuthService {
         let user = user::Entity::find()
             .filter(user::Column::Username.eq(params.username))
             .one(db)
-            .await?
-            .ok_or(AppError::Unauthorized)?;
+            .await?;
+
+        let Some(user) = user else {
+            let _ = Self::verify_password_async(params.password, Self::DUMMY_PASSWORD_HASH).await;
+            return Err(AppError::Unauthorized);
+        };
 
         let valid = Self::verify_password_async(params.password, &user.password_hash).await?;
         if !valid {
@@ -1940,6 +1949,43 @@ mod tests {
                 .expect("query")
                 .is_none(),
             "the other mobile session must be revoked"
+        );
+    }
+
+    #[test]
+    fn dummy_password_hash_is_valid_and_matches_default_argon2_params() {
+        let dummy = PasswordHash::new(AuthService::DUMMY_PASSWORD_HASH)
+            .expect("DUMMY_PASSWORD_HASH must be a valid PHC string");
+        let real_hash = AuthService::hash_password("probe-password").unwrap();
+        let real = PasswordHash::new(&real_hash).unwrap();
+
+        assert_eq!(dummy.algorithm, real.algorithm);
+        assert_eq!(dummy.version, real.version);
+        assert_eq!(dummy.params, real.params);
+
+        // Must execute Argon2 verification cleanly and return Ok(false).
+        assert!(
+            !AuthService::verify_password("any-password", AuthService::DUMMY_PASSWORD_HASH)
+                .expect("dummy verification must not fail to parse")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_login_unknown_user_performs_argon2_work_and_returns_unauthorized() {
+        let (db, _tmp) = setup_test_db().await;
+
+        let start = Instant::now();
+        let err = AuthService::login(&db, login_params("nonexistent-user", "secret"))
+            .await
+            .expect_err("unknown username must fail with Unauthorized");
+        let elapsed = start.elapsed();
+
+        assert!(matches!(err, AppError::Unauthorized));
+        // Argon2id (m=19456, t=2, p=1) always takes multiple milliseconds, whereas
+        // an immediate SQLite miss without dummy hashing returns in <1ms.
+        assert!(
+            elapsed >= Duration::from_millis(5),
+            "expected Argon2 work on unknown username, but completed in {elapsed:?}"
         );
     }
 }

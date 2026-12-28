@@ -1,11 +1,14 @@
-import { fireEvent, render, screen } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ScheduledTask } from '@/hooks/use-scheduled-tasks'
+import type { ServerResponse } from '@/lib/api-schema'
 import { CAP_EXEC } from '@/lib/capabilities'
 import { ScheduledTaskDialog } from './scheduled-task-dialog'
 
 const mockCreateMutate = vi.fn()
 const mockUpdateMutate = vi.fn()
 const mockToastError = vi.fn()
+const mockUseServerList = vi.fn()
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -25,16 +28,7 @@ vi.mock('@/hooks/use-scheduled-tasks', () => ({
 }))
 
 vi.mock('@/lib/server-catalog', () => ({
-  useServerList: () => ({
-    data: [
-      {
-        capabilities: CAP_EXEC,
-        effective_capabilities: CAP_EXEC,
-        id: 'srv-1',
-        name: 'Web 1'
-      }
-    ]
-  })
+  useServerList: () => mockUseServerList()
 }))
 
 vi.mock('@/components/ui/checkbox', () => ({
@@ -57,9 +51,23 @@ vi.mock('@/components/ui/checkbox', () => ({
   )
 }))
 
-describe('ScheduledTaskDialog cron validation', () => {
+describe('ScheduledTaskDialog', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockUseServerList.mockReturnValue({
+      data: [
+        {
+          capabilities: CAP_EXEC,
+          effective_capabilities: CAP_EXEC,
+          id: 'srv-1',
+          name: 'Web 1'
+        }
+      ] as ServerResponse[]
+    })
+  })
+
+  afterEach(() => {
+    cleanup()
   })
 
   it('blocks submission and disables submit button when cron expression is invalid', () => {
@@ -114,5 +122,60 @@ describe('ScheduledTaskDialog cron validation', () => {
       }),
       expect.any(Object)
     )
+  })
+
+  it('handles stale ineligible server IDs, selects all CAP_EXEC servers, and toggles Select All / Deselect All', () => {
+    mockUseServerList.mockReturnValue({
+      data: [
+        { capabilities: CAP_EXEC, effective_capabilities: CAP_EXEC, id: 'srv-1', name: 'Exec 1' },
+        { capabilities: 0, effective_capabilities: 0, id: 'srv-stale', name: 'Disabled 1' }
+      ] as ServerResponse[]
+    })
+
+    const existingTask: ScheduledTask = {
+      command: 'echo hi',
+      created_at: '2026-01-01T00:00:00Z',
+      cron_expression: '0 0 * * * *',
+      enabled: true,
+      id: 'task-1',
+      last_run_at: null,
+      name: 'Existing Task',
+      next_run_at: null,
+      retry_count: 0,
+      retry_interval: 60,
+      server_ids: ['srv-stale'],
+      task_type: 'scheduled',
+      timeout: 300
+    }
+
+    render(<ScheduledTaskDialog onClose={vi.fn()} task={existingTask} />)
+
+    // Even though selectedServerIds.length === execEnabledServers.length (1 === 1),
+    // the only selected ID is ineligible, so the button must still offer Select All.
+    const selectBtn = screen.getByRole('button', { name: 'tasks.select_all' })
+    expect(selectBtn).not.toBeDisabled()
+
+    fireEvent.click(selectBtn)
+
+    // Clicking Select All selects eligible exec servers and switches label to Deselect All.
+    expect(screen.getByRole('button', { name: 'tasks.deselect_all' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Exec 1')).toBeChecked()
+    expect(screen.getByLabelText('Disabled 1')).not.toBeChecked()
+
+    // Clicking Deselect All clears the selection and switches back to Select All.
+    fireEvent.click(screen.getByRole('button', { name: 'tasks.deselect_all' }))
+    expect(screen.getByRole('button', { name: 'tasks.select_all' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Exec 1')).not.toBeChecked()
+  })
+
+  it('disables the Select All button when no servers have CAP_EXEC enabled', () => {
+    mockUseServerList.mockReturnValue({
+      data: [{ capabilities: 0, effective_capabilities: 0, id: 'srv-1', name: 'Disabled 1' }] as ServerResponse[]
+    })
+
+    render(<ScheduledTaskDialog onClose={vi.fn()} />)
+
+    const selectBtn = screen.getByRole('button', { name: 'tasks.select_all' })
+    expect(selectBtn).toBeDisabled()
   })
 })
