@@ -394,7 +394,7 @@ pub struct RiskProviderKey {
 }
 
 /// Configuration for the `[ip_quality]` section.
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct IpQualityConfig {
     /// Primary risk provider. Default: `ipapi_is`. Accepted: `none`, `ipapi_is`, `ip-api`.
     #[serde(default = "default_risk_provider")]
@@ -409,6 +409,16 @@ pub struct IpQualityConfig {
     /// calls `https://api.ipapi.is` anonymously (1000/day per source IP).
     #[serde(default)]
     pub ipapi_is: Option<RiskProviderKey>,
+}
+
+impl Default for IpQualityConfig {
+    fn default() -> Self {
+        Self {
+            risk_provider: default_risk_provider(),
+            risk_provider_fallback: default_risk_provider_fallback(),
+            ipapi_is: None,
+        }
+    }
 }
 
 impl IpQualityConfig {
@@ -836,6 +846,24 @@ mod tests {
             );
             Ok(())
         });
+    }
+
+    #[test]
+    fn ip_quality_default_provider_is_ipapi_is() {
+        let default_cfg = IpQualityConfig::default();
+        assert_eq!(default_cfg.risk_provider, "ipapi_is");
+        assert_eq!(default_cfg.risk_provider_fallback, "ip-api");
+        assert!(default_cfg.ipapi_is.is_none());
+        assert!(default_cfg.validate_warnings().is_empty());
+
+        let app_default = AppConfig::default();
+        assert_eq!(app_default.ip_quality.risk_provider, "ipapi_is");
+        assert_eq!(app_default.ip_quality.risk_provider_fallback, "ip-api");
+        assert!(app_default.ip_quality.validate_warnings().is_empty());
+
+        let toml_cfg: IpQualityConfig = toml::from_str("").unwrap();
+        assert_eq!(toml_cfg.risk_provider, "ipapi_is");
+        assert_eq!(toml_cfg.risk_provider_fallback, "ip-api");
     }
 
     #[test]

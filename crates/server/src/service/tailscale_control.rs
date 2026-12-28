@@ -3142,6 +3142,16 @@ pub(crate) enum LocalWhoIsError {
     VerificationFailed(String),
 }
 
+fn localapi_whois_path(peer_addr: SocketAddr) -> String {
+    if peer_addr.is_ipv4() {
+        format!("/localapi/v0/whois?addr={peer_addr}")
+    } else {
+        let mut ser = url::form_urlencoded::Serializer::new(String::new());
+        ser.append_pair("addr", &peer_addr.to_string());
+        format!("/localapi/v0/whois?{}", ser.finish())
+    }
+}
+
 pub(crate) async fn fetch_local_whois(
     configured_socket: &str,
     peer_addr: SocketAddr,
@@ -3152,13 +3162,7 @@ pub(crate) async fn fetch_local_whois(
         ));
     };
 
-    let path = if peer_addr.is_ipv4() {
-        format!("/localapi/v0/whois?addr={peer_addr}")
-    } else {
-        let mut ser = url::form_urlencoded::Serializer::new(String::new());
-        ser.append_pair("addr", &peer_addr.to_string());
-        format!("/localapi/v0/whois?{}", ser.finish())
-    };
+    let path = localapi_whois_path(peer_addr);
 
     let Some((status, body)) = localapi_request(
         &socket_path,
@@ -3762,7 +3766,7 @@ pub async fn verify_tailscale_whois_if_configured(
     if sock.is_empty() || !std::path::Path::new(sock).exists() {
         return true;
     }
-    let path = format!("/localapi/v0/whois?addr={peer}");
+    let path = localapi_whois_path(peer);
     let Some((status, body)) = localapi_get(sock, &path).await else {
         // Socket exists on filesystem but could not be connected (e.g. permission).
         return true;
@@ -4265,5 +4269,61 @@ mod tests {
             )
             .await;
         assert!(matches!(bad_role, Err(AppError::Validation(_))));
+    }
+
+    #[test]
+    fn localapi_whois_path_encodes_ipv6_socket_addr() {
+        let v4: SocketAddr = "100.64.0.1:41234".parse().unwrap();
+        assert_eq!(localapi_whois_path(v4), "/localapi/v0/whois?addr=100.64.0.1:41234");
+
+        let v6: SocketAddr = "[fd7a:115c:a1e0::1]:54321".parse().unwrap();
+        let path = localapi_whois_path(v6);
+        assert_eq!(
+            path,
+            "/localapi/v0/whois?addr=%5Bfd7a%3A115c%3Aa1e0%3A%3A1%5D%3A54321"
+        );
+        assert!(!path.contains('[') && !path.contains(']'));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verify_tailscale_whois_if_configured_url_encodes_ipv6_peer() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::UnixListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let sock_path = dir.path().join("tailscaled.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 2048];
+            let n = stream.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let request_line = req.lines().next().unwrap_or("");
+            // Emulate Go net/http rejecting unencoded '[' / ']' in the request target.
+            let response = if request_line.contains('[') || request_line.contains(']') {
+                "HTTP/1.1 400 Bad Request\r\nContent-Length: 11\r\nConnection: close\r\n\r\nBad Request"
+            } else if request_line
+                == "GET /localapi/v0/whois?addr=%5Bfd7a%3A115c%3Aa1e0%3A%3A1%5D%3A54321 HTTP/1.1"
+            {
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"UserProfile\":{\"LoginName\":\"alice@example.com\"}}"
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            };
+            stream.write_all(response.as_bytes()).await.unwrap();
+            let _ = stream.shutdown().await;
+            request_line.to_string()
+        });
+
+        let peer: SocketAddr = "[fd7a:115c:a1e0::1]:54321".parse().unwrap();
+        let ok = verify_tailscale_whois_if_configured(
+            sock_path.to_str().unwrap(),
+            peer,
+            "alice@example.com",
+        )
+        .await;
+        let seen_line = server.await.unwrap();
+        assert!(ok, "IPv6 WhoIs check should succeed; request line was: {seen_line}");
     }
 }

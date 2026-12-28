@@ -12,6 +12,11 @@ const serviceTranslations: Record<string, string> = {
   'dialog.addTitle': '添加监控',
   'dialog.editDescription': '更新服务监控配置。',
   'dialog.editTitle': '编辑监控',
+  'dnsConfig.expectedValues': '预期值（每行一个）',
+  'dnsConfig.nameserver': 'DNS 服务器',
+  'dnsConfig.recordType': '记录类型',
+  dnsExpectedPlaceholder: '1.1.1.1',
+  dnsNameserverPlaceholder: '8.8.8.8',
   'empty.createFirst': '创建第一个监控',
   'empty.noMonitors': '暂无服务监控配置。',
   'form.enabled': '启用',
@@ -291,6 +296,75 @@ describe('ServiceMonitorsPage', () => {
       monitor_type: 'whois',
       name: 'Railway WHOIS',
       target: 'demo.serverbee.app'
+    })
+  })
+
+  it('preserves trailing newlines while typing multiline DNS expected values', () => {
+    render(<ServiceMonitorsPage />)
+
+    fireEvent.click(screen.getByRole('button', { name: '添加监控' }))
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'dns' } })
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: 'DNS Check' } })
+    fireEvent.change(screen.getByLabelText('目标'), { target: { value: 'example.com' } })
+
+    const textarea = screen.getByLabelText('预期值（每行一个）')
+    fireEvent.change(textarea, { target: { value: '1.1.1.1\n' } })
+    expect(textarea).toHaveValue('1.1.1.1\n')
+
+    fireEvent.change(textarea, { target: { value: '1.1.1.1\n8.8.8.8\n' } })
+    expect(textarea).toHaveValue('1.1.1.1\n8.8.8.8\n')
+
+    const form = document.getElementById('monitor-form')
+    if (!(form instanceof HTMLFormElement)) {
+      throw new Error('monitor form not found')
+    }
+
+    fireEvent.submit(form)
+
+    expect(mockPost).toHaveBeenCalledWith('/api/service-monitors', {
+      config_json: { expected_values: ['1.1.1.1', '8.8.8.8'] },
+      enabled: true,
+      interval: 300,
+      monitor_type: 'dns',
+      name: 'DNS Check',
+      target: 'example.com'
+    })
+  })
+
+  it('allows clearing and typing comma-separated HTTP expected status codes', () => {
+    render(<ServiceMonitorsPage />)
+
+    fireEvent.click(screen.getByRole('button', { name: '添加监控' }))
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'http_keyword' } })
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: 'Health Check' } })
+    fireEvent.change(screen.getByLabelText('目标'), { target: { value: 'https://example.com/health' } })
+
+    const statusInput = screen.getByLabelText('预期状态码（逗号分隔）')
+    expect(statusInput).toHaveValue('200')
+
+    fireEvent.change(statusInput, { target: { value: '' } })
+    expect(statusInput).toHaveValue('')
+
+    fireEvent.change(statusInput, { target: { value: '200,' } })
+    expect(statusInput).toHaveValue('200,')
+
+    fireEvent.change(statusInput, { target: { value: '200, 201, 204' } })
+    expect(statusInput).toHaveValue('200, 201, 204')
+
+    const form = document.getElementById('monitor-form')
+    if (!(form instanceof HTMLFormElement)) {
+      throw new Error('monitor form not found')
+    }
+
+    fireEvent.submit(form)
+
+    expect(mockPost).toHaveBeenCalledWith('/api/service-monitors', {
+      config_json: { expected_status: [200, 201, 204] },
+      enabled: true,
+      interval: 300,
+      monitor_type: 'http_keyword',
+      name: 'Health Check',
+      target: 'https://example.com/health'
     })
   })
 })

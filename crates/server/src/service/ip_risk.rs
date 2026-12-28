@@ -384,7 +384,9 @@ impl IpRiskService {
             checked_at: now,
         };
 
-        self.write_cache(db, &snapshot, &providers_json).await;
+        if provider_result.is_some() {
+            self.write_cache(db, &snapshot, &providers_json).await;
+        }
 
         Some(snapshot)
     }
@@ -516,9 +518,7 @@ pub fn provider_for_config(
         "ipapi_is" => Some(Box::new(IpApiIsProvider::from_config(
             config.ipapi_is.as_ref(),
         )) as Box<dyn IpRiskProvider>),
-        "ip-api" => Some(Box::new(IpApiProvider {
-            client: build_provider_client(),
-        }) as Box<dyn IpRiskProvider>),
+        "ip-api" => Some(Box::new(IpApiProvider::new()) as Box<dyn IpRiskProvider>),
         _ => None, // "none" or unknown
     }
 }
@@ -531,16 +531,45 @@ pub fn provider_for_config(
 // deployments and ensure you understand the license terms at https://ip-api.com/docs/legal.
 // ---------------------------------------------------------------------------
 
+pub const IP_API_DEFAULT_ENDPOINT: &str = "http://ip-api.com";
+
 pub struct IpApiProvider {
+    endpoint: String,
     client: reqwest::Client,
 }
 
+impl Default for IpApiProvider {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl IpApiProvider {
-    pub fn parse_response(json: &str) -> ProviderResult {
-        let v: JsonValue = match serde_json::from_str(json) {
-            Ok(v) => v,
-            Err(_) => return ProviderResult::default(),
-        };
+    pub fn new() -> Self {
+        Self::with_endpoint(IP_API_DEFAULT_ENDPOINT)
+    }
+
+    pub fn with_endpoint(endpoint: impl Into<String>) -> Self {
+        Self {
+            endpoint: endpoint.into(),
+            client: build_provider_client(),
+        }
+    }
+
+    pub fn parse_response(json: &str) -> anyhow::Result<ProviderResult> {
+        let v: JsonValue = serde_json::from_str(json)?;
+
+        let status = v.get("status").and_then(JsonValue::as_str);
+        if status != Some("success") {
+            let message = v
+                .get("message")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("unknown error");
+            anyhow::bail!(
+                "ip-api lookup failed (status={}): {message}",
+                status.unwrap_or("missing")
+            );
+        }
 
         // ip-api.com does not provide a fraud/risk score.
         // It does provide proxy/hosting info in the pro tier, but the free
@@ -560,7 +589,7 @@ impl IpApiProvider {
                 .map(|_| "isp".to_string())
         };
 
-        ProviderResult {
+        Ok(ProviderResult {
             risk_score: None,
             is_proxy,
             is_vpn: None,
@@ -568,7 +597,7 @@ impl IpApiProvider {
             ip_type,
             raw: v,
             ..Default::default()
-        }
+        })
     }
 }
 
@@ -576,10 +605,13 @@ impl IpApiProvider {
 impl IpRiskProvider for IpApiProvider {
     async fn lookup(&self, ip: &str) -> anyhow::Result<ProviderResult> {
         // NOTE: HTTP only — ip-api.com does not support HTTPS on the free tier.
-        let url = format!("http://ip-api.com/json/{ip}?fields=status,message,country,countryCode,region,regionName,city,zip,lat,lon,timezone,isp,org,as,hosting,proxy,query");
-        let resp = self.client.get(&url).send().await?;
+        let url = format!(
+            "{}/json/{ip}?fields=status,message,country,countryCode,region,regionName,city,zip,lat,lon,timezone,isp,org,as,hosting,proxy,query",
+            self.endpoint.trim_end_matches('/')
+        );
+        let resp = self.client.get(&url).send().await?.error_for_status()?;
         let body = resp.text().await?;
-        Ok(Self::parse_response(&body))
+        Self::parse_response(&body)
     }
 
     fn name(&self) -> &'static str {
@@ -737,7 +769,11 @@ mod tests {
     #[tokio::test]
     async fn score_ip_no_provider_returns_geoip_baseline() {
         let (db, _tmp) = setup_test_db().await;
-        let cfg = IpQualityConfig::default(); // no live provider in tests
+        let cfg = IpQualityConfig {
+            risk_provider: "none".to_string(),
+            risk_provider_fallback: "none".to_string(),
+            ipapi_is: None,
+        };
         let service = IpRiskService::new(cfg);
         let geoip: Arc<RwLock<Option<GeoIpService>>> = Arc::new(RwLock::new(None));
 
@@ -944,7 +980,7 @@ mod tests {
             "org": "AS14061 DigitalOcean",
             "query": "1.2.3.4"
         }"#;
-        let result = IpApiProvider::parse_response(json);
+        let result = IpApiProvider::parse_response(json).expect("valid ip-api response");
         assert_eq!(result.is_hosting, Some(true));
         assert_eq!(result.ip_type, Some("datacenter".to_string()));
     }
@@ -960,9 +996,26 @@ mod tests {
             "org": "AS1234 Deutsche Telekom",
             "query": "5.6.7.8"
         }"#;
-        let result = IpApiProvider::parse_response(json);
+        let result = IpApiProvider::parse_response(json).expect("valid ip-api response");
         assert_eq!(result.is_hosting, Some(false));
         assert_eq!(result.ip_type, Some("isp".to_string()));
+    }
+
+    #[test]
+    fn ipapi_parse_rejects_fail_status_and_invalid_json() {
+        let fail_json = r#"{"status":"fail","message":"private range","query":"127.0.0.1"}"#;
+        assert!(
+            IpApiProvider::parse_response(fail_json).is_err(),
+            "status=fail must return Err so fallback runs"
+        );
+        assert!(
+            IpApiProvider::parse_response("<html>502 Bad Gateway</html>").is_err(),
+            "malformed JSON must return Err"
+        );
+        assert!(
+            IpApiProvider::parse_response("{}").is_err(),
+            "missing status field must return Err"
+        );
     }
 
     #[test]
@@ -1181,6 +1234,132 @@ mod tests {
         assert!(
             !should_construct_fallback,
             "fallback must not run when user opted out via risk_provider=none"
+        );
+    }
+
+    #[tokio::test]
+    async fn total_provider_failure_is_not_cached_and_retries_on_next_call() {
+        let (db, _tmp) = setup_test_db().await;
+        let geoip: Arc<RwLock<Option<GeoIpService>>> = Arc::new(RwLock::new(None));
+        let svc = IpRiskService::new(IpQualityConfig::default());
+
+        // First call: both providers fail -> returns geo-only snapshot, does NOT cache.
+        let failed = svc
+            .score_ip_with(
+                &db,
+                &geoip,
+                "9.9.9.9",
+                Some(Box::new(AlwaysFailProvider)),
+                Some(Box::new(AlwaysFailProvider)),
+            )
+            .await
+            .expect("geo-only snapshot");
+        assert!(failed.risk_score.is_none());
+        assert!(
+            ip_risk_cache::Entity::find_by_id("9.9.9.9")
+                .one(&db)
+                .await
+                .unwrap()
+                .is_none(),
+            "total provider failure must not write a 24h cache row"
+        );
+
+        // Second call after outage recovers: provider is called and result is cached.
+        let (mock, call_count) = MockProvider::new(ProviderResult {
+            risk_score: Some(65),
+            ..Default::default()
+        });
+        let recovered = svc
+            .score_ip_with(&db, &geoip, "9.9.9.9", Some(Box::new(mock)), None)
+            .await
+            .expect("recovered snapshot");
+        assert_eq!(call_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(recovered.risk_score, Some(65));
+        assert!(
+            ip_risk_cache::Entity::find_by_id("9.9.9.9")
+                .one(&db)
+                .await
+                .unwrap()
+                .is_some(),
+            "successful provider result must be cached"
+        );
+    }
+
+    async fn spawn_single_http_response(status_line: &'static str, body: &'static str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind local mock server");
+        let addr = listener.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn ipapi_http_429_5xx_and_api_fail_errors_trigger_fallback_without_poisoning_cache() {
+        let (db, _tmp) = setup_test_db().await;
+        let geoip: Arc<RwLock<Option<GeoIpService>>> = Arc::new(RwLock::new(None));
+        let svc = IpRiskService::new(IpQualityConfig::default());
+
+        let cases = [
+            ("198.51.100.1", "429 Too Many Requests", "rate limited"),
+            ("198.51.100.2", "503 Service Unavailable", "upstream error"),
+            (
+                "198.51.100.3",
+                "200 OK",
+                r#"{"status":"fail","message":"reserved range","query":"198.51.100.3"}"#,
+            ),
+            ("198.51.100.4", "200 OK", "not-json"),
+        ];
+
+        for (ip, status_line, body) in cases {
+            let endpoint = spawn_single_http_response(status_line, body).await;
+            let primary = IpApiProvider::with_endpoint(endpoint);
+            let snapshot = svc
+                .score_ip_with(
+                    &db,
+                    &geoip,
+                    ip,
+                    Some(Box::new(primary)),
+                    Some(Box::new(FixedScoreProvider {
+                        name: "fb",
+                        score: 88,
+                    })),
+                )
+                .await
+                .expect("fallback snapshot");
+            assert_eq!(
+                snapshot.risk_score,
+                Some(88),
+                "case ({status_line}, {body}) must fail primary and fall back to secondary provider"
+            );
+        }
+
+        // Also verify HTTP 429 without fallback does NOT poison ip_risk_cache.
+        let endpoint = spawn_single_http_response("429 Too Many Requests", "rate limited").await;
+        let primary = IpApiProvider::with_endpoint(endpoint);
+        let degraded = svc
+            .score_ip_with(&db, &geoip, "198.51.100.5", Some(Box::new(primary)), None)
+            .await
+            .expect("geo-only snapshot");
+        assert!(degraded.risk_score.is_none());
+        assert!(
+            ip_risk_cache::Entity::find_by_id("198.51.100.5")
+                .one(&db)
+                .await
+                .unwrap()
+                .is_none(),
+            "HTTP 429 from ip-api without fallback must not poison ip_risk_cache"
         );
     }
 }

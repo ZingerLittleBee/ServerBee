@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import i18next from 'i18next'
 import { useEffect, useRef } from 'react'
 import { toast } from 'sonner'
+import type { SecurityEventFilters } from '@/hooks/use-security-events'
 import type { SecurityEventDto, SecurityEventList } from '@/lib/api-schema'
 import type { IpQualitySnapshotData, ServerIpQualityData, UnlockResultDto, UnlockStatus } from '@/lib/ip-quality-types'
 import type { NetworkProbeResultData } from '@/lib/network-types'
@@ -280,6 +281,61 @@ function handleFirewallMessage(raw: { type: string } & Record<string, unknown>, 
   }
 }
 
+function isNonEmptyFilter(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0
+}
+
+function matchesTimeBounds(createdAt: string, since: unknown, until: unknown): boolean {
+  const hasSince = isNonEmptyFilter(since)
+  const hasUntil = isNonEmptyFilter(until)
+  if (!(hasSince || hasUntil)) {
+    return true
+  }
+  const createdAtMs = Date.parse(createdAt)
+  if (hasSince) {
+    const sinceMs = Date.parse(since)
+    if (!Number.isNaN(sinceMs) && (Number.isNaN(createdAtMs) || createdAtMs < sinceMs)) {
+      return false
+    }
+  }
+  if (hasUntil) {
+    const untilMs = Date.parse(until)
+    if (!Number.isNaN(untilMs) && (Number.isNaN(createdAtMs) || createdAtMs > untilMs)) {
+      return false
+    }
+  }
+  return true
+}
+
+function matchesSecurityEventQueryKey(
+  queryKey: readonly unknown[],
+  event: SecurityEventDto,
+  serverId: string
+): boolean {
+  if (queryKey.length <= 2) {
+    return true
+  }
+  const rawFilters = queryKey[2]
+  if (typeof rawFilters !== 'object' || rawFilters === null || Array.isArray(rawFilters)) {
+    return false
+  }
+  const filters = rawFilters as SecurityEventFilters
+  const eventServerId = event.server_id || serverId
+  if (isNonEmptyFilter(filters.server_id) && filters.server_id !== eventServerId) {
+    return false
+  }
+  if (isNonEmptyFilter(filters.event_type) && filters.event_type !== event.event_type) {
+    return false
+  }
+  if (isNonEmptyFilter(filters.severity) && filters.severity !== event.severity) {
+    return false
+  }
+  if (isNonEmptyFilter(filters.source_ip) && filters.source_ip !== event.source_ip) {
+    return false
+  }
+  return matchesTimeBounds(event.created_at, filters.since, filters.until)
+}
+
 function handleSecurityEventMessage(raw: { type: string } & Record<string, unknown>, queryClient: QueryClient): void {
   if (raw.type !== 'security_event') {
     return
@@ -295,8 +351,13 @@ function handleSecurityEventMessage(raw: { type: string } & Record<string, unkno
     return
   }
 
-  queryClient.setQueriesData<InfiniteData<SecurityEventList>>({ queryKey: ['security', 'events'] }, (prev) =>
-    prependSecurityEventToInfinite(prev, event)
+  const serverId = raw.server_id
+  queryClient.setQueriesData<InfiniteData<SecurityEventList>>(
+    {
+      queryKey: ['security', 'events'],
+      predicate: (query) => matchesSecurityEventQueryKey(query.queryKey, event, serverId)
+    },
+    (prev) => prependSecurityEventToInfinite(prev, event)
   )
   queryClient.invalidateQueries({ queryKey: ['security', 'stats'] })
 

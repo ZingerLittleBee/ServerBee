@@ -610,3 +610,82 @@ impl Modify for SecurityAddon {
     ),
 )]
 pub struct ApiDoc;
+
+#[cfg(test)]
+mod tests {
+    use super::ApiDoc;
+    use utoipa::OpenApi;
+
+    #[test]
+    fn dashboard_schemas_do_not_collide_under_model() {
+        let doc = serde_json::to_value(ApiDoc::openapi()).expect("serialize OpenAPI doc");
+        let schemas = doc["components"]["schemas"]
+            .as_object()
+            .expect("components.schemas object");
+
+        assert!(
+            !schemas.contains_key("Model"),
+            "entity Model structs must declare #[schema(as = ...)] to avoid colliding under 'Model'"
+        );
+
+        let dashboard = schemas
+            .get("Dashboard")
+            .expect("Dashboard schema must exist");
+        let dashboard_props = dashboard["properties"]
+            .as_object()
+            .expect("Dashboard properties");
+        assert!(dashboard_props.contains_key("name"));
+        assert!(dashboard_props.contains_key("is_default"));
+        assert!(dashboard_props.contains_key("updated_at"));
+        assert!(!dashboard_props.contains_key("dashboard_id"));
+        assert!(!dashboard_props.contains_key("widget_type"));
+
+        let widget = schemas
+            .get("DashboardWidget")
+            .expect("DashboardWidget schema must exist");
+        let widget_props = widget["properties"]
+            .as_object()
+            .expect("DashboardWidget properties");
+        assert!(widget_props.contains_key("dashboard_id"));
+        assert!(widget_props.contains_key("widget_type"));
+        assert!(widget_props.contains_key("grid_x"));
+        assert!(widget_props.contains_key("grid_y"));
+        assert!(widget_props.contains_key("grid_w"));
+        assert!(widget_props.contains_key("grid_h"));
+
+        let with_widgets = schemas
+            .get("DashboardWithWidgets")
+            .expect("DashboardWithWidgets schema must exist");
+        let all_of = with_widgets["allOf"]
+            .as_array()
+            .expect("DashboardWithWidgets must flatten Dashboard via allOf");
+        assert!(
+            all_of
+                .iter()
+                .any(|item| item.get("$ref").and_then(|v| v.as_str())
+                    == Some("#/components/schemas/Dashboard")),
+            "DashboardWithWidgets must reference Dashboard, got {all_of:?}"
+        );
+        let widgets_prop = all_of
+            .iter()
+            .find_map(|item| item.get("properties").and_then(|p| p.get("widgets")))
+            .expect("DashboardWithWidgets must declare widgets property");
+        assert_eq!(
+            widgets_prop["items"]["$ref"].as_str(),
+            Some("#/components/schemas/DashboardWidget")
+        );
+
+        assert_eq!(
+            doc["paths"]["/api/dashboards"]["get"]["responses"]["200"]["content"]
+                ["application/json"]["schema"]["items"]["$ref"]
+                .as_str(),
+            Some("#/components/schemas/Dashboard")
+        );
+        assert_eq!(
+            doc["paths"]["/api/dashboards"]["post"]["responses"]["200"]["content"]
+                ["application/json"]["schema"]["$ref"]
+                .as_str(),
+            Some("#/components/schemas/Dashboard")
+        );
+    }
+}

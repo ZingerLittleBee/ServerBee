@@ -173,6 +173,7 @@ export function AlertRuleForm({
   servers: Server[] | undefined
 }) {
   const { t } = useTranslation(['settings', 'common'])
+  const { t: tSecurity } = useTranslation('security')
   const [state, dispatch] = useReducer(alertRuleFormReducer, DEFAULT_STATE)
   const autoBlockEligible = useMemo(
     () => state.ruleItems.length > 0 && state.ruleItems.every((item) => AUTO_BLOCK_RULE_TYPES.has(item.rule_type)),
@@ -201,7 +202,15 @@ export function AlertRuleForm({
     { label: t('alerts.metric_network_latency'), value: 'network_latency' },
     { label: t('alerts.metric_network_packet_loss'), value: 'network_packet_loss' },
     { label: t('alerts.metric_ip_changed'), value: 'ip_changed' },
-    { label: t('alerts.metric_capability_granted'), value: 'capability_grant_detected' }
+    { label: t('alerts.metric_capability_granted'), value: 'capability_grant_detected' },
+    {
+      label: tSecurity('event_type.ssh_brute_force', { defaultValue: 'SSH Brute Force' }),
+      value: 'ssh_brute_force_detected'
+    },
+    {
+      label: tSecurity('event_type.port_scan', { defaultValue: 'Port Scan' }),
+      value: 'port_scan_detected'
+    }
   ]
 
   const handleCreate = (event: FormEvent) => {

@@ -86,7 +86,7 @@ function computeWidgetServerScope(widgetType: string, configJson: string): Serve
     case 'server-map':
       return selectedServerScope(config.server_ids, 'map')
     case 'uptime-timeline':
-      return configuredServerScope(config.server_ids, 'name')
+      return selectedServerScope(config.server_ids, 'name')
     case 'network-latency':
     case 'network-quality':
       return singleServerScope(config.server_id, 'name')
