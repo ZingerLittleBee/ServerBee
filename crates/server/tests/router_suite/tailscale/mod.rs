@@ -83,16 +83,71 @@ async fn tailscale_serve_auth_loopback_succeeds_for_http_and_ws_when_enabled() {
     assert_eq!(me_body["data"]["username"], "admin");
     assert_eq!(me_body["data"]["role"], "admin");
 
-    // 2. Unique local-part match ("admin@tailnet.ts.net" -> "admin") succeeds.
-    let local_part_resp = ts_client
+    // 2. Local-part fallback MUST NOT hijack `admin` from arbitrary domains (or
+    //    when tailnet is "-"), and only matches bare non-admin usernames when
+    //    `tailnet` is explicitly configured and matches the login domain.
+    let admin_external_resp = ts_client
+        .get(format!("{base_url}/api/auth/me"))
+        .header("Tailscale-User-Login", "admin@external.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(admin_external_resp.status(), 401);
+
+    let admin_tailnet_wild_resp = ts_client
         .get(format!("{base_url}/api/auth/me"))
         .header("Tailscale-User-Login", "admin@tailnet.ts.net")
         .send()
         .await
         .unwrap();
+    assert_eq!(admin_tailnet_wild_resp.status(), 401);
+
+    // Seed a bare member user and configure an explicit tailnet domain.
+    let _ = login_as_new_user(&admin, &base_url, "ts_local_member", "member").await;
+    let put_tailnet_resp = admin
+        .put(format!("{base_url}/api/tailscale/config"))
+        .json(&json!({
+            "enabled": false,
+            "provider": "tailscale",
+            "api_base_url": "https://api.tailscale.com",
+            "tailnet": "tailnet.ts.net",
+            "auth_enabled": true,
+            "auto_provision_role": ""
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_tailnet_resp.status(), 200);
+
+    // Even with matching tailnet, `admin@tailnet.ts.net` MUST still be rejected.
+    let admin_tailnet_resp = ts_client
+        .get(format!("{base_url}/api/auth/me"))
+        .header("Tailscale-User-Login", "admin@tailnet.ts.net")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(admin_tailnet_resp.status(), 401);
+
+    // Wrong domain is rejected for the bare member user too.
+    let member_wrong_domain = ts_client
+        .get(format!("{base_url}/api/auth/me"))
+        .header("Tailscale-User-Login", "ts_local_member@other.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(member_wrong_domain.status(), 401);
+
+    // Matching configured tailnet succeeds for the bare non-admin member user.
+    let local_part_resp = ts_client
+        .get(format!("{base_url}/api/auth/me"))
+        .header("Tailscale-User-Login", "ts_local_member@tailnet.ts.net")
+        .send()
+        .await
+        .unwrap();
     assert_eq!(local_part_resp.status(), 200);
     let local_part_body: Value = local_part_resp.json().await.unwrap();
-    assert_eq!(local_part_body["data"]["username"], "admin");
+    assert_eq!(local_part_body["data"]["username"], "ts_local_member");
+    assert_eq!(local_part_body["data"]["role"], "member");
 
     // 3. Linked OAuth identity email match succeeds.
     let member_client = login_as_new_user(&admin, &base_url, "ts_linked_user", "member").await;

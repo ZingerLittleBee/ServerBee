@@ -187,7 +187,11 @@ function areWidgetContentPropsEqual(prev: WidgetRendererProps, next: WidgetRende
     prev.widget.id !== next.widget.id ||
     prev.widget.widget_type !== next.widget.widget_type ||
     prev.widget.title !== next.widget.title ||
-    (next.widget.widget_type === 'module' && Boolean(prev.isEditing) !== Boolean(next.isEditing)) ||
+    (next.widget.widget_type === 'module' &&
+      (Boolean(prev.isEditing) !== Boolean(next.isEditing) ||
+        prev.widget.module_id !== next.widget.module_id ||
+        prev.widget.grid_w !== next.widget.grid_w ||
+        prev.widget.grid_h !== next.widget.grid_h)) ||
     (prev.widget.config_json !== next.widget.config_json &&
       contentConfigFingerprint(prev.widget.config_json) !== contentConfigFingerprint(next.widget.config_json))
   ) {
@@ -203,7 +207,7 @@ export function WidgetRenderer({ isEditing = false, widget, servers }: WidgetRen
   return (
     <WidgetErrorBoundary
       fallback={<ErrorFallback />}
-      key={`${widget.id}-${widget.widget_type}-${widget.title ?? ''}-${contentConfigFingerprint(widget.config_json)}`}
+      key={`${widget.id}-${widget.widget_type}-${widget.module_id ?? ''}-${widget.title ?? ''}-${contentConfigFingerprint(widget.config_json)}`}
     >
       <MemoizedWidgetContent isEditing={isEditing} servers={servers} widget={widget} />
     </WidgetErrorBoundary>

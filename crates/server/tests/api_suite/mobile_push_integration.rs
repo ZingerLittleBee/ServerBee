@@ -3149,8 +3149,16 @@ async fn attach_alert_webhook(
         }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let addr = listener.local_addr().unwrap();
+    let url = format!("http://{addr}/");
+    let loopback_guard =
+        serverbee_server::service::notification::NotificationService::allow_test_loopback_port(
+            addr.port(),
+        );
+    tokio::spawn(async move {
+        let _guard = loopback_guard;
+        axum::serve(listener, app).await.unwrap()
+    });
     let channel = client.post(format!("{base}/api/notifications")).bearer_auth(access)
         .json(&serde_json::json!({"name":"Atomic alert webhook","notify_type":"webhook","enabled":true,
             "config_json":{"url":url,"method":"POST","body_template":"{{event}}"}}))

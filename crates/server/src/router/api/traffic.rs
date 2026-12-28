@@ -57,6 +57,7 @@ pub struct ServerDailyQuery {
 }
 
 const DEFAULT_DAILY_WINDOW_DAYS: i64 = 30;
+const MAX_OVERVIEW_DAILY_DAYS: u32 = 3650;
 const MAX_CYCLE_HISTORY: u32 = 24;
 
 fn parse_query_date(value: &str, field: &str) -> Result<NaiveDate, AppError> {
@@ -191,7 +192,7 @@ pub async fn get_traffic_overview_daily(
     State(state): State<Arc<AppState>>,
     Query(q): Query<OverviewDailyQuery>,
 ) -> Result<Json<ApiResponse<Vec<DailyTraffic>>>, AppError> {
-    let days = q.days.unwrap_or(30);
+    let days = q.days.unwrap_or(30).clamp(1, MAX_OVERVIEW_DAILY_DAYS);
     let daily = TrafficService::overview_daily(&state.db, days).await?;
     ok(daily)
 }
@@ -278,4 +279,35 @@ pub async fn get_traffic_cycle(
     let history: Vec<CycleTraffic> = iter.collect();
 
     ok(CycleResponse { current, history })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use crate::test_utils::setup_test_db;
+
+    async fn test_state() -> (Arc<AppState>, tempfile::TempDir) {
+        let (db, tmp) = setup_test_db().await;
+        let mut config = AppConfig::default();
+        config.server.data_dir = tmp.path().to_string_lossy().to_string();
+        let state = AppState::new(db, config).await.expect("build test state");
+        (state, tmp)
+    }
+
+    #[tokio::test]
+    async fn overview_daily_clamps_extreme_days_without_panicking() {
+        let (state, _tmp) = test_state().await;
+
+        // Previously u32::MAX or ~100M caused chrono NaiveDate subtraction to panic.
+        for days in [Some(u32::MAX), Some(100_000_000), Some(0), None] {
+            let resp = get_traffic_overview_daily(
+                State(Arc::clone(&state)),
+                Query(OverviewDailyQuery { days }),
+            )
+            .await
+            .expect("clamped days query must succeed without panicking");
+            assert!(resp.0.data.is_empty());
+        }
+    }
 }

@@ -647,6 +647,7 @@ async fn send_knock(
     KnockAttempt::TransientError
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum WaitOutcome {
     Approved {
         server_id: String,
@@ -661,13 +662,22 @@ async fn wait_for_knock_decision(
     knock_url: &str,
     knock: &TailscaleKnockResponse,
 ) -> WaitOutcome {
+    let poll_floor = Duration::from_secs(knock.poll_interval_secs.clamp(1, 10));
+    wait_for_knock_decision_with_poll_floor(client, knock_url, knock, poll_floor).await
+}
+
+async fn wait_for_knock_decision_with_poll_floor(
+    client: &reqwest::Client,
+    knock_url: &str,
+    knock: &TailscaleKnockResponse,
+    poll_floor: Duration,
+) -> WaitOutcome {
     let url = format!(
         "{}/api/agent/tailscale-knock/{}/wait?timeout_secs={}",
         knock_url.trim_end_matches('/'),
         knock.knock_id,
         WAIT_LONG_POLL_TIMEOUT_SECS
     );
-    let poll_floor = Duration::from_secs(knock.poll_interval_secs.clamp(1, 10));
     let mut consecutive_errors: u32 = 0;
 
     loop {
@@ -697,14 +707,21 @@ async fn wait_for_knock_decision(
 
         let status = response.status();
         if status.is_success() {
-            consecutive_errors = 0;
             let wait_resp = match response
                 .json::<ApiEnvelope<TailscaleKnockWaitResponse>>()
                 .await
             {
                 Ok(envelope) => envelope.data,
                 Err(err) => {
-                    tracing::warn!(error = %err, "Failed to decode Tailscale wait response");
+                    consecutive_errors += 1;
+                    tracing::warn!(
+                        error = %err,
+                        attempt = consecutive_errors,
+                        "Failed to decode Tailscale wait response"
+                    );
+                    if consecutive_errors >= MAX_CONSECUTIVE_WAIT_FAILURES {
+                        return WaitOutcome::ReKnock;
+                    }
                     tokio::time::sleep(poll_floor).await;
                     continue;
                 }
@@ -727,12 +744,21 @@ async fn wait_for_knock_decision(
                     return WaitOutcome::ReKnock;
                 }
                 "pending" => {
+                    consecutive_errors = 0;
                     if started.elapsed() < Duration::from_secs(1) {
                         tokio::time::sleep(poll_floor).await;
                     }
                 }
                 other => {
-                    tracing::warn!(status = %other, "Unexpected Tailscale wait status");
+                    consecutive_errors += 1;
+                    tracing::warn!(
+                        status = %other,
+                        attempt = consecutive_errors,
+                        "Unexpected Tailscale wait status"
+                    );
+                    if consecutive_errors >= MAX_CONSECUTIVE_WAIT_FAILURES {
+                        return WaitOutcome::ReKnock;
+                    }
                     tokio::time::sleep(poll_floor).await;
                 }
             }
@@ -1122,5 +1148,139 @@ mod tests {
             state_dir.to_str().unwrap(),
             &config_path
         ));
+    }
+
+    fn sample_knock() -> TailscaleKnockResponse {
+        TailscaleKnockResponse {
+            knock_id: "knock-1".to_string(),
+            knock_secret: "secret-1".to_string(),
+            sas_code: "ABC-123".to_string(),
+            verified_ip: "100.64.0.10".to_string(),
+            expires_at: "2099-01-01T00:00:00Z".to_string(),
+            poll_interval_secs: 1,
+            already_approved: false,
+            server_id: None,
+            server_url: None,
+        }
+    }
+
+    async fn spawn_wait_server(
+        bodies: Vec<&'static str>,
+    ) -> (String, tokio::task::JoinHandle<usize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let handle = tokio::spawn(async move {
+            let mut served = 0usize;
+            for body in bodies {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 2048];
+                let _ = socket.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                served += 1;
+            }
+            served
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[tokio::test]
+    async fn wait_for_knock_decision_reknocks_after_repeated_malformed_json() {
+        let (url, server) = spawn_wait_server(vec![
+            "not-json",
+            "{broken",
+            "still-not-json",
+            "should-not-be-reached",
+        ])
+        .await;
+        let client = build_discovery_http_client().unwrap();
+        let knock = sample_knock();
+
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(3),
+            wait_for_knock_decision_with_poll_floor(
+                &client,
+                &url,
+                &knock,
+                Duration::from_millis(5),
+            ),
+        )
+        .await
+        .expect("must not loop infinitely on malformed JSON");
+
+        assert_eq!(outcome, WaitOutcome::ReKnock);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn wait_for_knock_decision_reknocks_after_repeated_unexpected_status() {
+        let (url, server) = spawn_wait_server(vec![
+            r#"{"data":{"status":"mystery"}}"#,
+            r#"{"data":{"status":"unknown_state"}}"#,
+            r#"{"data":{"status":"bogus"}}"#,
+            r#"{"data":{"status":"approved","server_id":"unreachable"}}"#,
+        ])
+        .await;
+        let client = build_discovery_http_client().unwrap();
+        let knock = sample_knock();
+
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(3),
+            wait_for_knock_decision_with_poll_floor(
+                &client,
+                &url,
+                &knock,
+                Duration::from_millis(5),
+            ),
+        )
+        .await
+        .expect("must not loop infinitely on unexpected wait status");
+
+        assert_eq!(outcome, WaitOutcome::ReKnock);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn wait_for_knock_decision_resets_error_counter_on_pending_and_accepts_approval() {
+        let (url, server) = spawn_wait_server(vec![
+            "bad-json-1",
+            "bad-json-2",
+            r#"{"data":{"status":"pending"}}"#,
+            r#"{"data":{"status":"weird"}}"#,
+            r#"{"data":{"status":"approved","server_id":"srv-42","server_url":"https://ts.example"}}"#,
+        ])
+        .await;
+        let client = build_discovery_http_client().unwrap();
+        let knock = sample_knock();
+
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(3),
+            wait_for_knock_decision_with_poll_floor(
+                &client,
+                &url,
+                &knock,
+                Duration::from_millis(5),
+            ),
+        )
+        .await
+        .expect("should reach approval after transient errors reset on pending");
+
+        assert_eq!(
+            outcome,
+            WaitOutcome::Approved {
+                server_id: "srv-42".to_string(),
+                server_url: Some("https://ts.example".to_string()),
+            }
+        );
+        assert_eq!(server.await.unwrap(), 5);
     }
 }

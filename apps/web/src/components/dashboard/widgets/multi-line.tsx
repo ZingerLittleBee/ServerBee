@@ -1,5 +1,5 @@
 import { useQueries } from '@tanstack/react-query'
-import { lazy, Suspense, useCallback, useMemo, useState } from 'react'
+import { lazy, Suspense, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { DashboardCard } from '@/components/dashboard/dashboard-card'
 import { WIDGET_PADDING_CLASS_NAME, WidgetHeader, WidgetSkeleton } from '@/components/dashboard/widget-chrome'
@@ -7,7 +7,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { api } from '@/lib/api-client'
 import type { ServerMetricRecord } from '@/lib/api-schema'
 import type { ServerMetrics } from '@/lib/server-catalog'
-import { cn, formatBytes } from '@/lib/utils'
+import { cn, formatBytes, isoWindow } from '@/lib/utils'
 import {
   extractRecordMetric,
   formatChartDateTime,
@@ -109,30 +109,14 @@ export function MultiLineWidget({ config, servers, title }: MultiLineWidgetProps
   const hours = config.hours ?? DEFAULT_HOURS
   const interval = config.interval ?? DEFAULT_INTERVAL
 
-  // Sliding time window: update `from`/`to` on each refetch cycle
-  const [timeRange, setTimeRange] = useState(() => {
-    const now = new Date()
-    return {
-      from: new Date(now.getTime() - hours * 3600 * 1000).toISOString(),
-      to: now.toISOString()
-    }
-  })
-
-  const refreshTimeRange = useCallback(() => {
-    const now = new Date()
-    setTimeRange({
-      from: new Date(now.getTime() - hours * 3600 * 1000).toISOString(),
-      to: now.toISOString()
-    })
-  }, [hours])
-
   const queries = useQueries({
     queries: server_ids.map((sid) => ({
       queryKey: ['servers', sid, 'records', hours, interval],
-      queryFn: () => {
-        refreshTimeRange()
+      queryFn: ({ signal }: { signal: AbortSignal }) => {
+        const { from, to } = isoWindow(hours)
         return api.get<ServerMetricRecord[]>(
-          `/api/servers/${sid}/records?from=${encodeURIComponent(timeRange.from)}&to=${encodeURIComponent(timeRange.to)}&interval=${encodeURIComponent(interval)}`
+          `/api/servers/${sid}/records?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&interval=${encodeURIComponent(interval)}`,
+          { signal }
         )
       },
       enabled: sid.length > 0,

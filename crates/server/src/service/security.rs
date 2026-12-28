@@ -617,9 +617,11 @@ impl SecurityService {
                 } else {
                     model.count = Set(row.count.saturating_add(1));
                 }
-                // Ordered admission is primary. A late historical record or
-                // wall-clock correction still must not regress durable cooldown.
-                model.last_notified_at = Set(now.max(row.last_notified_at));
+                if should_notify {
+                    // Ordered admission is primary. A late historical record or
+                    // wall-clock correction still must not regress durable cooldown.
+                    model.last_notified_at = Set(now.max(row.last_notified_at));
+                }
                 model.resolved = Set(false);
                 model.resolved_at = Set(None);
                 model.updated_at = Set(now.max(row.updated_at));
@@ -967,8 +969,10 @@ mod tests {
         use tokio::io::AsyncReadExt;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
+        let loopback_guard = NotificationService::allow_test_loopback_port(port);
         let (tx, rx) = tokio::sync::oneshot::channel::<String>();
         tokio::spawn(async move {
+            let _guard = loopback_guard;
             if let Ok((mut socket, _)) = listener.accept().await {
                 let mut buf = Vec::new();
                 let mut chunk = [0u8; 1024];
@@ -1453,5 +1457,67 @@ mod tests {
             .expect("webhook fired")
             .expect("recv");
         assert!(body.contains("triggered"), "webhook body: {body}");
+    }
+
+    #[tokio::test]
+    async fn dedupe_suppressed_event_preserves_last_notified_at_and_prevents_starvation() {
+        let (db, _tmp) = setup_test_db().await;
+        insert_server(&db, "srv-1").await;
+        insert_rule(
+            &db,
+            "rule-bf-dedupe",
+            r#"[{"rule_type":"ssh_brute_force_detected","security":{"min_failed_count":5,"dedupe_window_seconds":300}}]"#,
+            None,
+        )
+        .await;
+        let (svc, _rx) = build_service(db.clone(), Arc::new(AppConfig::default()));
+        let payload = brute_force_payload("203.0.113.99", 10);
+
+        let t0 = Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap();
+        let t1_suppressed = t0 + chrono::Duration::seconds(240); // +4m (< 5m window)
+        let t2_after_window = t0 + chrono::Duration::seconds(360); // +6m (>= t0 + 5m, but < t1 + 5m)
+
+        // Event 1 at t0 notifies and sets last_notified_at = t0.
+        let txn = db.begin().await.unwrap();
+        let m0 = svc
+            .evaluate_rules(&txn, "srv-1", &payload, t0, false)
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+        assert_eq!(m0.len(), 1);
+        assert!(m0[0].should_notify);
+        assert_eq!(m0[0].state.last_notified_at, t0);
+        assert_eq!(m0[0].state.count, 1);
+
+        // Event 2 at t0 + 4m is suppressed and must NOT advance last_notified_at.
+        let txn = db.begin().await.unwrap();
+        let m1 = svc
+            .evaluate_rules(&txn, "srv-1", &payload, t1_suppressed, false)
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+        assert_eq!(m1.len(), 1);
+        assert!(!m1[0].should_notify);
+        assert_eq!(
+            m1[0].state.last_notified_at, t0,
+            "dedupe-suppressed event must preserve original last_notified_at"
+        );
+        assert_eq!(m1[0].state.updated_at, t1_suppressed);
+        assert_eq!(m1[0].state.count, 2);
+
+        // Event 3 at t0 + 6m must notify (proving no sliding-window alert starvation).
+        let txn = db.begin().await.unwrap();
+        let m2 = svc
+            .evaluate_rules(&txn, "srv-1", &payload, t2_after_window, false)
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+        assert_eq!(m2.len(), 1);
+        assert!(
+            m2[0].should_notify,
+            "ongoing attack must re-notify once dedupe_window_seconds elapses since last notification"
+        );
+        assert_eq!(m2[0].state.last_notified_at, t2_after_window);
+        assert_eq!(m2[0].state.count, 3);
     }
 }

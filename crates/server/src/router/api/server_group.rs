@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::entity::server_group;
 use crate::error::{ApiResponse, AppError, ok};
+use crate::service::db_error::is_unique_violation;
 use crate::state::AppState;
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -91,6 +92,7 @@ async fn create_group(
         )));
     }
 
+    let group_name = body.name.clone();
     let new_group = server_group::ActiveModel {
         id: Set(Uuid::new_v4().to_string()),
         name: Set(body.name),
@@ -98,7 +100,13 @@ async fn create_group(
         created_at: Set(Utc::now()),
     };
 
-    let result = new_group.insert(&state.db).await?;
+    let result = new_group.insert(&state.db).await.map_err(|e| {
+        if is_unique_violation(&e) {
+            AppError::Conflict(format!("Group '{group_name}' already exists"))
+        } else {
+            e.into()
+        }
+    })?;
     ok(result)
 }
 
@@ -127,18 +135,37 @@ async fn update_group(
         .ok_or_else(|| AppError::NotFound("Server group not found".to_string()))?;
 
     let mut active: server_group::ActiveModel = model.into();
+    let mut conflict_name: Option<String> = None;
 
     if let Some(name) = body.name {
         if name.is_empty() {
             return Err(AppError::Validation("Name cannot be empty".to_string()));
         }
+        let existing = server_group::Entity::find()
+            .filter(server_group::Column::Name.eq(&name))
+            .filter(server_group::Column::Id.ne(&id))
+            .one(&state.db)
+            .await?;
+        if existing.is_some() {
+            return Err(AppError::Conflict(format!("Group '{name}' already exists")));
+        }
+        conflict_name = Some(name.clone());
         active.name = Set(name);
     }
     if let Some(weight) = body.weight {
         active.weight = Set(weight);
     }
 
-    let updated = active.update(&state.db).await?;
+    let updated = active.update(&state.db).await.map_err(|e| {
+        if is_unique_violation(&e) {
+            AppError::Conflict(format!(
+                "Group '{}' already exists",
+                conflict_name.as_deref().unwrap_or("")
+            ))
+        } else {
+            e.into()
+        }
+    })?;
     ok(updated)
 }
 
@@ -167,4 +194,101 @@ async fn delete_group(
     }
 
     ok("ok")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use crate::test_utils::setup_test_db;
+
+    async fn test_state() -> (Arc<AppState>, tempfile::TempDir) {
+        let (db, tmp) = setup_test_db().await;
+        let mut config = AppConfig::default();
+        config.server.data_dir = tmp.path().to_string_lossy().to_string();
+        let state = AppState::new(db, config).await.expect("build test state");
+        (state, tmp)
+    }
+
+    #[tokio::test]
+    async fn update_group_renaming_to_existing_name_returns_conflict() {
+        let (state, _tmp) = test_state().await;
+
+        let alpha = create_group(
+            State(Arc::clone(&state)),
+            Json(CreateGroupRequest {
+                name: "Alpha".to_string(),
+            }),
+        )
+        .await
+        .expect("create Alpha")
+        .0
+        .data;
+        let beta = create_group(
+            State(Arc::clone(&state)),
+            Json(CreateGroupRequest {
+                name: "Beta".to_string(),
+            }),
+        )
+        .await
+        .expect("create Beta")
+        .0
+        .data;
+
+        let err = update_group(
+            State(Arc::clone(&state)),
+            Path(beta.id.clone()),
+            Json(UpdateGroupRequest {
+                name: Some("Alpha".to_string()),
+                weight: Some(5),
+            }),
+        )
+        .await
+        .expect_err("renaming to an existing group name must fail");
+        assert!(
+            matches!(err, AppError::Conflict(_)),
+            "expected AppError::Conflict (409), got {err:?}"
+        );
+
+        // Original groups must remain unmodified.
+        let reloaded_beta = server_group::Entity::find_by_id(&beta.id)
+            .one(&state.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reloaded_beta.name, "Beta");
+        assert_eq!(reloaded_beta.weight, 0);
+        assert_eq!(alpha.name, "Alpha");
+    }
+
+    #[tokio::test]
+    async fn update_group_with_own_name_succeeds() {
+        let (state, _tmp) = test_state().await;
+
+        let alpha = create_group(
+            State(Arc::clone(&state)),
+            Json(CreateGroupRequest {
+                name: "Alpha".to_string(),
+            }),
+        )
+        .await
+        .expect("create Alpha")
+        .0
+        .data;
+
+        let updated = update_group(
+            State(Arc::clone(&state)),
+            Path(alpha.id.clone()),
+            Json(UpdateGroupRequest {
+                name: Some("Alpha".to_string()),
+                weight: Some(42),
+            }),
+        )
+        .await
+        .expect("updating a group with its own name must succeed")
+        .0
+        .data;
+        assert_eq!(updated.name, "Alpha");
+        assert_eq!(updated.weight, 42);
+    }
 }

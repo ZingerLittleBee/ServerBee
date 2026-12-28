@@ -9,18 +9,34 @@ final class MaintenanceActionsViewModel {
     var errorMessage: String?
 
     func create(_ request: CreateMaintenanceRequest, apiClient: APIClient) async -> Bool {
-        await perform { let _: Maintenance = try await apiClient.post("/api/maintenances", body: request) }
+        await perform(fallback: String(localized: "Couldn't create maintenance window.")) {
+            let _: Maintenance = try await apiClient.post("/api/maintenances", body: request)
+        }
     }
 
     func update(id: String, _ request: UpdateMaintenanceRequest, apiClient: APIClient) async -> Bool {
-        await perform { let _: Maintenance = try await apiClient.put("/api/maintenances/\(id)", body: request) }
+        await perform(
+            notFoundMessage: String(localized: "Maintenance window not found."),
+            fallback: String(localized: "Couldn't update maintenance window.")
+        ) {
+            let _: Maintenance = try await apiClient.put("/api/maintenances/\(id)", body: request)
+        }
     }
 
     func delete(id: String, apiClient: APIClient) async -> Bool {
-        await perform { let _: String = try await apiClient.delete("/api/maintenances/\(id)") }
+        await perform(
+            notFoundMessage: String(localized: "Maintenance window not found."),
+            fallback: String(localized: "Couldn't delete maintenance window.")
+        ) {
+            let _: String = try await apiClient.delete("/api/maintenances/\(id)")
+        }
     }
 
-    private func perform(_ action: () async throws -> Void) async -> Bool {
+    private func perform(
+        notFoundMessage: String? = nil,
+        fallback: String,
+        _ action: () async throws -> Void
+    ) async -> Bool {
         isWorking = true
         errorMessage = nil
         defer { isWorking = false }
@@ -28,7 +44,11 @@ final class MaintenanceActionsViewModel {
             try await action()
             return true
         } catch {
-            errorMessage = DockerViewModel.unavailableText(for: error)
+            errorMessage = APIError.actionMessage(
+                for: error,
+                notFoundMessage: notFoundMessage,
+                fallback: fallback
+            )
             return false
         }
     }

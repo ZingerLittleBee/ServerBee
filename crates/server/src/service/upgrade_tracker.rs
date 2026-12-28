@@ -108,25 +108,44 @@ impl UpgradeJobTracker {
         let server_id = server_id.into();
         let target_version = target_version.into();
 
-        if let Some(existing) = self.jobs.get(&server_id)
-            && existing.status == UpgradeStatus::Running
-        {
-            return Err(StartUpgradeJobError::Conflict(Box::new(existing.clone())));
-        }
-
-        let job = UpgradeJob {
-            server_id: server_id.clone(),
-            job_id: Uuid::new_v4().to_string(),
-            target_version,
-            stage: UpgradeStage::Downloading,
-            status: UpgradeStatus::Running,
-            error: None,
-            backup_path: None,
-            started_at: Utc::now(),
-            finished_at: None,
+        let job = match self.jobs.entry(server_id.clone()) {
+            dashmap::mapref::entry::Entry::Occupied(mut occupied) => {
+                if occupied.get().status == UpgradeStatus::Running {
+                    return Err(StartUpgradeJobError::Conflict(Box::new(
+                        occupied.get().clone(),
+                    )));
+                }
+                let job = UpgradeJob {
+                    server_id,
+                    job_id: Uuid::new_v4().to_string(),
+                    target_version,
+                    stage: UpgradeStage::Downloading,
+                    status: UpgradeStatus::Running,
+                    error: None,
+                    backup_path: None,
+                    started_at: Utc::now(),
+                    finished_at: None,
+                };
+                occupied.insert(job.clone());
+                job
+            }
+            dashmap::mapref::entry::Entry::Vacant(vacant) => {
+                let job = UpgradeJob {
+                    server_id,
+                    job_id: Uuid::new_v4().to_string(),
+                    target_version,
+                    stage: UpgradeStage::Downloading,
+                    status: UpgradeStatus::Running,
+                    error: None,
+                    backup_path: None,
+                    started_at: Utc::now(),
+                    finished_at: None,
+                };
+                vacant.insert(job.clone());
+                job
+            }
         };
 
-        self.jobs.insert(server_id, job.clone());
         self.broadcast_progress(&job);
 
         Ok(job)
@@ -545,4 +564,58 @@ mod tests {
         );
     }
 
+    #[test]
+    fn start_job_concurrent_calls_allow_only_one_running_job() {
+        use std::sync::{Arc, Barrier};
+
+        let workers = 16usize;
+
+        for round in 0..25 {
+            let (tx, mut rx) = broadcast::channel(64);
+            let tracker = Arc::new(UpgradeJobTracker::new(tx));
+            let barrier = Arc::new(Barrier::new(workers));
+            let server_id = format!("server-race-{round}");
+
+            let mut handles = Vec::with_capacity(workers);
+            for idx in 0..workers {
+                let tracker = Arc::clone(&tracker);
+                let barrier = Arc::clone(&barrier);
+                let server_id = server_id.clone();
+                handles.push(std::thread::spawn(move || {
+                    barrier.wait();
+                    tracker.start_job(server_id, format!("2.0.{idx}"))
+                }));
+            }
+
+            let mut winners = Vec::new();
+            let mut conflicts = Vec::new();
+            for handle in handles {
+                match handle.join().unwrap() {
+                    Ok(job) => winners.push(job),
+                    Err(StartUpgradeJobError::Conflict(existing)) => conflicts.push(existing),
+                }
+            }
+
+            assert_eq!(
+                winners.len(),
+                1,
+                "round {round}: exactly one concurrent start_job must succeed"
+            );
+            assert_eq!(conflicts.len(), workers - 1);
+            let winner = &winners[0];
+            for existing in &conflicts {
+                assert_eq!(existing.job_id, winner.job_id);
+                assert_eq!(existing.status, UpgradeStatus::Running);
+            }
+            assert_eq!(
+                tracker.get(&server_id).expect("winning job tracked").job_id,
+                winner.job_id
+            );
+            assert!(rx.try_recv().is_ok(), "winner should broadcast progress");
+            assert!(
+                rx.try_recv().is_err(),
+                "conflicts must not emit extra progress broadcasts"
+            );
+        }
+    }
 }

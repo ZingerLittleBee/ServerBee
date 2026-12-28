@@ -17,6 +17,16 @@ import { useServerList } from '@/lib/server-catalog'
 
 const CRON_SPLIT_RE = /\s+/
 
+function isCronFormatValid(value: string): boolean {
+  const trimmed = value.trim()
+  if (!trimmed) {
+    return false
+  }
+  // Basic validation: must have 5-7 space-separated parts
+  const parts = trimmed.split(CRON_SPLIT_RE)
+  return parts.length >= 5 && parts.length <= 7
+}
+
 interface Props {
   onClose: () => void
   task?: ScheduledTask | null
@@ -69,6 +79,16 @@ export function ScheduledTaskDialog({ onClose, task }: Props) {
       return
     }
 
+    if (state.cronError || !isCronFormatValid(state.cronExpression)) {
+      const errorMessage =
+        state.cronError || t('tasks.scheduled.invalid_cron', { defaultValue: 'Invalid cron expression' })
+      if (!state.cronError) {
+        patch({ cronError: errorMessage })
+      }
+      toast.error(errorMessage)
+      return
+    }
+
     if (isEdit) {
       const input: UpdateScheduledTaskInput & { id: string } = {
         id: task.id,
@@ -104,28 +124,28 @@ export function ScheduledTaskDialog({ onClose, task }: Props) {
     }))
   }
 
+  const execEnabledServers = servers
+    ? servers.filter((server) =>
+        getEffectiveCapabilityEnabled(server.effective_capabilities, server.capabilities, CAP_EXEC)
+      )
+    : []
+  const allExecSelected =
+    execEnabledServers.length > 0 && execEnabledServers.every((server) => state.selectedServerIds.includes(server.id))
+
   const selectAll = () => {
-    if (!servers) {
+    if (execEnabledServers.length === 0) {
       return
     }
-    const execEnabled = servers.filter((server) =>
-      getEffectiveCapabilityEnabled(server.effective_capabilities, server.capabilities, CAP_EXEC)
-    )
     patch({
-      selectedServerIds:
-        state.selectedServerIds.length === execEnabled.length ? [] : execEnabled.map((server) => server.id)
+      selectedServerIds: allExecSelected ? [] : execEnabledServers.map((server) => server.id)
     })
   }
 
   const handleCronChange = (value: string) => {
-    let cronError = ''
-    if (value.trim()) {
-      // Basic validation: must have 5-7 space-separated parts
-      const parts = value.trim().split(CRON_SPLIT_RE)
-      if (parts.length < 5 || parts.length > 7) {
-        cronError = t('tasks.scheduled.invalid_cron', { defaultValue: 'Invalid cron expression' })
-      }
-    }
+    const cronError =
+      value.trim() && !isCronFormatValid(value)
+        ? t('tasks.scheduled.invalid_cron', { defaultValue: 'Invalid cron expression' })
+        : ''
     patch({ cronExpression: value, cronError })
   }
 
@@ -234,8 +254,14 @@ export function ScheduledTaskDialog({ onClose, task }: Props) {
           <div>
             <div className="mb-2 flex items-center justify-between">
               <span className="font-medium text-sm">{t('tasks.target_servers')}</span>
-              <Button onClick={selectAll} size="sm" type="button" variant="ghost">
-                {t('tasks.select_all')}
+              <Button
+                disabled={execEnabledServers.length === 0}
+                onClick={selectAll}
+                size="sm"
+                type="button"
+                variant="ghost"
+              >
+                {allExecSelected ? t('tasks.deselect_all') : t('tasks.select_all')}
               </Button>
             </div>
             {!servers || servers.length === 0 ? (
@@ -280,6 +306,8 @@ export function ScheduledTaskDialog({ onClose, task }: Props) {
                 isPending ||
                 !state.name.trim() ||
                 !state.cronExpression.trim() ||
+                Boolean(state.cronError) ||
+                !isCronFormatValid(state.cronExpression) ||
                 !state.command.trim() ||
                 state.selectedServerIds.length === 0
               }

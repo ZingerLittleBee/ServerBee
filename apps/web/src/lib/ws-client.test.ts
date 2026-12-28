@@ -101,4 +101,72 @@ describe('WsClient', () => {
     vi.advanceTimersByTime(1500) // past initial ~1000ms + jitter
     expect(MockWebSocket.instances.length).toBe(2) // reconnected
   })
+
+  it('logs subscriber exceptions and continues dispatching to subsequent handlers', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const ws = new WsClient('/api/ws/test')
+      const boom = new Error('subscriber failure')
+      const h1 = vi.fn(() => {
+        throw boom
+      })
+      const h2 = vi.fn()
+      ws.onMessage(h1)
+      ws.onMessage(h2)
+      MockWebSocket.instances[0].simulateOpen()
+      MockWebSocket.instances[0].simulateMessage({ type: 'ping' })
+
+      expect(h1).toHaveBeenCalledWith({ type: 'ping' })
+      expect(h2).toHaveBeenCalledWith({ type: 'ping' })
+      expect(errorSpy).toHaveBeenCalledWith('WebSocket message handler failed:', boom)
+    } finally {
+      errorSpy.mockRestore()
+    }
+  })
+
+  it('ignores malformed JSON without calling handlers or logging errors', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const ws = new WsClient('/api/ws/test')
+      const handler = vi.fn()
+      ws.onMessage(handler)
+      MockWebSocket.instances[0].simulateOpen()
+      MockWebSocket.instances[0].onmessage?.({ data: '{invalid-json' })
+
+      expect(handler).not.toHaveBeenCalled()
+      expect(errorSpy).not.toHaveBeenCalled()
+    } finally {
+      errorSpy.mockRestore()
+    }
+  })
+
+  it('isolates throwing connection-state listeners on disconnect and still schedules reconnect', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const ws = new WsClient('/api/ws/test')
+      const boom = new Error('disconnect listener failure')
+      const l1 = vi.fn((state: string) => {
+        if (state === 'disconnected') {
+          throw boom
+        }
+      })
+      const l2 = vi.fn()
+      ws.onConnectionStateChange(l1)
+      ws.onConnectionStateChange(l2)
+
+      // Transition to connected first so disconnect triggers setConnectionState('disconnected')
+      MockWebSocket.instances[0].simulateOpen()
+      MockWebSocket.instances[0].simulateClose()
+
+      expect(l1).toHaveBeenCalledWith('disconnected')
+      expect(l2).toHaveBeenCalledWith('disconnected')
+      expect(errorSpy).toHaveBeenCalledWith('[WS] Connection state listener error:', boom)
+
+      expect(MockWebSocket.instances.length).toBe(1)
+      vi.advanceTimersByTime(1500)
+      expect(MockWebSocket.instances.length).toBe(2)
+    } finally {
+      errorSpy.mockRestore()
+    }
+  })
 })

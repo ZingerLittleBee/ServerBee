@@ -18,11 +18,26 @@ function LanguageSwitcher() {
   )
 }
 
-function NavLink({ to, label }: { to: string; label: string }) {
+function NavLink({
+  exact = false,
+  label,
+  matchPrefixes,
+  to
+}: {
+  exact?: boolean
+  label: string
+  matchPrefixes?: string[]
+  to: string
+}) {
   const location = useLocation()
-  const active = location.pathname === to || location.pathname.startsWith(`${to}/`)
+  const pathname =
+    location.pathname.length > 1 && location.pathname.endsWith('/') ? location.pathname.slice(0, -1) : location.pathname
+  const matchesPrefix = (prefix: string) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+  const active =
+    pathname === to || (!exact && pathname.startsWith(`${to}/`)) || (matchPrefixes?.some(matchesPrefix) ?? false)
   return (
     <Link
+      aria-current={active ? 'page' : undefined}
       className={cn(
         'text-sm transition-colors hover:text-foreground',
         active ? 'font-medium text-foreground underline underline-offset-4' : 'text-muted-foreground'
@@ -47,7 +62,7 @@ export function StatusHeader() {
         </Link>
 
         <nav className="flex flex-1 items-center justify-center gap-6">
-          <NavLink label={t('nav_servers')} to="/status" />
+          <NavLink exact label={t('nav_servers')} matchPrefixes={['/status/server']} to="/status" />
           {config?.show_network && <NavLink label={t('nav_network')} to="/status/network" />}
           {config?.show_ip_quality && <NavLink label={t('nav_ip_quality')} to="/status/ip-quality" />}
         </nav>

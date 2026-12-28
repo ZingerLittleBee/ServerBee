@@ -36,11 +36,16 @@ struct NetworkProbeConfigView: View {
                 presetTargetsSection
             }
         }
-        .overlay { if !loaded { ProgressView() } }
+        .overlay {
+            if Self.shouldShowLoadingOverlay(loaded: loaded, isLoading: viewModel.isLoading) {
+                ProgressView()
+            }
+        }
         .navigationTitle(String(localized: "Network Probes"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { addToolbar }
         .task { await initialLoad() }
+        .refreshable { await loadConfig() }
         .sheet(isPresented: $showCreate) {
             NetworkProbeTargetFormSheet(editing: nil, viewModel: viewModel)
         }
@@ -197,13 +202,19 @@ private extension NetworkProbeConfigView {
 
     func initialLoad() async {
         guard !loaded else { return }
+        await loadConfig()
+    }
+
+    func loadConfig() async {
         await viewModel.load(apiClient: apiClient)
         if let setting = viewModel.setting {
             interval = setting.interval
             packetCount = setting.packetCount
             defaultTargetIds = Set(setting.defaultTargetIds)
         }
-        loaded = viewModel.setting != nil || viewModel.loadError == nil
+        if viewModel.setting != nil || viewModel.loadError == nil {
+            loaded = true
+        }
     }
 
     func saveSetting() async {
@@ -215,5 +226,11 @@ private extension NetworkProbeConfigView {
             ),
             apiClient: apiClient
         )
+    }
+}
+
+extension NetworkProbeConfigView {
+    static func shouldShowLoadingOverlay(loaded: Bool, isLoading: Bool) -> Bool {
+        !loaded && isLoading
     }
 }

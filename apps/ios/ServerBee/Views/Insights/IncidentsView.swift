@@ -16,10 +16,16 @@ struct IncidentsView: View {
     @State private var maintenanceEditTarget: Maintenance?
     @State private var maintenanceDeleteTarget: Maintenance?
 
+    var showsAllClear: Bool {
+        viewModel.activeIncidents.isEmpty
+            && viewModel.recentResolved.isEmpty
+            && viewModel.upcomingMaintenances.isEmpty
+    }
+
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
-                if viewModel.activeIncidents.isEmpty && viewModel.recentResolved.isEmpty && viewModel.maintenances.isEmpty {
+                if showsAllClear {
                     allClear
                 }
                 if !viewModel.activeIncidents.isEmpty {

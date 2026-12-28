@@ -28,10 +28,15 @@ struct IpQualityConfigView: View {
                 servicesSection
             }
         }
-        .overlay { if !loaded { ProgressView() } }
+        .overlay {
+            if Self.shouldShowLoadingOverlay(loaded: loaded, isLoading: viewModel.isLoading) {
+                ProgressView()
+            }
+        }
         .navigationTitle(String(localized: "IP Quality"))
         .navigationBarTitleDisplayMode(.inline)
         .task { await initialLoad() }
+        .refreshable { await loadConfig() }
         .confirmationDialog(
             pendingDelete.map { String(format: String(localized: "Delete \"%@\"?"), $0.name) } ?? "",
             isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
@@ -123,14 +128,24 @@ private extension IpQualityConfigView {
 
     func initialLoad() async {
         guard !loaded else { return }
+        await loadConfig()
+    }
+
+    func loadConfig() async {
         await viewModel.load(apiClient: apiClient)
         if let setting = viewModel.setting { intervalHours = setting.checkIntervalHours }
-        loaded = viewModel.loadError == nil
+        if viewModel.loadError == nil { loaded = true }
     }
 
     func saveSetting() async {
         savingSetting = true
         defer { savingSetting = false }
         _ = await viewModel.saveSetting(checkIntervalHours: intervalHours, apiClient: apiClient)
+    }
+}
+
+extension IpQualityConfigView {
+    static func shouldShowLoadingOverlay(loaded: Bool, isLoading: Bool) -> Bool {
+        !loaded && isLoading
     }
 }

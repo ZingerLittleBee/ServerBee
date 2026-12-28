@@ -785,6 +785,100 @@ async fn move_file(
     result
 }
 
+/// RAII guard that removes a newly reserved transfer slot on drop unless
+/// defused once the start request has been handed off to the agent.
+struct TransferCleanupGuard<'a> {
+    transfers: &'a crate::service::file_transfer::FileTransferManager,
+    transfer_id: Option<String>,
+}
+
+impl<'a> TransferCleanupGuard<'a> {
+    fn new(
+        transfers: &'a crate::service::file_transfer::FileTransferManager,
+        transfer_id: String,
+    ) -> Self {
+        Self {
+            transfers,
+            transfer_id: Some(transfer_id),
+        }
+    }
+
+    fn defuse(&mut self) {
+        self.transfer_id = None;
+    }
+}
+
+impl Drop for TransferCleanupGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.transfer_id.take() {
+            self.transfers.remove(&id);
+        }
+    }
+}
+
+/// RAII guard that deletes a temporary upload file on drop (covering early
+/// `?` returns, panics, and async future cancellations).
+struct TempFileGuard {
+    path: Option<std::path::PathBuf>,
+}
+
+impl TempFileGuard {
+    fn new(path: std::path::PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn path(&self) -> &std::path::Path {
+        self.path.as_deref().expect("temp file guard still active")
+    }
+
+    async fn remove_now(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = tokio::fs::remove_file(path).await;
+        }
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+async fn start_download_after_access(
+    state: &AppState,
+    server_id: &str,
+    user_id: &str,
+    path: &str,
+) -> Result<String, AppError> {
+    let transfer_id = state
+        .file_transfers
+        .create_transfer(
+            server_id.to_string(),
+            user_id.to_string(),
+            TransferDirection::Download,
+            path.to_string(),
+        )
+        .map_err(AppError::TooManyRequests)?;
+    let mut transfer_guard = TransferCleanupGuard::new(&state.file_transfers, transfer_id.clone());
+
+    // Send FileDownloadStart to agent
+    let sender = state
+        .agent_manager
+        .get_sender(server_id)
+        .ok_or_else(|| AppError::NotFound("Server offline".into()))?;
+    sender
+        .send(ServerMessage::FileDownloadStart {
+            transfer_id: transfer_id.clone(),
+            path: path.to_string(),
+        })
+        .await
+        .map_err(|_| AppError::Internal("Failed to send to agent".into()))?;
+    transfer_guard.defuse();
+    Ok(transfer_id)
+}
+
 #[utoipa::path(
     post,
     path = "/api/files/{server_id}/download",
@@ -831,31 +925,8 @@ async fn start_download(
         return Err(error);
     }
 
-    let transfer_id = state
-        .file_transfers
-        .create_transfer(
-            server_id.clone(),
-            current_user.user_id.clone(),
-            TransferDirection::Download,
-            body.path.clone(),
-        )
-        .map_err(AppError::TooManyRequests)?;
-
-    // Send FileDownloadStart to agent
-    let sender = state
-        .agent_manager
-        .get_sender(&server_id)
-        .ok_or(AppError::NotFound("Server offline".into()))?;
-    sender
-        .send(ServerMessage::FileDownloadStart {
-            transfer_id: transfer_id.clone(),
-            path: body.path.clone(),
-        })
-        .await
-        .map_err(|_| {
-            state.file_transfers.remove(&transfer_id);
-            AppError::Internal("Failed to send to agent".into())
-        })?;
+    let transfer_id =
+        start_download_after_access(&state, &server_id, &current_user.user_id, &body.path).await?;
 
     let ip = extract_client_ip(
         &ConnectInfo(addr),
@@ -913,10 +984,12 @@ async fn upload_file(
     validate_file_access(&state, &server_id).await?;
 
     let mut remote_path: Option<String> = None;
-    let temp_upload = state
-        .file_transfers
-        .temp_dir()
-        .join(format!("{}.upload", uuid::Uuid::new_v4()));
+    let mut temp_upload = TempFileGuard::new(
+        state
+            .file_transfers
+            .temp_dir()
+            .join(format!("{}.upload", uuid::Uuid::new_v4())),
+    );
     let mut file_size: u64 = 0;
 
     // Extract fields from multipart — stream file data to a temp file to avoid OOM
@@ -937,7 +1010,7 @@ async fn upload_file(
             }
             "file" => {
                 use tokio::io::AsyncWriteExt;
-                let mut temp_file = tokio::fs::File::create(&temp_upload)
+                let mut temp_file = tokio::fs::File::create(temp_upload.path())
                     .await
                     .map_err(|e| AppError::Internal(format!("Failed to create temp file: {e}")))?;
                 let mut field = field;
@@ -948,7 +1021,6 @@ async fn upload_file(
                 {
                     file_size += chunk.len() as u64;
                     if file_size > state.config.file.max_upload_size {
-                        let _ = tokio::fs::remove_file(&temp_upload).await;
                         return Err(AppError::BadRequest(format!(
                             "File size exceeds limit of {} bytes",
                             state.config.file.max_upload_size
@@ -970,7 +1042,6 @@ async fn upload_file(
     let remote_path =
         remote_path.ok_or_else(|| AppError::BadRequest("Missing 'path' field".into()))?;
     if file_size == 0 {
-        let _ = tokio::fs::remove_file(&temp_upload).await;
         return Err(AppError::BadRequest("Missing or empty 'file' field".into()));
     }
 
@@ -987,7 +1058,6 @@ async fn upload_file(
     // Send FileUploadStart to agent and wait for ack before sending chunks
     let sender = state.agent_manager.get_sender(&server_id).ok_or_else(|| {
         state.file_transfers.remove(&transfer_id);
-        let _ = std::fs::remove_file(&temp_upload);
         AppError::NotFound("Server offline".into())
     })?;
 
@@ -1007,7 +1077,6 @@ async fn upload_file(
         .map_err(|_| {
             state.agent_manager.cancel_pending_request(&init_ack_key);
             state.file_transfers.remove(&transfer_id);
-            let _ = std::fs::remove_file(&temp_upload);
             AppError::Internal("Failed to send to agent".into())
         })?;
 
@@ -1020,21 +1089,18 @@ async fn upload_file(
             state
                 .file_transfers
                 .mark_failed(&transfer_id, error.clone());
-            let _ = tokio::fs::remove_file(&temp_upload).await;
             return Err(agent_error(error));
         }
         Ok(Ok(_)) => {
             state
                 .file_transfers
                 .mark_failed(&transfer_id, "Agent rejected upload".into());
-            let _ = tokio::fs::remove_file(&temp_upload).await;
             return Err(AppError::Internal("Agent rejected upload".into()));
         }
         Ok(Err(_)) => {
             state
                 .file_transfers
                 .mark_failed(&transfer_id, "Agent disconnected".into());
-            let _ = tokio::fs::remove_file(&temp_upload).await;
             return Err(AppError::Internal(
                 "Agent disconnected during upload".into(),
             ));
@@ -1044,7 +1110,6 @@ async fn upload_file(
             state
                 .file_transfers
                 .mark_failed(&transfer_id, "Upload start timeout".into());
-            let _ = tokio::fs::remove_file(&temp_upload).await;
             return Err(AppError::RequestTimeout(
                 "Agent did not respond to upload start".into(),
             ));
@@ -1056,12 +1121,14 @@ async fn upload_file(
 
     // Read from temp file in chunks and send to agent
     use tokio::io::AsyncReadExt;
-    let mut temp_reader = tokio::fs::File::open(&temp_upload).await.map_err(|e| {
-        state
-            .file_transfers
-            .mark_failed(&transfer_id, format!("Failed to open temp file: {e}"));
-        AppError::Internal(format!("Failed to open temp file: {e}"))
-    })?;
+    let mut temp_reader = tokio::fs::File::open(temp_upload.path())
+        .await
+        .map_err(|e| {
+            state
+                .file_transfers
+                .mark_failed(&transfer_id, format!("Failed to open temp file: {e}"));
+            AppError::Internal(format!("Failed to open temp file: {e}"))
+        })?;
 
     let mut offset: u64 = 0;
     let mut buf = vec![0u8; MAX_FILE_CHUNK_SIZE];
@@ -1116,28 +1183,24 @@ async fn upload_file(
                     &transfer_id,
                     format!("Unexpected upload ack offset {ack_offset}"),
                 );
-                let _ = tokio::fs::remove_file(&temp_upload).await;
                 return Err(AppError::Internal("Unexpected upload ack offset".into()));
             }
             Ok(Ok(AgentMessage::FileUploadError { error, .. })) => {
                 state
                     .file_transfers
                     .mark_failed(&transfer_id, error.clone());
-                let _ = tokio::fs::remove_file(&temp_upload).await;
                 return Err(AppError::BadRequest(format!("Upload failed: {error}")));
             }
             Ok(Ok(_)) => {
                 state
                     .file_transfers
                     .mark_failed(&transfer_id, "Unexpected upload response".into());
-                let _ = tokio::fs::remove_file(&temp_upload).await;
                 return Err(AppError::Internal("Unexpected upload response".into()));
             }
             Ok(Err(_)) => {
                 state
                     .file_transfers
                     .mark_failed(&transfer_id, "Agent disconnected".into());
-                let _ = tokio::fs::remove_file(&temp_upload).await;
                 return Err(AppError::Internal(
                     "Agent disconnected during upload".into(),
                 ));
@@ -1147,7 +1210,6 @@ async fn upload_file(
                 state
                     .file_transfers
                     .mark_failed(&transfer_id, "Upload timeout".into());
-                let _ = tokio::fs::remove_file(&temp_upload).await;
                 return Err(AppError::RequestTimeout("Upload chunk ack timeout".into()));
             }
         }
@@ -1155,8 +1217,10 @@ async fn upload_file(
         offset += n as u64;
     }
 
-    // Clean up the upload temp file
-    let _ = tokio::fs::remove_file(&temp_upload).await;
+    // Close the reader and remove the upload temp file before awaiting
+    // agent-side completion confirmation.
+    drop(temp_reader);
+    temp_upload.remove_now().await;
 
     // Register before sending so a fast agent cannot complete before the
     // response slot exists.
@@ -1172,6 +1236,9 @@ async fn upload_file(
         .await
         .map_err(|_| {
             state.agent_manager.cancel_pending_request(&complete_msg_id);
+            state
+                .file_transfers
+                .mark_failed(&transfer_id, "Failed to send upload end".into());
             AppError::Internal("Failed to send upload end".into())
         })?;
 
@@ -1410,5 +1477,229 @@ mod tests {
         assert!(!cd.contains('\r') && !cd.contains('\n'));
         let body = to_bytes(resp.into_body(), 1024).await.unwrap();
         assert_eq!(&body[..], b"hello-bytes");
+    }
+
+    async fn setup_online_file_server(
+        server_id: &str,
+    ) -> (
+        Arc<AppState>,
+        tempfile::TempDir,
+        tokio::sync::mpsc::Receiver<ServerMessage>,
+    ) {
+        use crate::entity::server;
+        use sea_orm::{ActiveModelTrait, Set};
+
+        let (db, tmp) = setup_test_db().await;
+        let mut config = AppConfig::default();
+        config.server.data_dir = tmp.path().to_str().unwrap().to_string();
+        let mut state = AppState::new(db, config).await.unwrap();
+        Arc::get_mut(&mut state).unwrap().file_transfers =
+            Arc::new(crate::service::file_transfer::FileTransferManager::new(
+                tmp.path().join("transfers"),
+            ));
+        let now = chrono::Utc::now();
+        server::ActiveModel {
+            id: Set(server_id.to_string()),
+            name: Set("File Srv".into()),
+            weight: Set(0),
+            hidden: Set(false),
+            capabilities: Set(CAP_FILE as i32),
+            protocol_version: Set(1),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        state.agent_manager.add_connection(
+            server_id.to_string(),
+            "File Srv".into(),
+            tx,
+            "127.0.0.1:9000".parse().unwrap(),
+        );
+        (state, tmp, rx)
+    }
+
+    fn count_upload_temp_files(dir: &std::path::Path) -> usize {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| {
+                e.path()
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext == "upload")
+            })
+            .count()
+    }
+
+    fn build_upload_request(
+        server_id: &str,
+        include_path: bool,
+        file_bytes: &[u8],
+    ) -> axum::http::Request<Body> {
+        let boundary = "----ServerBeeTestBoundary";
+        let mut payload = Vec::new();
+        payload.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        payload.extend_from_slice(file_bytes);
+        payload.extend_from_slice(b"\r\n");
+        if include_path {
+            payload.extend_from_slice(
+                format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"path\"\r\n\r\n/tmp/dest.bin\r\n"
+                )
+                .as_bytes(),
+            );
+        }
+        payload.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+
+        let mut req = axum::http::Request::builder()
+            .method("POST")
+            .uri(format!("/files/{server_id}/upload"))
+            .header(
+                axum::http::header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(Body::from(payload))
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(
+            "127.0.0.1:41234".parse::<SocketAddr>().unwrap(),
+        ));
+        req.extensions_mut().insert(CurrentUser {
+            user_id: "admin-1".into(),
+            username: "admin".into(),
+            role: "admin".into(),
+            must_change_password: false,
+        });
+        req
+    }
+
+    #[tokio::test]
+    async fn start_download_releases_slot_when_agent_disconnects_before_get_sender() {
+        let (db, tmp) = setup_test_db().await;
+        let mut config = AppConfig::default();
+        config.server.data_dir = tmp.path().to_str().unwrap().to_string();
+        let state = AppState::new(db, config).await.unwrap();
+
+        // Simulate agent disconnecting between validate_file_access and get_sender:
+        // agent_manager has no sender for "srv-gone".
+        let err = start_download_after_access(&state, "srv-gone", "user-1", "/tmp/a.bin")
+            .await
+            .expect_err("offline server must fail");
+        assert!(matches!(err, AppError::NotFound(_)));
+        assert_eq!(
+            state.file_transfers.server_transfer_count("srv-gone"),
+            0,
+            "transfer slot must be released when get_sender returns None"
+        );
+        assert!(state.file_transfers.list_for_user("user-1").is_empty());
+
+        // Also verify channel send failure releases the reserved slot.
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        drop(rx);
+        state.agent_manager.add_connection(
+            "srv-closed".into(),
+            "Closed".into(),
+            tx,
+            "127.0.0.1:9001".parse().unwrap(),
+        );
+        let send_err = start_download_after_access(&state, "srv-closed", "user-1", "/tmp/b.bin")
+            .await
+            .expect_err("closed agent channel must fail");
+        assert!(matches!(send_err, AppError::Internal(_)));
+        assert_eq!(
+            state.file_transfers.server_transfer_count("srv-closed"),
+            0,
+            "transfer slot must be released when send fails"
+        );
+    }
+
+    #[tokio::test]
+    async fn upload_file_cleans_temp_file_on_missing_path_and_concurrency_limit() {
+        use serverbee_common::constants::MAX_FILE_CONCURRENT_TRANSFERS;
+        use tower::ServiceExt;
+
+        let (state, _tmp, _rx) = setup_online_file_server("srv-up-1").await;
+        let app = write_router(1024 * 1024).with_state(Arc::clone(&state));
+
+        // 1. Multipart with `file` written before missing `path` -> 400 and zero .upload leaks.
+        let missing_path_req = build_upload_request("srv-up-1", false, b"leaked-payload");
+        let resp = app.clone().oneshot(missing_path_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            count_upload_temp_files(state.file_transfers.temp_dir()),
+            0,
+            "missing path field must not leak .upload temp file"
+        );
+
+        // 2. Exhaust concurrent transfer slots -> 429 and zero .upload leaks.
+        let mut active_ids = Vec::new();
+        for i in 0..MAX_FILE_CONCURRENT_TRANSFERS {
+            active_ids.push(
+                state
+                    .file_transfers
+                    .create_transfer(
+                        "srv-up-1".into(),
+                        "admin-1".into(),
+                        TransferDirection::Download,
+                        format!("/tmp/busy-{i}"),
+                    )
+                    .unwrap(),
+            );
+        }
+        let too_many_req = build_upload_request("srv-up-1", true, b"too-many-payload");
+        let resp = app.oneshot(too_many_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            count_upload_temp_files(state.file_transfers.temp_dir()),
+            0,
+            "429 TooManyRequests must not leak .upload temp file"
+        );
+
+        for id in active_ids {
+            state.file_transfers.remove(&id);
+        }
+    }
+
+    #[tokio::test]
+    async fn upload_file_cleans_temp_file_on_future_cancellation() {
+        use tower::ServiceExt;
+
+        let (state, _tmp, mut rx) = setup_online_file_server("srv-up-cancel").await;
+        let app = write_router(1024 * 1024).with_state(Arc::clone(&state));
+        let req = build_upload_request("srv-up-cancel", true, b"cancelled-upload-bytes");
+
+        let handle = tokio::spawn(async move {
+            let _ = app.oneshot(req).await;
+        });
+
+        // Wait until upload_file has written the temp file and sent FileUploadStart.
+        let msg = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("agent should receive FileUploadStart")
+            .expect("channel should stay open");
+        assert!(matches!(msg, ServerMessage::FileUploadStart { .. }));
+        assert_eq!(
+            count_upload_temp_files(state.file_transfers.temp_dir()),
+            1,
+            "temp .upload file should exist while upload is in-flight"
+        );
+
+        // Abort the request future (simulating client disconnect mid-upload).
+        handle.abort();
+        let _ = handle.await;
+
+        assert_eq!(
+            count_upload_temp_files(state.file_transfers.temp_dir()),
+            0,
+            "cancelling upload_file future must immediately delete .upload temp file"
+        );
     }
 }

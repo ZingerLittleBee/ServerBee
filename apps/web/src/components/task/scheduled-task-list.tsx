@@ -199,20 +199,26 @@ export function ScheduledTaskList() {
                   ) : (
                     <ScrollArea className="max-h-80" contentClassName="divide-y">
                       {groupedResults.slice(0, 20).map(([runId, runResults]) => {
-                        const allOk = runResults.every((r) => r.exit_code === 0)
                         const failCount = runResults.filter((r) => r.exit_code !== 0 && r.exit_code !== -2).length
+                        const skippedCount = runResults.filter((r) => r.exit_code === -2).length
                         const triggerTime = runResults[0]?.started_at ?? runResults[0]?.finished_at
+                        let summaryBadgeClass = 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                        let summaryBadgeLabel = 'OK'
+                        if (failCount > 0) {
+                          summaryBadgeClass = 'bg-red-500/10 text-red-600 dark:text-red-400'
+                          summaryBadgeLabel =
+                            skippedCount > 0 ? `${failCount} failed, ${skippedCount} skipped` : `${failCount} failed`
+                        } else if (skippedCount > 0) {
+                          summaryBadgeClass = 'bg-yellow-500/10 text-yellow-600 dark:text-yellow-400'
+                          summaryBadgeLabel = `${skippedCount} skipped`
+                        }
                         return (
                           <div className="px-4 py-2" key={runId}>
                             <div className="mb-1 flex items-center gap-2 text-xs">
                               <span className="text-muted-foreground">
                                 {triggerTime ? formatDateTime(triggerTime) : '—'}
                               </span>
-                              <span
-                                className={`rounded px-1.5 py-0.5 ${allOk ? 'bg-emerald-500/10 text-emerald-600' : 'bg-red-500/10 text-red-600'}`}
-                              >
-                                {allOk ? 'OK' : `${failCount} failed`}
-                              </span>
+                              <span className={`rounded px-1.5 py-0.5 ${summaryBadgeClass}`}>{summaryBadgeLabel}</span>
                               <span className="text-muted-foreground">{runResults.length} server(s)</span>
                             </div>
                             <div className="space-y-1">

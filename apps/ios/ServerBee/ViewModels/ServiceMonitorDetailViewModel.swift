@@ -29,7 +29,11 @@ final class ServiceMonitorDetailViewModel {
             let _: ServiceMonitorRecord = try await apiClient.post("/api/service-monitors/\(monitorId)/check")
             await load(monitorId: monitorId, apiClient: apiClient)
         } catch {
-            errorMessage = DockerViewModel.unavailableText(for: error)
+            errorMessage = APIError.actionMessage(
+                for: error,
+                notFoundMessage: String(localized: "Service monitor not found."),
+                fallback: String(localized: "Couldn't run monitor check.")
+            )
         }
     }
 

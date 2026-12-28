@@ -425,13 +425,31 @@ impl Reporter {
                     match transition {
                         Ok(t) => {
                             // Reconcile in-flight work before announcing: a
-                            // revoked or expired terminal capability must tear
-                            // down live PTY sessions, not just block new ones.
+                            // revoked or expired capability must tear down live
+                            // PTY sessions and file transfers, not just block
+                            // new ones.
                             if !has_capability(t.effective, CAP_TERMINAL) {
                                 for session_id in runtime.terminal_manager.close_all() {
                                     let msg = AgentMessage::TerminalError {
                                         session_id,
                                         error: "Terminal capability revoked or expired".to_string(),
+                                    };
+                                    send_msg(&mut write, &msg).await?;
+                                }
+                            }
+                            if !has_capability(t.effective, CAP_FILE) {
+                                let cancelled = runtime.file_manager.cancel_all_transfers();
+                                for transfer_id in cancelled.downloads {
+                                    let msg = AgentMessage::FileDownloadError {
+                                        transfer_id,
+                                        error: "File capability revoked or expired".to_string(),
+                                    };
+                                    send_msg(&mut write, &msg).await?;
+                                }
+                                for transfer_id in cancelled.uploads {
+                                    let msg = AgentMessage::FileUploadError {
+                                        transfer_id,
+                                        error: "File capability revoked or expired".to_string(),
                                     };
                                     send_msg(&mut write, &msg).await?;
                                 }
@@ -455,10 +473,37 @@ impl Reporter {
                             // The durable journal retains lagged events. The
                             // legacy server still receives a current snapshot.
                             tracing::warn!("capability transitions lagged by {n}; resyncing");
+                            let effective = capabilities.effective();
+                            if !has_capability(effective, CAP_TERMINAL) {
+                                for session_id in runtime.terminal_manager.close_all() {
+                                    let msg = AgentMessage::TerminalError {
+                                        session_id,
+                                        error: "Terminal capability revoked or expired".to_string(),
+                                    };
+                                    send_msg(&mut write, &msg).await?;
+                                }
+                            }
+                            if !has_capability(effective, CAP_FILE) {
+                                let cancelled = runtime.file_manager.cancel_all_transfers();
+                                for transfer_id in cancelled.downloads {
+                                    let msg = AgentMessage::FileDownloadError {
+                                        transfer_id,
+                                        error: "File capability revoked or expired".to_string(),
+                                    };
+                                    send_msg(&mut write, &msg).await?;
+                                }
+                                for transfer_id in cancelled.uploads {
+                                    let msg = AgentMessage::FileUploadError {
+                                        transfer_id,
+                                        error: "File capability revoked or expired".to_string(),
+                                    };
+                                    send_msg(&mut write, &msg).await?;
+                                }
+                            }
                             let msg = AgentMessage::CapabilitiesChanged {
                                 occurred_at: None,
                                 msg_id: uuid::Uuid::new_v4().to_string(),
-                                capabilities: capabilities.effective(),
+                                capabilities: effective,
                                 temporary: capabilities.active_grants(),
                                 changes: Vec::new(),
                             };
@@ -522,6 +567,16 @@ impl Reporter {
                     tracing::debug!("Sent NetworkProbeResults ({count} results)");
                 }
                 Some(file_event) = events.file_rx.recv() => {
+                    let is_error = matches!(
+                        file_event,
+                        crate::file_manager::FileEvent::DownloadError { .. }
+                    );
+                    if !capabilities.has(CAP_FILE) && !is_error {
+                        tracing::debug!(
+                            "Dropping buffered file download event after CAP_FILE revocation"
+                        );
+                        continue;
+                    }
                     let msg: AgentMessage = file_event.into();
                     send_msg(&mut write, &msg).await?;
                     tracing::debug!("Sent file event");
@@ -3817,9 +3872,16 @@ mod tests {
     #[cfg(unix)]
     impl ReporterChildGuard {
         fn assert_reaped(&self) {
-            // ESRCH proves the shell is gone. ECHILD proves production already
-            // waited for it, rather than leaving a zombie for the test to reap.
-            let alive = unsafe { libc::kill(self.0 as libc::pid_t, 0) };
+            // ESRCH proves the shell is gone (even zombies return 0 to kill(0)).
+            // ECHILD proves production already waited for it, rather than
+            // leaving a zombie for the test to reap. Allow a brief window for
+            // close()'s background blocking reaper task to finish waitpid.
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            let mut alive = unsafe { libc::kill(self.0 as libc::pid_t, 0) };
+            while alive == 0 && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+                alive = unsafe { libc::kill(self.0 as libc::pid_t, 0) };
+            }
             assert_eq!(alive, -1, "old Reporter shell must have exited");
             assert_eq!(
                 std::io::Error::last_os_error().raw_os_error(),
@@ -4361,5 +4423,143 @@ mod tests {
             .expect("clean exit");
         server.await.unwrap();
         ts_daemon.await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn revoking_cap_file_transition_cancels_active_upload_and_notifies_server() {
+        use crate::capability_grants::store::{CapabilityGrantStore, GrantRecord};
+        use serverbee_common::constants::{CAP_DEFAULT, CAP_FILE};
+
+        let (listener, addr) = bind_fake_server().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let files_dir = tmp.path().join("files");
+        std::fs::create_dir(&files_dir).unwrap();
+
+        let mut config = e2e_config(&addr, tmp.path());
+        config.file = FileConfig {
+            enabled: true,
+            root_paths: vec![files_dir.to_string_lossy().to_string()],
+            ..FileConfig::default()
+        };
+
+        let grants_path = config.capabilities.grants_path();
+        let now = chrono::Utc::now().timestamp();
+        let mut store = CapabilityGrantStore::load(&grants_path);
+        store.upsert(
+            GrantRecord {
+                cap: "file".into(),
+                granted_at: now,
+                expires_at: now + 3600,
+                granted_by: "root".into(),
+                reason: None,
+            },
+            now,
+        );
+        store.flush().unwrap();
+
+        let authority = CapabilityAuthority::new(CAP_DEFAULT, grants_path.clone());
+        let authority_loop = tokio::spawn(Arc::clone(&authority).run(Duration::from_millis(20)));
+        let mut reporter = Reporter::new(config, Arc::clone(&authority));
+        let files_dir_for_server = files_dir.clone();
+
+        let server = tokio::spawn(async move {
+            let mut ws = accept_ws(&listener).await;
+            send_server_msg(
+                &mut ws,
+                &ServerMessage::Welcome {
+                    server_id: "srv-file-revoke".into(),
+                    report_interval: 3600,
+                    protocol_version: serverbee_common::constants::PROTOCOL_VERSION,
+                    capabilities: None,
+                    capability_event_ack: false,
+                },
+            )
+            .await;
+            read_agent_until(&mut ws, |m| matches!(m, AgentMessage::SystemInfo { .. })).await;
+
+            // Start an upload while CAP_FILE is granted.
+            let target = files_dir_for_server
+                .join("inflight.bin")
+                .to_string_lossy()
+                .to_string();
+            send_server_msg(
+                &mut ws,
+                &ServerMessage::FileUploadStart {
+                    transfer_id: "up-revoke-1".into(),
+                    path: target,
+                    size: 16,
+                },
+            )
+            .await;
+            read_agent_until(&mut ws, |m| {
+                matches!(
+                    m,
+                    AgentMessage::FileUploadAck {
+                        transfer_id,
+                        offset: 0
+                    } if transfer_id == "up-revoke-1"
+                )
+            })
+            .await;
+
+            // Confirm the .sb-part file exists before revocation.
+            let part_count_before = std::fs::read_dir(&files_dir_for_server)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|e| e.file_name().to_string_lossy().ends_with(".sb-part"))
+                .count();
+            assert_eq!(part_count_before, 1);
+
+            // Revoke CAP_FILE via the grant store so CapabilityAuthority emits a transition.
+            let revoke_now = chrono::Utc::now().timestamp();
+            let mut store = CapabilityGrantStore::load(&grants_path);
+            store.remove("file", revoke_now);
+            store.flush().unwrap();
+
+            // Reporter must cancel active transfers and emit FileUploadError for up-revoke-1.
+            let err_msg = read_agent_until(&mut ws, |m| {
+                matches!(
+                    m,
+                    AgentMessage::FileUploadError { transfer_id, .. } if transfer_id == "up-revoke-1"
+                )
+            })
+            .await;
+            assert!(matches!(
+                err_msg,
+                AgentMessage::FileUploadError { error, .. } if error.contains("revoked")
+            ));
+
+            // Temp file must have been deleted by cancel_all_transfers().
+            let part_count_after = std::fs::read_dir(&files_dir_for_server)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|e| e.file_name().to_string_lossy().ends_with(".sb-part"))
+                .count();
+            assert_eq!(
+                part_count_after, 0,
+                "CAP_FILE revocation must remove active upload .sb-part files"
+            );
+
+            // Also verify CapabilitiesChanged reports CAP_FILE cleared.
+            let changed = read_agent_until(&mut ws, |m| {
+                matches!(
+                    m,
+                    AgentMessage::CapabilitiesChanged { capabilities, .. }
+                        if capabilities & CAP_FILE == 0
+                )
+            })
+            .await;
+            assert!(matches!(changed, AgentMessage::CapabilitiesChanged { .. }));
+
+            ws.send(WsMessage::Close(None)).await.ok();
+        });
+
+        run_connect_once(&mut reporter, Duration::from_secs(10))
+            .await
+            .expect("connect finished")
+            .expect("clean exit");
+        server.await.unwrap();
+        authority_loop.abort();
+        let _ = authority_loop.await;
     }
 }

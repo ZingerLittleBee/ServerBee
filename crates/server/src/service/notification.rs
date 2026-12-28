@@ -1,14 +1,207 @@
 use std::collections::HashMap;
+use std::error::Error;
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::time::Duration;
 
 use chrono::Utc;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use reqwest::header::{HeaderName, HeaderValue};
 use sea_orm::*;
 use serde::{Deserialize, Serialize};
+use serverbee_common::ssrf;
 use uuid::Uuid;
 
 use crate::entity::{notification, notification_group};
 use crate::error::AppError;
 
 pub struct NotificationService;
+
+const FORBIDDEN_WEBHOOK_HEADERS: &[&str] = &[
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "upgrade",
+];
+
+static TEST_LOOPBACK_PORTS: LazyLock<Mutex<HashMap<u16, usize>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Scoped guard that permits outbound webhook/Bark requests to `127.0.0.1:<port>`
+/// while alive. Only used by unit/integration tests spinning up ephemeral local
+/// mock HTTP servers; never called in production, so production always enforces
+/// full SSRF blocking on loopback addresses.
+#[doc(hidden)]
+pub struct TestLoopbackPortGuard {
+    port: u16,
+}
+
+impl Drop for TestLoopbackPortGuard {
+    fn drop(&mut self) {
+        if let Ok(mut ports) = TEST_LOOPBACK_PORTS.lock()
+            && let Some(count) = ports.get_mut(&self.port)
+        {
+            if *count <= 1 {
+                ports.remove(&self.port);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+}
+
+fn is_test_loopback_port_allowed(port: u16) -> bool {
+    TEST_LOOPBACK_PORTS
+        .lock()
+        .map(|ports| ports.contains_key(&port))
+        .unwrap_or(false)
+}
+
+struct SsrfNotificationDnsResolver;
+
+impl Resolve for SsrfNotificationDnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let addrs = ssrf::resolve_and_check_monitor_async(&host, 0)
+                .await
+                .map_err(|e| {
+                    Box::new(std::io::Error::other(e.to_string())) as Box<dyn Error + Send + Sync>
+                })?;
+            let iter: Addrs = Box::new(addrs.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
+/// Shared HTTP client for user-supplied notification targets (Webhook, Bark).
+/// Enforces SSRF DNS checks and disables automatic redirects.
+fn user_supplied_notification_http_client() -> Result<&'static reqwest::Client, AppError> {
+    static NOTIFICATION_HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    NOTIFICATION_HTTP_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(10))
+                .redirect(reqwest::redirect::Policy::none())
+                .dns_resolver(Arc::new(SsrfNotificationDnsResolver))
+                .build()
+                .map_err(|e| format!("HTTP client error: {e}"))
+        })
+        .as_ref()
+        .map_err(|e| AppError::Internal(e.clone()))
+}
+
+/// Shared HTTP client for hardcoded first-party endpoints (`api.telegram.org`,
+/// `api.resend.com`). Uses the default DNS resolver so local proxy settings
+/// such as `HTTPS_PROXY=http://localhost:7890` are not blocked by the SSRF
+/// resolver.
+fn first_party_notification_http_client() -> Result<&'static reqwest::Client, AppError> {
+    static FIRST_PARTY_NOTIFICATION_HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> =
+        OnceLock::new();
+    FIRST_PARTY_NOTIFICATION_HTTP_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(10))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|e| format!("HTTP client error: {e}"))
+        })
+        .as_ref()
+        .map_err(|e| AppError::Internal(e.clone()))
+}
+
+fn find_ssrf_error(err: &(dyn Error + 'static)) -> Option<String> {
+    let mut current: Option<&(dyn Error + 'static)> = Some(err);
+    while let Some(e) = current {
+        let msg = e.to_string();
+        if msg.contains("SSRF guard") {
+            return Some(msg);
+        }
+        current = e.source();
+    }
+    None
+}
+
+fn validate_notification_url(raw: &str) -> Result<reqwest::Url, AppError> {
+    let url =
+        ssrf::validate_monitor_url(raw.trim()).map_err(|e| AppError::Validation(e.to_string()))?;
+    let host = url
+        .host_str()
+        .ok_or_else(|| AppError::Validation("Notification URL has no host".to_string()))?;
+    let clean_host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+
+    if clean_host.is_empty() {
+        return Err(AppError::Validation(
+            "Notification URL has no host".to_string(),
+        ));
+    }
+
+    if clean_host.eq_ignore_ascii_case("localhost")
+        || clean_host.to_ascii_lowercase().ends_with(".localhost")
+    {
+        return Err(AppError::Validation(format!(
+            "SSRF guard: target '{clean_host}' is blocked (loopback not allowed)"
+        )));
+    }
+
+    if let Ok(ip) = clean_host.parse::<IpAddr>() {
+        let allowed_test_loopback = ip == IpAddr::V4(Ipv4Addr::LOCALHOST)
+            && url.port().is_some_and(is_test_loopback_port_allowed);
+        if !allowed_test_loopback && !ssrf::is_monitor_safe_addr(ip) {
+            return Err(AppError::Validation(format!(
+                "SSRF guard: target address '{clean_host}' is blocked (loopback/link-local/metadata not allowed)"
+            )));
+        }
+    }
+
+    Ok(url)
+}
+
+fn validate_webhook_headers(
+    headers: &HashMap<String, String>,
+) -> Result<Vec<(HeaderName, HeaderValue)>, AppError> {
+    let mut validated = Vec::with_capacity(headers.len());
+    for (k, v) in headers {
+        let name = HeaderName::from_bytes(k.as_bytes())
+            .map_err(|_| AppError::Validation(format!("Invalid webhook header name: '{k}'")))?;
+        if FORBIDDEN_WEBHOOK_HEADERS.contains(&name.as_str()) {
+            return Err(AppError::Validation(format!(
+                "Webhook header '{k}' is not allowed"
+            )));
+        }
+        let value = HeaderValue::from_str(v)
+            .map_err(|_| AppError::Validation(format!("Invalid value for webhook header '{k}'")))?;
+        validated.push((name, value));
+    }
+    Ok(validated)
+}
+
+fn truncate_for_log(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+fn render_telegram_html(ctx: &NotifyContext) -> String {
+    html_escape::encode_text(&ctx.render(DEFAULT_TEMPLATE)).into_owned()
+}
 
 /// Channel-specific configuration stored as JSON in `config_json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -368,24 +561,22 @@ impl NotificationService {
         Self::dispatch(db, config, &n, &ctx).await
     }
 
+    #[doc(hidden)]
+    pub fn allow_test_loopback_port(port: u16) -> TestLoopbackPortGuard {
+        let mut ports = TEST_LOOPBACK_PORTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *ports.entry(port).or_insert(0) += 1;
+        TestLoopbackPortGuard { port }
+    }
+
     async fn dispatch(
         db: &DatabaseConnection,
         config: &crate::config::AppConfig,
         n: &notification::Model,
         ctx: &NotifyContext,
     ) -> Result<(), AppError> {
-        static NOTIFICATION_HTTP_CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> =
-            std::sync::OnceLock::new();
         let channel_config = Self::parse_config(&n.notify_type, &n.config_json)?;
-        let client = NOTIFICATION_HTTP_CLIENT
-            .get_or_init(|| {
-                reqwest::Client::builder()
-                    .timeout(std::time::Duration::from_secs(10))
-                    .build()
-                    .map_err(|e| format!("HTTP client error: {e}"))
-            })
-            .as_ref()
-            .map_err(|e| AppError::Internal(e.clone()))?;
 
         match channel_config {
             ChannelConfig::Webhook {
@@ -394,42 +585,56 @@ impl NotificationService {
                 headers,
                 body_template,
             } => {
+                let client = user_supplied_notification_http_client()?;
+                let parsed_url = validate_notification_url(&url)?;
+                let validated_headers = validate_webhook_headers(&headers)?;
                 let template = body_template.as_deref().unwrap_or(DEFAULT_TEMPLATE);
                 let body = ctx.render(template);
 
-                let mut req = match method.to_uppercase().as_str() {
-                    "GET" => client.get(&url),
-                    "PUT" => client.put(&url),
-                    _ => client.post(&url),
+                let mut req = match method.to_ascii_uppercase().as_str() {
+                    "GET" => client.get(parsed_url),
+                    "PUT" => client.put(parsed_url),
+                    _ => client.post(parsed_url),
                 };
 
-                for (k, v) in &headers {
-                    req = req.header(k.as_str(), v.as_str());
+                let mut has_content_type = false;
+                for (name, value) in validated_headers {
+                    if name == reqwest::header::CONTENT_TYPE {
+                        has_content_type = true;
+                    }
+                    req = req.header(name, value);
                 }
 
                 // If no content-type header, default to application/json
-                if !headers
-                    .keys()
-                    .any(|k| k.eq_ignore_ascii_case("content-type"))
-                {
+                if !has_content_type {
                     req = req.header("Content-Type", "application/json");
                 }
 
-                let resp =
-                    req.body(body).send().await.map_err(|e| {
-                        AppError::BadGateway(format!("Webhook request failed: {e}"))
-                    })?;
+                let resp = req.body(body).send().await.map_err(|e| {
+                    if let Some(ssrf_msg) = find_ssrf_error(&e) {
+                        return AppError::Validation(ssrf_msg);
+                    }
+                    AppError::BadGateway(format!("Webhook request failed: {}", e.without_url()))
+                })?;
 
                 if !resp.status().is_success() {
                     let status = resp.status();
                     let text = resp.text().await.unwrap_or_default();
+                    tracing::warn!(
+                        notification_name = %n.name,
+                        status = status.as_u16(),
+                        body = %truncate_for_log(&text, 256),
+                        "Webhook returned non-success status"
+                    );
                     return Err(AppError::BadGateway(format!(
-                        "Webhook returned {status}: {text}"
+                        "Webhook returned HTTP {}",
+                        status.as_u16()
                     )));
                 }
             }
             ChannelConfig::Telegram { bot_token, chat_id } => {
-                let text = ctx.render(DEFAULT_TEMPLATE);
+                let client = first_party_notification_http_client()?;
+                let text = render_telegram_html(ctx);
                 let url = format!("https://api.telegram.org/bot{bot_token}/sendMessage");
                 let resp = client
                     .post(&url)
@@ -440,38 +645,68 @@ impl NotificationService {
                     }))
                     .send()
                     .await
-                    .map_err(|e| AppError::BadGateway(format!("Telegram request failed: {e}")))?;
+                    .map_err(|e| {
+                        AppError::BadGateway(format!(
+                            "Telegram request failed: {}",
+                            e.without_url()
+                        ))
+                    })?;
 
                 if !resp.status().is_success() {
+                    let status = resp.status();
                     let text = resp.text().await.unwrap_or_default();
-                    return Err(AppError::BadGateway(format!("Telegram API error: {text}")));
+                    tracing::warn!(
+                        notification_name = %n.name,
+                        status = status.as_u16(),
+                        body = %truncate_for_log(&text, 256),
+                        "Telegram API returned non-success status"
+                    );
+                    return Err(AppError::BadGateway(format!(
+                        "Telegram API returned HTTP {}",
+                        status.as_u16()
+                    )));
                 }
             }
             ChannelConfig::Bark {
                 server_url,
                 device_key,
             } => {
+                let client = user_supplied_notification_http_client()?;
+                let validated_base = validate_notification_url(&server_url)?;
                 let title = format!("[ServerBee] {} {}", ctx.server_name, ctx.event);
                 let body = ctx.render("{{message}}\n时间: {{time}}");
                 let url = format!(
                     "{}/{}/{}/{}",
-                    server_url.trim_end_matches('/'),
-                    device_key,
+                    validated_base.as_str().trim_end_matches('/'),
+                    urlencoding(device_key.trim()),
                     urlencoding(&title),
                     urlencoding(&body),
                 );
-                let resp = client
-                    .get(&url)
-                    .send()
-                    .await
-                    .map_err(|e| AppError::BadGateway(format!("Bark request failed: {e}")))?;
+                let parsed_url = validate_notification_url(&url)?;
+                let resp = client.get(parsed_url).send().await.map_err(|e| {
+                    if let Some(ssrf_msg) = find_ssrf_error(&e) {
+                        return AppError::Validation(ssrf_msg);
+                    }
+                    AppError::BadGateway(format!("Bark request failed: {}", e.without_url()))
+                })?;
 
                 if !resp.status().is_success() {
+                    let status = resp.status();
                     let text = resp.text().await.unwrap_or_default();
-                    return Err(AppError::BadGateway(format!("Bark error: {text}")));
+                    tracing::warn!(
+                        notification_name = %n.name,
+                        status = status.as_u16(),
+                        body = %truncate_for_log(&text, 256),
+                        "Bark returned non-success status"
+                    );
+                    return Err(AppError::BadGateway(format!(
+                        "Bark returned HTTP {}",
+                        status.as_u16()
+                    )));
                 }
             }
             ChannelConfig::Email { from, to } => {
+                let client = first_party_notification_http_client()?;
                 let api_key = config.resend.api_key.trim();
                 if api_key.is_empty() {
                     return Err(AppError::Validation(
@@ -563,24 +798,53 @@ impl NotificationService {
         let config: ChannelConfig = serde_json::from_value(val)
             .map_err(|e| AppError::Validation(format!("Invalid {notify_type} config: {e}")))?;
 
-        if let ChannelConfig::Email { from, to } = &config {
-            if to.is_empty() {
-                return Err(AppError::Validation(
-                    "Email notification requires at least one 'to' address".to_string(),
-                ));
-            }
-            if !is_plausible_email(from) {
-                return Err(AppError::Validation(format!(
-                    "Invalid 'from' address: {from}"
-                )));
-            }
-            for addr in to {
-                if !is_plausible_email(addr) {
+        match &config {
+            ChannelConfig::Webhook {
+                url,
+                method,
+                headers,
+                ..
+            } => {
+                validate_notification_url(url)?;
+                let upper = method.to_ascii_uppercase();
+                if !matches!(upper.as_str(), "GET" | "POST" | "PUT") {
                     return Err(AppError::Validation(format!(
-                        "Invalid 'to' address: {addr}"
+                        "Unsupported webhook HTTP method: '{method}'"
                     )));
                 }
+                validate_webhook_headers(headers)?;
             }
+            ChannelConfig::Bark {
+                server_url,
+                device_key,
+            } => {
+                validate_notification_url(server_url)?;
+                if device_key.trim().is_empty() {
+                    return Err(AppError::Validation(
+                        "Bark notification requires a non-empty 'device_key'".to_string(),
+                    ));
+                }
+            }
+            ChannelConfig::Email { from, to } => {
+                if to.is_empty() {
+                    return Err(AppError::Validation(
+                        "Email notification requires at least one 'to' address".to_string(),
+                    ));
+                }
+                if !is_plausible_email(from) {
+                    return Err(AppError::Validation(format!(
+                        "Invalid 'from' address: {from}"
+                    )));
+                }
+                for addr in to {
+                    if !is_plausible_email(addr) {
+                        return Err(AppError::Validation(format!(
+                            "Invalid 'to' address: {addr}"
+                        )));
+                    }
+                }
+            }
+            ChannelConfig::Telegram { .. } | ChannelConfig::Apns { .. } => {}
         }
 
         Ok(config)
@@ -1460,5 +1724,322 @@ mod tests {
         .expect("update_group should succeed");
         let parsed: Vec<String> = serde_json::from_str(&updated.notification_ids_json).unwrap();
         assert!(parsed.is_empty(), "membership should now be empty");
+    }
+
+    // ── RS3-BUG-002: SSRF, redirect blocking, header validation, error sanitization ──
+
+    #[test]
+    fn test_parse_config_webhook_blocks_ssrf_urls() {
+        let blocked_urls = [
+            "http://127.0.0.1/hook",
+            "http://127.0.0.1:8080/hook",
+            "http://localhost:8080/hook",
+            "http://[::1]:8080/hook",
+            "http://[::ffff:127.0.0.1]/hook",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::ffff:169.254.169.254]/latest/meta-data/",
+            "http://0.0.0.0/hook",
+            "file:///etc/passwd",
+            "gopher://example.com/",
+            "https://user:pass@example.com/hook",
+        ];
+        for url in blocked_urls {
+            let cj = serde_json::json!({ "url": url }).to_string();
+            let err = NotificationService::parse_config("webhook", &cj)
+                .expect_err(&format!("webhook URL {url} must be rejected"));
+            assert!(
+                matches!(err, AppError::Validation(_)),
+                "expected Validation error for {url}, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_config_bark_blocks_ssrf_urls_and_empty_device_key() {
+        for url in [
+            "http://127.0.0.1:8080",
+            "http://localhost:8080",
+            "http://169.254.169.254",
+            "file:///etc/passwd",
+        ] {
+            let cj = serde_json::json!({ "server_url": url, "device_key": "abc" }).to_string();
+            let err = NotificationService::parse_config("bark", &cj)
+                .expect_err(&format!("bark server_url {url} must be rejected"));
+            assert!(matches!(err, AppError::Validation(_)));
+        }
+
+        let empty_key =
+            serde_json::json!({ "server_url": "https://bark.example.com", "device_key": "   " })
+                .to_string();
+        assert!(matches!(
+            NotificationService::parse_config("bark", &empty_key),
+            Err(AppError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn test_parse_config_webhook_rejects_forbidden_and_malformed_headers() {
+        for forbidden in [
+            "Host",
+            "host",
+            "Transfer-Encoding",
+            "Content-Length",
+            "Connection",
+            "Proxy-Authorization",
+            "Upgrade",
+        ] {
+            let cj = serde_json::json!({
+                "url": "https://example.com/hook",
+                "headers": { forbidden: "evil" }
+            })
+            .to_string();
+            assert!(
+                matches!(
+                    NotificationService::parse_config("webhook", &cj),
+                    Err(AppError::Validation(_))
+                ),
+                "forbidden header {forbidden} must be rejected"
+            );
+        }
+
+        // CRLF in header value must be rejected.
+        let crlf = serde_json::json!({
+            "url": "https://example.com/hook",
+            "headers": { "X-Test": "ok\r\nX-Injected: bad" }
+        })
+        .to_string();
+        assert!(matches!(
+            NotificationService::parse_config("webhook", &crlf),
+            Err(AppError::Validation(_))
+        ));
+    }
+
+    async fn spawn_raw_http_once(raw_response: &'static [u8]) -> (u16, TestLoopbackPortGuard) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let guard = NotificationService::allow_test_loopback_port(port);
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket.write_all(raw_response).await;
+            }
+        });
+        (port, guard)
+    }
+
+    #[tokio::test]
+    async fn test_dispatch_webhook_does_not_follow_redirects_or_reflect_body() {
+        let (db, _tmp) = crate::test_utils::setup_test_db().await;
+        let cfg = crate::config::AppConfig::default();
+
+        // 1. 302 redirect to metadata endpoint must NOT be followed and must fail with HTTP 302.
+        let (redir_port, _redir_guard) = spawn_raw_http_once(
+            b"HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 18\r\nConnection: close\r\n\r\nREDIRECT_SECRET_99",
+        )
+        .await;
+        let n_redir = notification::Model {
+            id: "wh-redir".to_string(),
+            name: "wh-redir".to_string(),
+            notify_type: "webhook".to_string(),
+            config_json: format!(r#"{{"url":"http://127.0.0.1:{redir_port}/hook"}}"#),
+            created_at: Utc::now(),
+            enabled: true,
+        };
+        let err = NotificationService::dispatch(&db, &cfg, &n_redir, &NotifyContext::default())
+            .await
+            .expect_err("redirect must not be followed");
+        let msg = err.to_string();
+        assert!(msg.contains("302"), "expected status 302 in error: {msg}");
+        assert!(
+            !msg.contains("REDIRECT_SECRET_99"),
+            "error must not reflect upstream body: {msg}"
+        );
+
+        // 2. Non-2xx error body must NOT be reflected to caller.
+        let (err_port, _err_guard) = spawn_raw_http_once(
+            b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 24\r\nConnection: close\r\n\r\nSENSITIVE_INTERNAL_TOKEN",
+        )
+        .await;
+        let n_err = notification::Model {
+            id: "wh-err".to_string(),
+            name: "wh-err".to_string(),
+            notify_type: "webhook".to_string(),
+            config_json: format!(r#"{{"url":"http://127.0.0.1:{err_port}/hook"}}"#),
+            created_at: Utc::now(),
+            enabled: true,
+        };
+        let err = NotificationService::dispatch(&db, &cfg, &n_err, &NotifyContext::default())
+            .await
+            .expect_err("500 must return error");
+        let msg = err.to_string();
+        assert!(msg.contains("500"), "expected status 500 in error: {msg}");
+        assert!(
+            !msg.contains("SENSITIVE_INTERNAL_TOKEN"),
+            "webhook error must not reflect upstream response body: {msg}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_dispatch_bark_does_not_reflect_upstream_body() {
+        let (db, _tmp) = crate::test_utils::setup_test_db().await;
+        let cfg = crate::config::AppConfig::default();
+
+        let (err_port, _err_guard) = spawn_raw_http_once(
+            b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 20\r\nConnection: close\r\n\r\nBARK_INTERNAL_SECRET",
+        )
+        .await;
+        let n_bark = notification::Model {
+            id: "bark-err".to_string(),
+            name: "bark-err".to_string(),
+            notify_type: "bark".to_string(),
+            config_json: format!(
+                r#"{{"server_url":"http://127.0.0.1:{err_port}","device_key":"devkey"}}"#
+            ),
+            created_at: Utc::now(),
+            enabled: true,
+        };
+        let err = NotificationService::dispatch(&db, &cfg, &n_bark, &NotifyContext::default())
+            .await
+            .expect_err("502 must return error");
+        let msg = err.to_string();
+        assert!(msg.contains("502"), "expected status 502 in error: {msg}");
+        assert!(
+            !msg.contains("BARK_INTERNAL_SECRET"),
+            "bark error must not reflect upstream response body: {msg}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_dispatch_blocks_unregistered_loopback_webhook() {
+        let (db, _tmp) = crate::test_utils::setup_test_db().await;
+        let cfg = crate::config::AppConfig::default();
+        let n = notification::Model {
+            id: "wh-ssrf".to_string(),
+            name: "wh-ssrf".to_string(),
+            notify_type: "webhook".to_string(),
+            config_json: r#"{"url":"http://127.0.0.1:9/hook"}"#.to_string(),
+            created_at: Utc::now(),
+            enabled: true,
+        };
+        let err = NotificationService::dispatch(&db, &cfg, &n, &NotifyContext::default())
+            .await
+            .expect_err("unregistered loopback webhook must be blocked");
+        assert!(matches!(err, AppError::Validation(_)));
+    }
+
+    // ── RS3-BUG-003: Telegram HTML escaping ──
+
+    #[test]
+    fn test_render_telegram_html_escapes_special_characters() {
+        let ctx = NotifyContext {
+            server_name: "prod-<eu>&1".to_string(),
+            event: "triggered".to_string(),
+            message: "CPU > 90% && load < 5 <script>".to_string(),
+            time: "2026-06-01 00:00:00 UTC".to_string(),
+            ..Default::default()
+        };
+        let escaped = render_telegram_html(&ctx);
+        assert!(
+            !escaped.contains('<') && !escaped.contains('>'),
+            "Telegram HTML payload must not contain unescaped angle brackets: {escaped}"
+        );
+        assert!(escaped.contains("prod-&lt;eu&gt;&amp;1"));
+        assert!(escaped.contains("CPU &gt; 90% &amp;&amp; load &lt; 5 &lt;script&gt;"));
+    }
+
+    #[test]
+    fn test_validate_notification_url_blocks_localhost_trailing_dot_and_subdomains() {
+        let blocked_urls = [
+            "http://localhost./hook",
+            "http://localhost../hook",
+            "http://LOCALHOST./hook",
+            "http://sub.localhost/hook",
+            "http://a.b.localhost./hook",
+            "http://FOO.LOCALHOST:8080/hook",
+            "http://127.0.0.1./hook",
+            "http://./hook",
+        ];
+        for url in blocked_urls {
+            assert!(
+                matches!(validate_notification_url(url), Err(AppError::Validation(_))),
+                "URL {url} must be rejected at save time"
+            );
+
+            let webhook_json = serde_json::json!({ "url": url }).to_string();
+            assert!(
+                matches!(
+                    NotificationService::parse_config("webhook", &webhook_json),
+                    Err(AppError::Validation(_))
+                ),
+                "webhook config for {url} must be rejected"
+            );
+
+            let bark_json =
+                serde_json::json!({ "server_url": url, "device_key": "devkey" }).to_string();
+            assert!(
+                matches!(
+                    NotificationService::parse_config("bark", &bark_json),
+                    Err(AppError::Validation(_))
+                ),
+                "bark config for {url} must be rejected"
+            );
+        }
+
+        // Non-localhost domains merely containing "localhost" must still be allowed.
+        assert!(validate_notification_url("https://mylocalhost.example.com/hook").is_ok());
+        assert!(validate_notification_url("https://notlocalhost/hook").is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_notification_http_clients_split_ssrf_resolver() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let user_client =
+            user_supplied_notification_http_client().expect("user-supplied HTTP client builds");
+        let first_party_client =
+            first_party_notification_http_client().expect("first-party HTTP client builds");
+        assert!(
+            !std::ptr::eq(user_client, first_party_client),
+            "user-supplied and first-party notification clients must be distinct instances"
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    )
+                    .await;
+            }
+        });
+
+        let localhost_url = format!("http://localhost:{port}/ping");
+
+        // User-supplied client resolves `localhost` through SsrfNotificationDnsResolver and blocks it.
+        let user_err = user_client
+            .get(&localhost_url)
+            .send()
+            .await
+            .expect_err("user-supplied client must reject localhost via SSRF DNS resolver");
+        assert!(
+            find_ssrf_error(&user_err).is_some(),
+            "expected SSRF guard error from user-supplied client, got: {user_err}"
+        );
+
+        // First-party client uses the default resolver so localhost (e.g. local proxy) is not SSRF-blocked.
+        if let Err(err) = first_party_client.get(&localhost_url).send().await {
+            assert!(
+                find_ssrf_error(&err).is_none(),
+                "first-party client must not invoke SsrfNotificationDnsResolver: {err}"
+            );
+        }
+
+        server.abort();
     }
 }

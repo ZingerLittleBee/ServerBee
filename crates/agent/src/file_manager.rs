@@ -69,6 +69,12 @@ struct UploadHandle {
     inner: Arc<Mutex<UploadInner>>,
 }
 
+/// Transfer IDs cancelled by [`FileManager::cancel_all_transfers`].
+pub struct CancelledTransfers {
+    pub downloads: Vec<String>,
+    pub uploads: Vec<String>,
+}
+
 struct DownloadState {
     handle: tokio::task::JoinHandle<()>,
 }
@@ -255,17 +261,45 @@ impl FileManager {
         Ok(BASE64.encode(&content))
     }
 
-    /// Write base64-encoded content to a file atomically (via .sb-tmp rename).
+    /// Write base64-encoded content to a file atomically (via unique .sb-tmp rename).
     pub async fn write_file(&self, path: &str, content: &str) -> anyhow::Result<()> {
         let canonical = self.validate_path(path)?;
-        let tmp_path = canonical.with_extension("sb-tmp");
-
         let decoded = BASE64
             .decode(content)
             .map_err(|e| anyhow::anyhow!("Invalid base64 content: {}", e))?;
 
-        tokio::fs::write(&tmp_path, &decoded).await?;
-        tokio::fs::rename(&tmp_path, &canonical).await?;
+        let parent = canonical
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("Cannot determine parent directory"))?;
+        let file_name = canonical
+            .file_name()
+            .map(|name| name.to_string_lossy())
+            .ok_or_else(|| anyhow::anyhow!("Invalid target filename"))?;
+        let tmp_path = parent.join(format!(
+            ".{file_name}.{}.sb-tmp",
+            uuid::Uuid::new_v4().simple()
+        ));
+
+        let write_result = async {
+            use tokio::io::AsyncWriteExt;
+            let mut file = tokio::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp_path)
+                .await?;
+            file.write_all(&decoded).await?;
+            file.flush().await?;
+            Ok::<(), std::io::Error>(())
+        }
+        .await;
+        if let Err(err) = write_result {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err(err.into());
+        }
+        if let Err(err) = tokio::fs::rename(&tmp_path, &canonical).await {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err(err.into());
+        }
 
         Ok(())
     }
@@ -340,31 +374,38 @@ impl FileManager {
     pub async fn rename_path(&self, from: &str, to: &str) -> anyhow::Result<()> {
         let from_canonical = self.validate_path(from)?;
 
-        // For the destination, validate the parent directory (the target may not exist yet).
+        // For the destination, validate the parent directory (the target may not exist yet)
+        // and require a normal final filename component (rejecting `..`, `.`, `/`, or empty).
         let to_path = PathBuf::from(to);
+        let to_file_name = match to_path.components().next_back() {
+            Some(std::path::Component::Normal(name)) => name,
+            _ => anyhow::bail!("Invalid destination filename in '{}'", to),
+        };
+        let filename = to_file_name
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("Invalid destination filename"))?;
         let to_parent = to_path
             .parent()
             .ok_or_else(|| anyhow::anyhow!("Cannot determine destination parent directory"))?;
-        let _to_parent_canonical = self.validate_path(
+        let to_parent_canonical = self.validate_path(
             to_parent
                 .to_str()
                 .ok_or_else(|| anyhow::anyhow!("Invalid destination parent path"))?,
         )?;
 
         // Also check that the destination filename doesn't match deny patterns
-        if let Some(filename) = to_path.file_name().and_then(|f| f.to_str()) {
-            for pattern in &self.config.deny_patterns {
-                if matches_deny_pattern(filename, pattern) {
-                    anyhow::bail!(
-                        "Destination filename '{}' matches deny pattern '{}'",
-                        filename,
-                        pattern
-                    );
-                }
+        for pattern in &self.config.deny_patterns {
+            if matches_deny_pattern(filename, pattern) {
+                anyhow::bail!(
+                    "Destination filename '{}' matches deny pattern '{}'",
+                    filename,
+                    pattern
+                );
             }
         }
 
-        tokio::fs::rename(&from_canonical, &to_path).await?;
+        let to_canonical = to_parent_canonical.join(to_file_name);
+        tokio::fs::rename(&from_canonical, &to_canonical).await?;
         Ok(())
     }
 
@@ -416,17 +457,39 @@ impl FileManager {
         }
     }
 
-    /// Cancel all active transfers (downloads and uploads).
-    pub fn cancel_all_transfers(&self) {
-        for entry in self.active_downloads.iter() {
-            entry.value().handle.abort();
+    /// Cancel all active transfers (downloads and uploads), returning their IDs.
+    pub fn cancel_all_transfers(&self) -> CancelledTransfers {
+        let download_ids: Vec<String> = self
+            .active_downloads
+            .iter()
+            .map(|entry| entry.key().clone())
+            .collect();
+        let mut downloads = Vec::with_capacity(download_ids.len());
+        for id in download_ids {
+            if let Some((id, state)) = self.active_downloads.remove(&id) {
+                state.handle.abort();
+                downloads.push(id);
+            }
         }
-        self.active_downloads.clear();
-        for entry in self.active_uploads.iter() {
-            let _ = std::fs::remove_file(&entry.value().tmp_path);
+
+        let upload_ids: Vec<String> = self
+            .active_uploads
+            .iter()
+            .map(|entry| entry.key().clone())
+            .collect();
+        let mut uploads = Vec::with_capacity(upload_ids.len());
+        for id in upload_ids {
+            if let Some((id, handle)) = self.active_uploads.remove(&id) {
+                let tmp_path = handle.tmp_path;
+                let target_path = handle.path;
+                drop(handle.inner);
+                self.active_upload_targets.remove(&target_path);
+                let _ = std::fs::remove_file(&tmp_path);
+                uploads.push(id);
+            }
         }
-        self.active_uploads.clear();
-        self.active_upload_targets.clear();
+
+        CancelledTransfers { downloads, uploads }
     }
 
     /// Start an upload: create the .sb-part temporary file.
@@ -436,23 +499,33 @@ impl FileManager {
         path: String,
         size: u64,
     ) -> anyhow::Result<()> {
-        // For upload, the target file may not exist yet. Validate the parent directory.
-        let target = PathBuf::from(&path);
-        let parent = target
+        // For upload, the target file may not exist yet. Validate the parent directory
+        // and require a normal final filename component (rejecting `..`, `.`, `/`, or empty).
+        let raw_target = PathBuf::from(&path);
+        let file_name_os = match raw_target.components().next_back() {
+            Some(std::path::Component::Normal(name)) => name,
+            _ => anyhow::bail!("Invalid target filename in '{}'", path),
+        };
+        let file_name = file_name_os
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("Invalid target filename"))?;
+        let parent = raw_target
             .parent()
             .ok_or_else(|| anyhow::anyhow!("Cannot determine parent directory"))?;
-        let _parent_canonical = self.validate_path(
+        let parent_canonical = self.validate_path(
             parent
                 .to_str()
                 .ok_or_else(|| anyhow::anyhow!("Invalid parent path"))?,
         )?;
 
         // Check the target filename against deny patterns
-        if let Some(filename) = target.file_name().and_then(|f| f.to_str()) {
-            for pattern in &self.config.deny_patterns {
-                if matches_deny_pattern(filename, pattern) {
-                    anyhow::bail!("Filename '{}' matches deny pattern '{}'", filename, pattern);
-                }
+        for pattern in &self.config.deny_patterns {
+            if matches_deny_pattern(file_name, pattern) {
+                anyhow::bail!(
+                    "Filename '{}' matches deny pattern '{}'",
+                    file_name,
+                    pattern
+                );
             }
         }
 
@@ -464,11 +537,13 @@ impl FileManager {
             );
         }
 
+        let target_canonical = parent_canonical.join(file_name_os);
+
         let _start_guard = self.upload_start_lock.lock().await;
         if self.active_uploads.contains_key(&transfer_id) {
             anyhow::bail!("Upload transfer '{}' already exists", transfer_id);
         }
-        match self.active_upload_targets.entry(target.clone()) {
+        match self.active_upload_targets.entry(target_canonical.clone()) {
             dashmap::mapref::entry::Entry::Occupied(_) => {
                 anyhow::bail!("Another upload already targets '{}'", path);
             }
@@ -478,11 +553,8 @@ impl FileManager {
         }
 
         let transfer_hash = hex::encode(Sha256::digest(transfer_id.as_bytes()));
-        let file_name = target
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| anyhow::anyhow!("Invalid target filename"))?;
-        let tmp_path = parent.join(format!(".{file_name}.{}.sb-part", &transfer_hash[..16]));
+        let tmp_path =
+            parent_canonical.join(format!(".{file_name}.{}.sb-part", &transfer_hash[..16]));
         let file = match tokio::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -491,7 +563,7 @@ impl FileManager {
         {
             Ok(file) => file,
             Err(error) => {
-                self.active_upload_targets.remove(&target);
+                self.active_upload_targets.remove(&target_canonical);
                 return Err(error.into());
             }
         };
@@ -499,7 +571,7 @@ impl FileManager {
         self.active_uploads.insert(
             transfer_id,
             UploadHandle {
-                path: target,
+                path: target_canonical,
                 tmp_path,
                 inner: Arc::new(Mutex::new(UploadInner {
                     file: Some(file),
@@ -1824,4 +1896,148 @@ mod tests {
 
     // ---- format_unix_permissions (via stat, unix only) ----
 
+    // ---- Wave C regression tests ----
+
+    #[tokio::test]
+    async fn test_write_file_concurrent_shared_stem_and_sb_tmp_suffix() {
+        let tmp = TempDir::new().unwrap();
+        let mgr = Arc::new(FileManager::new(make_config(tmp.path().to_str().unwrap())));
+
+        let yaml_path = tmp.path().join("app.yaml");
+        let json_path = tmp.path().join("app.json");
+        let sbtmp_path = tmp.path().join("archive.sb-tmp");
+        std::fs::write(&yaml_path, "init-yaml").unwrap();
+        std::fs::write(&json_path, "init-json").unwrap();
+        std::fs::write(&sbtmp_path, "init-sbtmp").unwrap();
+
+        let yaml_payload = BASE64.encode(b"yaml-body-content");
+        let json_payload = BASE64.encode(b"{\"json\":\"body\"}");
+        let sbtmp_payload = BASE64.encode(b"atomic-sb-tmp-payload");
+
+        // Concurrent writes to files sharing the same stem (`app.*`) must not
+        // collide on a deterministic `app.sb-tmp` temp filename.
+        let mut tasks = Vec::new();
+        for _ in 0..8 {
+            let m1 = Arc::clone(&mgr);
+            let p1 = yaml_path.to_str().unwrap().to_string();
+            let c1 = yaml_payload.clone();
+            tasks.push(tokio::spawn(async move { m1.write_file(&p1, &c1).await }));
+
+            let m2 = Arc::clone(&mgr);
+            let p2 = json_path.to_str().unwrap().to_string();
+            let c2 = json_payload.clone();
+            tasks.push(tokio::spawn(async move { m2.write_file(&p2, &c2).await }));
+        }
+        for handle in tasks {
+            handle.await.unwrap().unwrap();
+        }
+        assert_eq!(std::fs::read(&yaml_path).unwrap(), b"yaml-body-content");
+        assert_eq!(std::fs::read(&json_path).unwrap(), b"{\"json\":\"body\"}");
+
+        // Writing a `*.sb-tmp` target must not collide with itself and leave
+        // stale temp files behind.
+        mgr.write_file(sbtmp_path.to_str().unwrap(), &sbtmp_payload)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(&sbtmp_path).unwrap(),
+            b"atomic-sb-tmp-payload"
+        );
+        let leftover_tmp = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                let name = entry.file_name().to_string_lossy().to_string();
+                name.starts_with('.') && name.ends_with(".sb-tmp")
+            })
+            .count();
+        assert_eq!(leftover_tmp, 0, "no stray .sb-tmp files should remain");
+    }
+
+    #[tokio::test]
+    async fn test_rename_path_rejects_parent_dir_and_uses_canonical_parent() {
+        let tmp = TempDir::new().unwrap();
+        let allowed = tmp.path().join("allowed");
+        let sub = allowed.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let mgr = FileManager::new(make_config(allowed.to_str().unwrap()));
+
+        let src = allowed.join("src.txt");
+        std::fs::write(&src, "hello").unwrap();
+
+        // Trailing `..` has no normal destination filename and must be rejected
+        // before attempting rename.
+        let dotdot_dest = format!("{}/..", sub.display());
+        let err = mgr
+            .rename_path(src.to_str().unwrap(), &dotdot_dest)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("Invalid destination filename"),
+            "unexpected error: {err}"
+        );
+        assert!(src.exists());
+
+        // Non-normalized parent inside root (`sub/../dest.txt`) resolves through
+        // the canonicalized parent directory.
+        let normalized_dest = format!("{}/../dest.txt", sub.display());
+        mgr.rename_path(src.to_str().unwrap(), &normalized_dest)
+            .await
+            .unwrap();
+        assert!(!src.exists());
+        assert_eq!(
+            std::fs::read_to_string(allowed.join("dest.txt")).unwrap(),
+            "hello"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_start_upload_deduplicates_unnormalized_paths_and_uses_canonical_parent() {
+        let tmp = TempDir::new().unwrap();
+        let allowed = tmp.path().join("allowed");
+        let sub = allowed.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let canonical_allowed = std::fs::canonicalize(&allowed).unwrap();
+        let mgr = FileManager::new(make_config(allowed.to_str().unwrap()));
+
+        let direct = format!("{}/file.bin", allowed.display());
+        let dotted = format!("{}/./file.bin", allowed.display());
+        let via_sub = format!("{}/../file.bin", sub.display());
+
+        mgr.start_upload("u1".into(), direct, 4).await.unwrap();
+
+        // Unnormalized aliases for the same canonical target must be blocked by
+        // active_upload_targets.
+        let err_dotted = mgr.start_upload("u2".into(), dotted, 4).await.unwrap_err();
+        assert!(
+            err_dotted
+                .to_string()
+                .contains("Another upload already targets"),
+            "unexpected error: {err_dotted}"
+        );
+        let err_via_sub = mgr.start_upload("u3".into(), via_sub, 4).await.unwrap_err();
+        assert!(
+            err_via_sub
+                .to_string()
+                .contains("Another upload already targets"),
+            "unexpected error: {err_via_sub}"
+        );
+
+        // Trailing `..` must also be rejected.
+        let err_dotdot = mgr
+            .start_upload("u4".into(), format!("{}/..", sub.display()), 4)
+            .await
+            .unwrap_err();
+        assert!(err_dotdot.to_string().contains("Invalid target filename"));
+
+        // Verify stored handle path and temp file live under canonical parent.
+        {
+            let handle = mgr.active_uploads.get("u1").unwrap();
+            assert_eq!(handle.path, canonical_allowed.join("file.bin"));
+            assert_eq!(handle.tmp_path.parent(), Some(canonical_allowed.as_path()));
+        }
+
+        mgr.abort_upload("u1").await;
+        assert!(mgr.active_upload_targets.is_empty());
+    }
 }

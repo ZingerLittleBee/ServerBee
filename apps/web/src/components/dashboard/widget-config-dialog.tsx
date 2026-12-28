@@ -296,15 +296,14 @@ function CheckboxMultiSelect({
       <Label>{label}</Label>
       <ScrollArea className="max-h-40 rounded-lg border" contentClassName="space-y-1 p-2">
         {items.map((item) => (
-          <button
+          // biome-ignore lint/a11y/noLabelWithoutControl: Checkbox renders a labelable control
+          <label
             className="flex w-full cursor-pointer items-center gap-2 rounded px-1 py-0.5 text-left hover:bg-muted/50"
             key={item.id}
-            onClick={() => toggle(item.id)}
-            type="button"
           >
             <Checkbox checked={selectedSet.has(item.id)} onCheckedChange={() => toggle(item.id)} />
             <span className="text-sm">{item.name}</span>
-          </button>
+          </label>
         ))}
         {items.length === 0 && <p className="py-2 text-center text-muted-foreground text-xs">{emptyMessage}</p>}
       </ScrollArea>
@@ -445,7 +444,7 @@ function MetricCardForm({
       <div className="space-y-1.5">
         <Label>{t('widgets.common.labels.labelOptional')}</Label>
         <Input
-          onChange={(e) => onChange({ ...config, label: e.target.value })}
+          onChange={(e) => onChange({ ...config, label: e.target.value || undefined })}
           placeholder={t('widgets.common.placeholders.optionalLabel')}
           value={label}
         />

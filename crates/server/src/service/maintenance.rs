@@ -92,6 +92,14 @@ impl MaintenanceService {
         input: UpdateMaintenance,
     ) -> Result<maintenance::Model, AppError> {
         let existing = Self::get(db, id).await?;
+        let effective_start = input.start_at.unwrap_or(existing.start_at);
+        let effective_end = input.end_at.unwrap_or(existing.end_at);
+        if effective_end <= effective_start {
+            return Err(AppError::Validation(
+                "end_at must be after start_at".to_string(),
+            ));
+        }
+
         let mut model: maintenance::ActiveModel = existing.into();
 
         if let Some(title) = input.title {
@@ -159,17 +167,14 @@ impl MaintenanceService {
             .await?;
 
         for m in &maintenances {
-            match &m.server_ids_json {
-                None => {
-                    // No server filter — applies to all servers
-                    return Ok(true);
-                }
-                Some(json) => {
-                    let ids: Vec<String> = serde_json::from_str(json).unwrap_or_default();
-                    if ids.is_empty() || ids.iter().any(|id| id == server_id) {
+            match parse_maintenance_target(m) {
+                MaintenanceTarget::All => return Ok(true),
+                MaintenanceTarget::Specific(ids) => {
+                    if ids.iter().any(|id| id == server_id) {
                         return Ok(true);
                     }
                 }
+                MaintenanceTarget::Invalid => {}
             }
         }
 
@@ -198,27 +203,47 @@ impl MaintenanceService {
         }
 
         for m in &maintenances {
-            match &m.server_ids_json {
-                None => {
+            match parse_maintenance_target(m) {
+                MaintenanceTarget::All => {
                     result.extend(server_ids.iter().cloned());
                     return Ok(result);
                 }
-                Some(json) => {
-                    let ids: Vec<String> = serde_json::from_str(json).unwrap_or_default();
-                    if ids.is_empty() {
-                        result.extend(server_ids.iter().cloned());
-                        return Ok(result);
-                    }
+                MaintenanceTarget::Specific(ids) => {
                     for id in server_ids {
                         if ids.iter().any(|listed| listed == id) {
                             result.insert(id.clone());
                         }
                     }
                 }
+                MaintenanceTarget::Invalid => {}
             }
         }
 
         Ok(result)
+    }
+}
+
+enum MaintenanceTarget {
+    All,
+    Specific(Vec<String>),
+    Invalid,
+}
+
+fn parse_maintenance_target(m: &maintenance::Model) -> MaintenanceTarget {
+    match &m.server_ids_json {
+        None => MaintenanceTarget::All,
+        Some(json) => match serde_json::from_str::<Vec<String>>(json) {
+            Ok(ids) if ids.is_empty() => MaintenanceTarget::All,
+            Ok(ids) => MaintenanceTarget::Specific(ids),
+            Err(err) => {
+                tracing::warn!(
+                    maintenance_id = %m.id,
+                    error = %err,
+                    "Ignoring maintenance window with corrupted server_ids_json"
+                );
+                MaintenanceTarget::Invalid
+            }
+        },
     }
 }
 
@@ -579,5 +604,139 @@ mod tests {
                 .await
                 .unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn update_rejects_inverted_or_zero_length_windows() {
+        let (db, _tmp) = setup_test_db().await;
+
+        let created = MaintenanceService::create(&db, make_input("valid", 100, 3600, None, None))
+            .await
+            .unwrap();
+
+        // Moving end_at before existing start_at must fail.
+        let err = MaintenanceService::update(
+            &db,
+            &created.id,
+            UpdateMaintenance {
+                title: None,
+                description: None,
+                start_at: None,
+                end_at: Some(created.start_at - Duration::seconds(10)),
+                server_ids_json: None,
+                is_public: None,
+                active: None,
+            },
+        )
+        .await
+        .expect_err("end_at < start_at must be rejected");
+        assert!(matches!(err, AppError::Validation(_)));
+
+        // Moving start_at equal to existing end_at must fail.
+        let err = MaintenanceService::update(
+            &db,
+            &created.id,
+            UpdateMaintenance {
+                title: None,
+                description: None,
+                start_at: Some(created.end_at),
+                end_at: None,
+                server_ids_json: None,
+                is_public: None,
+                active: None,
+            },
+        )
+        .await
+        .expect_err("start_at == end_at must be rejected");
+        assert!(matches!(err, AppError::Validation(_)));
+
+        // Moving both start_at and end_at to an inverted range must fail.
+        let err = MaintenanceService::update(
+            &db,
+            &created.id,
+            UpdateMaintenance {
+                title: None,
+                description: None,
+                start_at: Some(created.end_at + Duration::seconds(600)),
+                end_at: Some(created.end_at + Duration::seconds(300)),
+                server_ids_json: None,
+                is_public: None,
+                active: None,
+            },
+        )
+        .await
+        .expect_err("inverted start_at/end_at must be rejected");
+        assert!(matches!(err, AppError::Validation(_)));
+
+        // Persisted window must remain unchanged after rejected updates.
+        let stored = MaintenanceService::get(&db, &created.id).await.unwrap();
+        assert_eq!(stored.start_at, created.start_at);
+        assert_eq!(stored.end_at, created.end_at);
+    }
+
+    #[tokio::test]
+    async fn corrupted_server_ids_json_fails_closed_instead_of_matching_all() {
+        let (db, _tmp) = setup_test_db().await;
+        let now = Utc::now();
+
+        // Insert a row directly with corrupted JSON in server_ids_json.
+        maintenance::ActiveModel {
+            id: Set("corrupt-maint".to_string()),
+            title: Set("Corrupted".to_string()),
+            description: Set(None),
+            start_at: Set(now - Duration::seconds(60)),
+            end_at: Set(now + Duration::seconds(3600)),
+            server_ids_json: Set(Some("{not valid json".to_string())),
+            is_public: Set(false),
+            active: Set(true),
+            created_at: Set(now),
+            updated_at: Set(now),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        assert!(
+            !MaintenanceService::is_in_maintenance_at(&db, "srv-1", now)
+                .await
+                .unwrap(),
+            "corrupted server_ids_json must fail closed and not suppress alerts"
+        );
+
+        let set = MaintenanceService::get_in_maintenance_set(
+            &db,
+            &["srv-1".to_string(), "srv-2".to_string()],
+            now,
+        )
+        .await
+        .unwrap();
+        assert!(
+            set.is_empty(),
+            "get_in_maintenance_set must fail closed on corrupted server_ids_json"
+        );
+
+        // A valid targeted row alongside the corrupted row still matches only its target.
+        MaintenanceService::create(
+            &db,
+            make_input(
+                "targeted",
+                -60,
+                3600,
+                Some(vec!["srv-2".to_string()]),
+                Some(true),
+            ),
+        )
+        .await
+        .unwrap();
+        let set = MaintenanceService::get_in_maintenance_set(
+            &db,
+            &["srv-1".to_string(), "srv-2".to_string()],
+            now,
+        )
+        .await
+        .unwrap();
+        assert_eq!(set.len(), 1);
+        assert!(set.contains("srv-2"));
+        assert!(!set.contains("srv-1"));
     }
 }

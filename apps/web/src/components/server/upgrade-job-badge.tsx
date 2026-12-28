@@ -1,4 +1,4 @@
-import { CircleAlert, Clock, Loader2 } from 'lucide-react'
+import { CheckCircle2, CircleAlert, Clock, Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Badge } from '@/components/ui/badge'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
@@ -13,7 +13,7 @@ const STATUS_CONFIG: Record<
   { icon: typeof Loader2; label: string; variant: 'default' | 'secondary' | 'destructive' | 'outline' }
 > = {
   running: { icon: Loader2, label: 'upgrade_status_running', variant: 'secondary' },
-  succeeded: { icon: Loader2, label: 'upgrade_status_succeeded', variant: 'default' },
+  succeeded: { icon: CheckCircle2, label: 'upgrade_status_succeeded', variant: 'default' },
   failed: { icon: CircleAlert, label: 'upgrade_status_failed', variant: 'destructive' },
   timeout: { icon: Clock, label: 'upgrade_status_timeout', variant: 'outline' }
 }

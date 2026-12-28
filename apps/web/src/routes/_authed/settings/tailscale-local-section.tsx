@@ -1369,6 +1369,8 @@ export function TailscaleHttpsCompanionCard({
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null)
   const [secondsLeft, setSecondsLeft] = useState(0)
   const [fallbackOpen, setFallbackOpen] = useState(false)
+  const mountedRef = useRef(true)
+  const pairingSeqRef = useRef(0)
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
   const clearTimer = useCallback(() => {
@@ -1379,7 +1381,11 @@ export function TailscaleHttpsCompanionCard({
   }, [])
 
   useEffect(() => {
-    return () => clearTimer()
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      clearTimer()
+    }
   }, [clearTimer])
 
   const copyText = async (value: string) => {
@@ -1394,30 +1400,46 @@ export function TailscaleHttpsCompanionCard({
   const companionPairingMutation = useMutation({
     mutationFn: () => api.post<TailscaleCompanionPairingResponse>('/api/tailscale/companion-pairing', {}),
     onSuccess: async (data) => {
+      const seq = ++pairingSeqRef.current
       try {
         const dataUrl = await QRCode.toDataURL(data.qr_payload, {
           width: 224,
           margin: 2,
           color: { dark: '#000000', light: '#ffffff' }
         })
+        if (!mountedRef.current || seq !== pairingSeqRef.current) {
+          return
+        }
+        const initialSeconds = Math.max(0, data.expires_in_secs)
         setPairing(data)
         setQrDataUrl(dataUrl)
-        setSecondsLeft(Math.max(0, data.expires_in_secs))
+        setSecondsLeft(initialSeconds)
         clearTimer()
-        timerRef.current = setInterval(() => {
-          setSecondsLeft((prev) => {
-            if (prev <= 1) {
+        if (initialSeconds > 0) {
+          timerRef.current = setInterval(() => {
+            if (!mountedRef.current) {
               clearTimer()
-              return 0
+              return
             }
-            return prev - 1
-          })
-        }, 1000)
+            setSecondsLeft((prev) => {
+              if (prev <= 1) {
+                clearTimer()
+                return 0
+              }
+              return prev - 1
+            })
+          }, 1000)
+        }
       } catch {
-        toast.error(t('settings.httpsCompanion.qrRenderFailed'))
+        if (mountedRef.current && seq === pairingSeqRef.current) {
+          toast.error(t('settings.httpsCompanion.qrRenderFailed'))
+        }
       }
     },
     onError: (err: unknown) => {
+      if (!mountedRef.current) {
+        return
+      }
       toast.error(t('settings.httpsCompanion.pairingFailedToast'), {
         description: err instanceof Error ? err.message : undefined
       })
@@ -1438,7 +1460,7 @@ export function TailscaleHttpsCompanionCard({
             ? t('settings.httpsCompanion.serveEnabledToast')
             : t('settings.httpsCompanion.serveDisabledToast'))
       )
-      if (variables.enable && pairing && !pairing.https_ready) {
+      if (mountedRef.current && variables.enable && pairing && !pairing.https_ready) {
         companionPairingMutation.mutate()
       }
     },

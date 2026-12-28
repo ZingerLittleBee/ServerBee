@@ -88,4 +88,72 @@ describe('actions helper', () => {
       )
     )
   })
+
+  it('fails closed when runtime.requestConfirm rejects without falling back to window.confirm', async () => {
+    const run = vi.fn().mockResolvedValue(undefined)
+    const requestConfirm = vi.fn().mockRejectedValue(new Error('dialog crashed'))
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    try {
+      installRuntime({ requestConfirm })
+      const actions: ActionDefinition[] = [{ id: 'a1', label: 'Reboot', run, confirm: { title: 'Reboot?' } }]
+      const helper = createActionsHelper(actions)
+      render(helper.render('a1'))
+      fireEvent.click(screen.getByRole('button', { name: 'Reboot' }))
+
+      await waitFor(() => expect(requestConfirm).toHaveBeenCalledOnce())
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(confirmSpy).not.toHaveBeenCalled()
+      expect(run).not.toHaveBeenCalled()
+    } finally {
+      confirmSpy.mockRestore()
+    }
+  })
+
+  it('fails closed when neither runtime.requestConfirm nor window.confirm is available', async () => {
+    const run = vi.fn().mockResolvedValue(undefined)
+    const originalConfirm = window.confirm
+    Object.defineProperty(window, 'confirm', { configurable: true, value: undefined })
+    try {
+      installRuntime()
+      const actions: ActionDefinition[] = [{ id: 'a1', label: 'Wipe', run, confirm: { title: 'Wipe disk?' } }]
+      const helper = createActionsHelper(actions)
+      render(helper.render('a1'))
+      fireEvent.click(screen.getByRole('button', { name: 'Wipe' }))
+
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(run).not.toHaveBeenCalled()
+    } finally {
+      Object.defineProperty(window, 'confirm', { configurable: true, value: originalConfirm })
+    }
+  })
+
+  it('preserves falsy JSON bodies and handles 204 No Content in action ctx.apiMutation', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 204 }))
+    try {
+      let result: unknown = 'sentinel'
+      const actions: ActionDefinition[] = [
+        {
+          id: 'toggle',
+          label: 'Toggle off',
+          run: async (ctx) => {
+            result = await ctx.apiMutation('PUT', '/api/flag', false)
+          }
+        }
+      ]
+      const helper = createActionsHelper(actions)
+      render(helper.render('toggle'))
+      fireEvent.click(screen.getByRole('button', { name: 'Toggle off' }))
+
+      await waitFor(() => expect(fetchSpy).toHaveBeenCalledOnce())
+      expect(fetchSpy).toHaveBeenCalledWith('/api/flag', {
+        method: 'PUT',
+        credentials: 'include',
+        headers: { 'content-type': 'application/json' },
+        body: 'false'
+      })
+      await waitFor(() => expect(result).toBeUndefined())
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
 })

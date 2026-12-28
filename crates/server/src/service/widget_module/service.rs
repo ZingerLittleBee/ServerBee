@@ -84,6 +84,9 @@ impl WidgetModuleService {
         requested: &str,
     ) -> Result<ServedAsset, WidgetModuleError> {
         let row = Self::get(db, id).await?;
+        if !row.enabled {
+            return Err(WidgetModuleError::NotFound(id.to_string()));
+        }
 
         if requested.contains("..") {
             return Err(WidgetModuleError::InvalidAssetPath);
@@ -809,6 +812,50 @@ export default {{ id: "{id}" }};
             .err()
             .expect("absent embedded builtin asset should fail");
         assert!(matches!(err, WidgetModuleError::AssetNotFound(ref p) if p == "nope.js"));
+    }
+
+    /// serve_asset rejects disabled modules (`enabled == false`) with NotFound,
+    /// matching `list()` visibility for both uploaded and builtin modules.
+    #[tokio::test]
+    async fn serve_asset_rejects_disabled_module() {
+        let (db, _tmp) = setup_test_db().await;
+        let blob = widget_js("disabled.upload").into_bytes();
+        seed_row(
+            &db,
+            "disabled.upload",
+            SourceType::Upload,
+            "index.js",
+            "{}",
+            Some(blob),
+            false,
+        )
+        .await;
+        seed_row(
+            &db,
+            "disabled.builtin",
+            SourceType::Builtin,
+            "hello-world/index.js",
+            "{}",
+            None,
+            false,
+        )
+        .await;
+
+        let upload_err = WidgetModuleService::serve_asset(&db, "disabled.upload", "index.js")
+            .await
+            .err()
+            .expect("disabled upload module must not be served");
+        assert!(
+            matches!(upload_err, WidgetModuleError::NotFound(ref id) if id == "disabled.upload")
+        );
+
+        let builtin_err = WidgetModuleService::serve_asset(&db, "disabled.builtin", "index.js")
+            .await
+            .err()
+            .expect("disabled builtin module must not be served");
+        assert!(
+            matches!(builtin_err, WidgetModuleError::NotFound(ref id) if id == "disabled.builtin")
+        );
     }
 
     // ---------- install_single_file ----------

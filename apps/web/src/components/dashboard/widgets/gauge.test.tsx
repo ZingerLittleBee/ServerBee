@@ -119,4 +119,24 @@ describe('GaugeWidget', () => {
     expect(container.querySelector('[data-testid="gauge-progress"]')).toBeNull()
     expect(container.querySelector('[data-testid="gauge-track"]')).not.toBeNull()
   })
+
+  it('normalizes ring gradient color against config.max so ring matches severity label', () => {
+    const { container: warningContainer } = render(
+      <GaugeWidget config={{ max: 50, metric: 'cpu', server_id: '1' }} servers={[makeServer('1', { cpu: 40 })]} />
+    )
+    expect(getStops(warningContainer)).toEqual({
+      start: 'var(--status-warning)',
+      end: 'var(--status-warning)'
+    })
+    expect(warningContainer.querySelector('[data-testid="gauge-severity"]')).not.toBeNull()
+
+    const { container: dangerContainer } = render(
+      <GaugeWidget config={{ max: 50, metric: 'cpu', server_id: '1' }} servers={[makeServer('1', { cpu: 48 })]} />
+    )
+    expect(getStops(dangerContainer)).toEqual({
+      start: 'var(--status-danger)',
+      end: 'var(--status-danger)'
+    })
+    expect(dangerContainer.querySelector('[data-testid="gauge-severity"]')).not.toBeNull()
+  })
 })

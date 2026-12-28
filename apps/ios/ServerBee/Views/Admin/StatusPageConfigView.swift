@@ -41,11 +41,16 @@ struct StatusPageConfigView: View {
                 serversSection
             }
         }
-        .overlay { if !loaded { ProgressView() } }
+        .overlay {
+            if Self.shouldShowLoadingOverlay(loaded: loaded, isLoading: viewModel.isLoading) {
+                ProgressView()
+            }
+        }
         .navigationTitle(String(localized: "Status Page"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbarContent }
         .task { await initialLoad() }
+        .refreshable { await loadConfig() }
         .disabled(!isAdmin)
     }
 }
@@ -132,6 +137,10 @@ private extension StatusPageConfigView {
 
     func initialLoad() async {
         guard !loaded else { return }
+        await loadConfig()
+    }
+
+    func loadConfig() async {
         await viewModel.load(apiClient: apiClient)
         guard let config = viewModel.config else { return }
         title = config.title
@@ -175,5 +184,11 @@ private extension StatusPageConfigView {
             showMaintenance: showMaintenance
         )
         _ = await viewModel.save(request, apiClient: apiClient)
+    }
+}
+
+extension StatusPageConfigView {
+    static func shouldShowLoadingOverlay(loaded: Bool, isLoading: Bool) -> Bool {
+        !loaded && isLoading
     }
 }

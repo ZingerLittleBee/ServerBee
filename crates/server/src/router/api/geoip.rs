@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::extract::State;
 use axum::routing;
@@ -10,6 +10,26 @@ use utoipa::ToSchema;
 use crate::error::{ApiResponse, AppError, ok};
 use crate::service::geoip;
 use crate::state::AppState;
+
+/// RAII guard that clears an in-flight download flag on drop (including early
+/// return, async future cancellation, or panic).
+struct DownloadGuard<'a>(&'a AtomicBool);
+
+impl<'a> DownloadGuard<'a> {
+    fn acquire(flag: &'a AtomicBool) -> Option<Self> {
+        if flag.swap(true, Ordering::SeqCst) {
+            None
+        } else {
+            Some(Self(flag))
+        }
+    }
+}
+
+impl Drop for DownloadGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
 
 #[derive(Serialize, ToSchema)]
 pub struct GeoIpStatus {
@@ -85,15 +105,29 @@ pub async fn geoip_status(
 pub async fn geoip_download(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ApiResponse<GeoIpDownloadResponse>>, AppError> {
-    // Concurrent download guard
-    if state.geoip_downloading.swap(true, Ordering::SeqCst) {
+    geoip_download_with(state, |data_dir| async move {
+        geoip::download_dbip(&data_dir).await
+    })
+    .await
+}
+
+async fn geoip_download_with<F, Fut>(
+    state: Arc<AppState>,
+    download: F,
+) -> Result<Json<ApiResponse<GeoIpDownloadResponse>>, AppError>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: Future<Output = Result<geoip::GeoIpService, String>>,
+{
+    // Concurrent download guard — automatically cleared on return, cancel, or panic.
+    let Some(download_guard) = DownloadGuard::acquire(&state.geoip_downloading) else {
         return ok(GeoIpDownloadResponse {
             success: false,
             message: "Download already in progress".to_string(),
         });
-    }
+    };
 
-    let result = geoip::download_dbip(&state.config.server.data_dir).await;
+    let result = download(state.config.server.data_dir.clone()).await;
 
     match result {
         Ok(service) => {
@@ -101,7 +135,7 @@ pub async fn geoip_download(
                 let mut guard = state.geoip.write().unwrap();
                 *guard = Some(service);
             }
-            state.geoip_downloading.store(false, Ordering::SeqCst);
+            drop(download_guard);
             // Retroactively resolve geo for already-connected servers. Without
             // this, the live lookup only re-runs on agent reconnect or a public
             // IP change, so the server map would stay blank right after the
@@ -112,13 +146,10 @@ pub async fn geoip_download(
                 message: "GeoIP database installed successfully".to_string(),
             })
         }
-        Err(e) => {
-            state.geoip_downloading.store(false, Ordering::SeqCst);
-            ok(GeoIpDownloadResponse {
-                success: false,
-                message: e,
-            })
-        }
+        Err(e) => ok(GeoIpDownloadResponse {
+            success: false,
+            message: e,
+        }),
     }
 }
 
@@ -221,5 +252,69 @@ mod tests {
         assert_eq!(body.message, "Download already in progress");
         // The guard must leave the flag set for the in-flight download.
         assert!(state.geoip_downloading.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn download_guard_resets_flag_when_request_future_is_cancelled() {
+        let (state, _tmp) = test_state().await;
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+
+        let state_for_task = Arc::clone(&state);
+        let handle = tokio::spawn(async move {
+            let _ = geoip_download_with(state_for_task, move |_| async move {
+                let _ = started_tx.send(());
+                std::future::pending::<Result<geoip::GeoIpService, String>>().await
+            })
+            .await;
+        });
+
+        started_rx.await.expect("download task should have started");
+        assert!(
+            state.geoip_downloading.load(Ordering::SeqCst),
+            "flag must be true while download is in progress"
+        );
+
+        let concurrent = geoip_download(State(Arc::clone(&state)))
+            .await
+            .expect("concurrent request returns body");
+        assert!(!concurrent.0.data.success);
+        assert_eq!(concurrent.0.data.message, "Download already in progress");
+
+        handle.abort();
+        let _ = handle.await;
+
+        assert!(
+            !state.geoip_downloading.load(Ordering::SeqCst),
+            "flag must reset to false after future cancellation"
+        );
+
+        let retry = geoip_download_with(Arc::clone(&state), |_| async {
+            Err("simulated upstream error".to_string())
+        })
+        .await
+        .expect("retry should return body");
+        assert!(!retry.0.data.success);
+        assert_eq!(retry.0.data.message, "simulated upstream error");
+        assert!(!state.geoip_downloading.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn download_guard_resets_flag_on_panic() {
+        let (state, _tmp) = test_state().await;
+        let state_for_task = Arc::clone(&state);
+
+        let join_err = tokio::spawn(async move {
+            let _ = geoip_download_with(state_for_task, |_| async {
+                panic!("simulated download panic");
+            })
+            .await;
+        })
+        .await
+        .expect_err("task should panic");
+        assert!(join_err.is_panic());
+        assert!(
+            !state.geoip_downloading.load(Ordering::SeqCst),
+            "flag must reset to false after panic"
+        );
     }
 }

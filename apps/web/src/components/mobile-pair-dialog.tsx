@@ -20,63 +20,57 @@ interface PairResponse {
   expires_in_secs: number
 }
 
+function buildPairQrDataUrl(code: string): Promise<string> {
+  const qrPayload = JSON.stringify({
+    type: 'serverbee_pair',
+    server_url: window.location.origin,
+    code
+  })
+  return QRCode.toDataURL(qrPayload, {
+    width: 256,
+    margin: 2,
+    color: { dark: '#000000', light: '#ffffff' }
+  })
+}
+
 export function MobilePairDialog({ onPaired }: { onPaired?: () => void }) {
   const { t } = useTranslation(['settings', 'common'])
   const [open, setOpen] = useState(false)
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null)
   const [pairPending, setPairPending] = useState(false)
   const [secondsLeft, setSecondsLeft] = useState(0)
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
-
-  const clearTimer = useCallback(() => {
-    if (timerRef.current) {
-      clearInterval(timerRef.current)
-      timerRef.current = null
-    }
-  }, [])
+  const requestIdRef = useRef(0)
 
   const generatePairCode = useCallback(async () => {
-    if (pairPending) {
-      return
-    }
+    const requestId = requestIdRef.current + 1
+    requestIdRef.current = requestId
+    const isStale = () => requestIdRef.current !== requestId
     setPairPending(true)
     try {
       const data = await api.post<PairResponse>('/api/mobile/pair')
-      const qrPayload = JSON.stringify({
-        type: 'serverbee_pair',
-        server_url: window.location.origin,
-        code: data.code
-      })
-
-      try {
-        const dataUrl = await QRCode.toDataURL(qrPayload, {
-          width: 256,
-          margin: 2,
-          color: { dark: '#000000', light: '#ffffff' }
-        })
-        setQrDataUrl(dataUrl)
-      } catch {
+      if (isStale()) {
+        return
+      }
+      const dataUrl = await buildPairQrDataUrl(data.code).catch(() => null)
+      if (isStale()) {
+        return
+      }
+      if (!dataUrl) {
         toast.error(t('mobile.qr_generation_failed'))
         return
       }
-
-      setSecondsLeft(data.expires_in_secs)
-      clearTimer()
-      timerRef.current = setInterval(() => {
-        setSecondsLeft((prev) => {
-          if (prev <= 1) {
-            clearTimer()
-            return 0
-          }
-          return prev - 1
-        })
-      }, 1000)
+      setQrDataUrl(dataUrl)
+      setSecondsLeft(Math.max(0, data.expires_in_secs))
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to generate pairing code')
+      if (!isStale()) {
+        toast.error(err instanceof Error ? err.message : 'Failed to generate pairing code')
+      }
     } finally {
-      setPairPending(false)
+      if (!isStale()) {
+        setPairPending(false)
+      }
     }
-  }, [clearTimer, pairPending, t])
+  }, [t])
 
   const handleOpen = (isOpen: boolean) => {
     setOpen(isOpen)
@@ -85,16 +79,31 @@ export function MobilePairDialog({ onPaired }: { onPaired?: () => void }) {
       setSecondsLeft(0)
       generatePairCode().catch(() => undefined)
     } else {
-      clearTimer()
+      requestIdRef.current += 1
+      setPairPending(false)
       setQrDataUrl(null)
       setSecondsLeft(0)
       onPaired?.()
     }
   }
 
+  const isCountingDown = open && secondsLeft > 0
+
   useEffect(() => {
-    return () => clearTimer()
-  }, [clearTimer])
+    if (!isCountingDown) {
+      return
+    }
+    const timer = setInterval(() => {
+      setSecondsLeft((prev) => (prev <= 1 ? 0 : prev - 1))
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [isCountingDown])
+
+  useEffect(() => {
+    return () => {
+      requestIdRef.current += 1
+    }
+  }, [])
 
   const expired = secondsLeft === 0 && qrDataUrl !== null && !pairPending
   const minutes = Math.floor(secondsLeft / 60)

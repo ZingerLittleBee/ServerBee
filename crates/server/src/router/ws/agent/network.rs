@@ -44,13 +44,30 @@ pub(super) async fn on_traceroute_result(
     error: Option<String>,
 ) {
     tracing::info!("Received legacy TracerouteResult from {server_id} (request_id={request_id})");
-    // Legacy agent does not report which probe protocol actually ran (UDP
-    // for Unix `traceroute`, ICMP for `mtr` / Windows `tracert`). Persist
-    // with the "legacy" sentinel.
-    state.agent_manager.set_traceroute_meta_protocol(
-        &request_id,
-        serverbee_common::protocol::RecordedProtocol::Legacy,
-    );
+    // Verify placeholder ownership BEFORE mutating metadata so a compromised
+    // agent cannot overwrite another server's traceroute protocol sentinel.
+    match state.agent_manager.get_traceroute_meta(&request_id) {
+        Some(meta) if meta.server_id == server_id => {
+            // Legacy agent does not report which probe protocol actually ran (UDP
+            // for Unix `traceroute`, ICMP for `mtr` / Windows `tracert`). Persist
+            // with the "legacy" sentinel.
+            state.agent_manager.set_traceroute_meta_protocol(
+                &request_id,
+                serverbee_common::protocol::RecordedProtocol::Legacy,
+            );
+        }
+        Some(meta) => {
+            tracing::warn!(
+                "Dropping legacy TracerouteResult {request_id}: server_id mismatch (placeholder={}, sender={server_id})",
+                meta.server_id
+            );
+            return;
+        }
+        None => {
+            tracing::warn!("Dropping legacy TracerouteResult {request_id}: no cached placeholder");
+            return;
+        }
+    }
     // Re-dispatch into the new pipeline as a single-round update.
     on_traceroute_round_update(state, server_id, request_id, 1, 1, hops, completed, error).await;
 }
@@ -153,4 +170,95 @@ async fn save_ping_result(
     };
     new_record.insert(db).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use crate::entity::traceroute_record;
+    use crate::service::agent_manager::TracerouteRequestMeta;
+    use crate::test_utils::setup_test_db;
+    use sea_orm::EntityTrait;
+    use serverbee_common::protocol::RecordedProtocol;
+
+    async fn test_state() -> (Arc<AppState>, tempfile::TempDir) {
+        let (db, tmp) = setup_test_db().await;
+        let mut config = AppConfig::default();
+        config.server.data_dir = tmp.path().to_string_lossy().to_string();
+        let state = AppState::new(db, config).await.expect("build test state");
+        (state, tmp)
+    }
+
+    #[tokio::test]
+    async fn legacy_traceroute_result_from_wrong_server_does_not_mutate_protocol() {
+        let (state, _tmp) = test_state().await;
+        let request_id = "tr-victim-1".to_string();
+        state.agent_manager.insert_traceroute_placeholder(
+            &request_id,
+            TracerouteRequestMeta {
+                server_id: "srv-victim".to_string(),
+                target: "1.1.1.1".to_string(),
+                protocol: RecordedProtocol::Icmp,
+                started_at: 1_700_000_000_000,
+            },
+        );
+
+        // A different server sends a legacy TracerouteResult referencing the victim's request_id.
+        on_traceroute_result(
+            &state,
+            "srv-attacker",
+            request_id.clone(),
+            vec![],
+            true,
+            None,
+        )
+        .await;
+
+        let snapshot = state
+            .agent_manager
+            .get_traceroute_snapshot(&request_id)
+            .expect("placeholder must still exist");
+        assert_eq!(
+            snapshot.protocol,
+            RecordedProtocol::Icmp,
+            "spoofed legacy result must not overwrite another server's protocol metadata"
+        );
+        assert!(
+            !snapshot.completed,
+            "spoofed legacy result must not mark another server's trace completed"
+        );
+        let persisted = traceroute_record::Entity::find_by_id(&request_id)
+            .one(&state.db)
+            .await
+            .unwrap();
+        assert!(
+            persisted.is_none(),
+            "spoofed legacy result must not persist a DB record"
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_traceroute_result_from_owner_updates_protocol_and_completes() {
+        let (state, _tmp) = test_state().await;
+        let request_id = "tr-owner-1".to_string();
+        state.agent_manager.insert_traceroute_placeholder(
+            &request_id,
+            TracerouteRequestMeta {
+                server_id: "srv-owner".to_string(),
+                target: "1.1.1.1".to_string(),
+                protocol: RecordedProtocol::Icmp,
+                started_at: 1_700_000_000_000,
+            },
+        );
+
+        on_traceroute_result(&state, "srv-owner", request_id.clone(), vec![], true, None).await;
+
+        let snapshot = state
+            .agent_manager
+            .get_traceroute_snapshot(&request_id)
+            .expect("snapshot must exist");
+        assert_eq!(snapshot.protocol, RecordedProtocol::Legacy);
+        assert!(snapshot.completed);
+    }
 }

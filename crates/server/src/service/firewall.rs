@@ -26,6 +26,38 @@ pub struct ApplyState {
     pub at: DateTime<Utc>,
 }
 
+/// Hard upper bound on in-memory `(block_id, server_id)` apply states so
+/// deleted blocks/servers or offline agents cannot cause unbounded memory growth.
+const MAX_APPLY_STATE_ENTRIES: usize = 10_000;
+
+fn update_apply_state(
+    map: &mut HashMap<(String, String), ApplyState>,
+    key: (String, String),
+    state: BlocklistEntryState,
+    reason: Option<String>,
+    at: DateTime<Utc>,
+    max_entries: usize,
+) {
+    if state == BlocklistEntryState::Absent {
+        map.remove(&key);
+        return;
+    }
+
+    if !map.contains_key(&key) && max_entries > 0 {
+        while map.len() >= max_entries {
+            let Some(oldest_key) = map.iter().min_by_key(|(_, v)| v.at).map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            map.remove(&oldest_key);
+        }
+    }
+
+    if max_entries > 0 {
+        map.insert(key, ApplyState { state, reason, at });
+    }
+}
+
 /// Parsed form of [`PROTECTED_CIDRS`]. Built once on first access so the hot
 /// path through [`FirewallService::is_protected`] does not re-parse the 12
 /// hard-coded strings on every call. Stable since Rust 1.80.
@@ -334,13 +366,13 @@ impl FirewallService {
         use serverbee_common::firewall::BlocklistEntryState;
         {
             let mut g = self.apply_state.write().await;
-            g.insert(
+            update_apply_state(
+                &mut g,
                 (item.id.clone(), server_id.to_string()),
-                ApplyState {
-                    state: item.state.clone(),
-                    reason: item.reason.clone(),
-                    at: chrono::Utc::now(),
-                },
+                item.state.clone(),
+                item.reason.clone(),
+                chrono::Utc::now(),
+                MAX_APPLY_STATE_ENTRIES,
             );
         }
         let action = match item.state {
@@ -370,6 +402,42 @@ impl FirewallService {
         );
     }
 
+    async fn audit_existing_block_dedup(
+        &self,
+        existing: &block_list::Model,
+        target: &str,
+        triggering_server_id: &str,
+        rule_id: &str,
+        event_id: &str,
+    ) {
+        let covers = crate::service::alert::rule_covers_server(
+            &existing.cover_type,
+            &existing.server_ids_json,
+            triggering_server_id,
+        );
+        if covers {
+            return;
+        }
+        crate::service::audit::AuditService::log(
+            &self.db,
+            "system",
+            "firewall_auto_block_skipped_conflict",
+            Some(
+                &serde_json::json!({
+                    "target": target,
+                    "existing_id": existing.id,
+                    "current_server_id": triggering_server_id,
+                    "rule_id": rule_id,
+                    "event_id": event_id,
+                })
+                .to_string(),
+            ),
+            "",
+        )
+        .await
+        .ok();
+    }
+
     /// Insert a `block_list` row from a matched security rule's
     /// `block_source_ip` action, push the new entry to covered agents, and
     /// audit/broadcast the change. Returns `Ok(Some(id))` on a fresh insert,
@@ -384,7 +452,8 @@ impl FirewallService {
         agent_manager: &crate::service::agent_manager::AgentManager,
     ) -> Result<Option<String>, AppError> {
         use crate::service::alert::AlertRuleAction;
-        use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+        use sea_orm::sea_query::OnConflict;
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Set, TryInsertResult};
         use uuid::Uuid;
 
         let (target, family) = Self::canonicalize_target(&payload.source_ip)?;
@@ -405,32 +474,14 @@ impl FirewallService {
             .one(&self.db)
             .await?
         {
-            let covers = crate::service::alert::rule_covers_server(
-                &existing.cover_type,
-                &existing.server_ids_json,
+            self.audit_existing_block_dedup(
+                &existing,
+                &target,
                 triggering_server_id,
-            );
-            if covers {
-                return Ok(None);
-            }
-            crate::service::audit::AuditService::log(
-                &self.db,
-                "system",
-                "firewall_auto_block_skipped_conflict",
-                Some(
-                    &serde_json::json!({
-                        "target": target,
-                        "existing_id": existing.id,
-                        "current_server_id": triggering_server_id,
-                        "rule_id": rule.id,
-                        "event_id": event_id,
-                    })
-                    .to_string(),
-                ),
-                "",
+                &rule.id,
+                event_id,
             )
-            .await
-            .ok();
+            .await;
             return Ok(None);
         }
 
@@ -470,21 +521,65 @@ impl FirewallService {
             })
             .or_else(|| Some(format!("Auto-block from {}", rule.name)));
 
-        let row = block_list::ActiveModel {
+        let created_at = chrono::Utc::now();
+        let active = block_list::ActiveModel {
             id: Set(id.clone()),
             target: Set(target.clone()),
             family: Set(family as i32),
-            cover_type: Set(cover_type),
-            server_ids_json: Set(server_ids_json),
-            comment: Set(comment),
+            cover_type: Set(cover_type.clone()),
+            server_ids_json: Set(server_ids_json.clone()),
+            comment: Set(comment.clone()),
             origin: Set(crate::service::alert::ORIGIN_AUTO.to_string()),
             origin_event_id: Set(Some(event_id.to_string())),
             origin_rule_id: Set(Some(rule.id.clone())),
             created_by: Set(None),
-            created_at: Set(chrono::Utc::now()),
+            created_at: Set(created_at),
+        };
+
+        // Use ON CONFLICT DO NOTHING so concurrent auto_block calls racing on
+        // the same target deduplicate cleanly instead of surfacing a raw UNIQUE
+        // constraint violation.
+        let insert_result = block_list::Entity::insert(active)
+            .on_conflict(
+                OnConflict::column(block_list::Column::Target)
+                    .do_nothing()
+                    .to_owned(),
+            )
+            .do_nothing()
+            .exec(&self.db)
+            .await?;
+
+        if !matches!(insert_result, TryInsertResult::Inserted(_)) {
+            if let Some(existing) = block_list::Entity::find()
+                .filter(block_list::Column::Target.eq(&target))
+                .one(&self.db)
+                .await?
+            {
+                self.audit_existing_block_dedup(
+                    &existing,
+                    &target,
+                    triggering_server_id,
+                    &rule.id,
+                    event_id,
+                )
+                .await;
+            }
+            return Ok(None);
         }
-        .insert(&self.db)
-        .await?;
+
+        let row = block_list::Model {
+            id,
+            target,
+            family: family as i32,
+            cover_type,
+            server_ids_json,
+            comment,
+            origin: crate::service::alert::ORIGIN_AUTO.to_string(),
+            origin_event_id: Some(event_id.to_string()),
+            origin_rule_id: Some(rule.id.clone()),
+            created_by: None,
+            created_at,
+        };
 
         crate::service::audit::AuditService::log(
             &self.db,
@@ -1261,5 +1356,156 @@ mod tests {
             }
             other => panic!("expected BlocklistChanged Deleted, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn auto_block_concurrent_same_target_deduplicates_without_unique_error() {
+        let (db, _tmp) = setup_test_db().await;
+        let (svc, mgr) = make_service(db.clone());
+        let svc = Arc::new(svc);
+        let mgr = Arc::new(mgr);
+
+        let rule = make_rule("rule-race");
+        let payload = make_payload("203.0.113.42");
+        let action = AlertRuleAction::BlockSourceIp {
+            cover_type: "all".into(),
+            server_ids_json: None,
+            comment: None,
+        };
+
+        let mut tasks = Vec::new();
+        for i in 0..8 {
+            let svc = Arc::clone(&svc);
+            let mgr = Arc::clone(&mgr);
+            let rule = rule.clone();
+            let payload = payload.clone();
+            let action = action.clone();
+            tasks.push(tokio::spawn(async move {
+                svc.auto_block(
+                    &format!("srv-{i}"),
+                    &rule,
+                    &payload,
+                    &format!("evt-{i}"),
+                    &action,
+                    &mgr,
+                )
+                .await
+            }));
+        }
+
+        let mut created_ids = Vec::new();
+        let mut skipped = 0usize;
+        for task in tasks {
+            let res = task.await.unwrap().expect(
+                "concurrent auto_block must deduplicate instead of returning a UNIQUE error",
+            );
+            match res {
+                Some(id) => created_ids.push(id),
+                None => skipped += 1,
+            }
+        }
+
+        assert_eq!(created_ids.len(), 1, "exactly one call should insert");
+        assert_eq!(
+            skipped, 7,
+            "all other concurrent calls should deduplicate cleanly"
+        );
+
+        let rows = block_list::Entity::find().all(&db).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, created_ids[0]);
+    }
+
+    #[tokio::test]
+    async fn record_ack_absent_evicts_entry_instead_of_leaking_tombstone() {
+        use serverbee_common::firewall::BlocklistAckItem;
+
+        let (db, _tmp) = setup_test_db().await;
+        let (svc, _mgr) = make_service(db.clone());
+
+        svc.record_ack(
+            "srv-A",
+            BlocklistAckItem {
+                id: "blk-evict".into(),
+                state: BlocklistEntryState::Present,
+                reason: None,
+            },
+            &db,
+        )
+        .await;
+        assert!(
+            svc.apply_state
+                .read()
+                .await
+                .contains_key(&("blk-evict".into(), "srv-A".into()))
+        );
+
+        // Absent ack must remove the existing entry rather than store a tombstone.
+        svc.record_ack(
+            "srv-A",
+            BlocklistAckItem {
+                id: "blk-evict".into(),
+                state: BlocklistEntryState::Absent,
+                reason: None,
+            },
+            &db,
+        )
+        .await;
+        assert!(
+            svc.apply_state.read().await.is_empty(),
+            "Absent ack must evict the entry from apply_state"
+        );
+
+        // Absent ack for an unknown key must also not insert anything.
+        svc.record_ack(
+            "srv-A",
+            BlocklistAckItem {
+                id: "blk-never-seen".into(),
+                state: BlocklistEntryState::Absent,
+                reason: None,
+            },
+            &db,
+        )
+        .await;
+        assert!(svc.apply_state.read().await.is_empty());
+    }
+
+    #[test]
+    fn update_apply_state_bounds_capacity_and_evicts_oldest() {
+        use chrono::Duration;
+
+        let mut map = HashMap::new();
+        let base = chrono::Utc::now();
+
+        update_apply_state(
+            &mut map,
+            ("b1".into(), "s1".into()),
+            BlocklistEntryState::Present,
+            None,
+            base,
+            2,
+        );
+        update_apply_state(
+            &mut map,
+            ("b2".into(), "s1".into()),
+            BlocklistEntryState::Present,
+            None,
+            base + Duration::seconds(1),
+            2,
+        );
+        // Inserting a third distinct key must evict the oldest ("b1") and keep len == 2.
+        update_apply_state(
+            &mut map,
+            ("b3".into(), "s1".into()),
+            BlocklistEntryState::Failed,
+            Some("err".into()),
+            base + Duration::seconds(2),
+            2,
+        );
+
+        assert_eq!(map.len(), 2);
+        assert!(!map.contains_key(&("b1".into(), "s1".into())));
+        assert!(map.contains_key(&("b2".into(), "s1".into())));
+        assert!(map.contains_key(&("b3".into(), "s1".into())));
     }
 }
