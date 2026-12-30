@@ -236,6 +236,70 @@ async fn spa_hashed_asset_uses_immutable_cache_branch() {
     );
 }
 
+#[tokio::test]
+async fn spa_precompressed_negotiation_etag_304_and_binary_passthrough() {
+    let (base_url, _tmp) = start_test_server().await;
+    let client = no_redirect_client();
+
+    // Request index.html advertising br + gzip -> pre-compressed br + ETag + Vary.
+    let resp_br = client
+        .get(format!("{}/", base_url))
+        .header("accept-encoding", "gzip, deflate, br")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_br.status(), 200);
+    assert_eq!(
+        resp_br.headers().get("content-encoding").and_then(|v| v.to_str().ok()),
+        Some("br")
+    );
+    assert_eq!(
+        resp_br.headers().get("vary").and_then(|v| v.to_str().ok()),
+        Some("Accept-Encoding")
+    );
+    let etag = resp_br
+        .headers()
+        .get("etag")
+        .expect("ETag header present")
+        .to_str()
+        .unwrap()
+        .to_string();
+
+    // Revalidate with matching If-None-Match -> 304 Not Modified with empty body.
+    let resp_304 = client
+        .get(format!("{}/", base_url))
+        .header("accept-encoding", "gzip, deflate, br")
+        .header("if-none-match", &etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_304.status(), 304);
+    assert_eq!(
+        resp_304.headers().get("etag").and_then(|v| v.to_str().ok()),
+        Some(etag.as_str())
+    );
+    assert_eq!(
+        resp_304.headers().get("vary").and_then(|v| v.to_str().ok()),
+        Some("Accept-Encoding")
+    );
+    assert!(resp_304.headers().contains_key("cache-control"));
+    assert!(resp_304.bytes().await.unwrap().is_empty());
+
+    // PNG icon must never be re-compressed even when client accepts br + gzip.
+    let resp_png = client
+        .get(format!("{}/pwa-192.png", base_url))
+        .header("accept-encoding", "br, gzip, deflate")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_png.status(), 200);
+    assert!(
+        !resp_png.headers().contains_key("content-encoding"),
+        "PNG must be served uncompressed"
+    );
+    assert!(resp_png.headers().contains_key("etag"));
+}
+
 /// Find the first `/assets/...` path referenced in an HTML document.
 fn extract_first_assets_path(html: &str) -> Option<String> {
     let needle = "/assets/";

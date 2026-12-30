@@ -144,16 +144,36 @@ async fn serve_asset_returns_entry_bytes() {
         .expect("invalid content-type")
         .to_string();
     assert!(ct.contains("javascript"), "unexpected content-type: {ct}");
-    assert!(
-        res.headers().contains_key("etag"),
-        "etag header should be present"
-    );
+    let etag = res
+        .headers()
+        .get("etag")
+        .expect("etag header should be present")
+        .to_str()
+        .expect("invalid etag")
+        .to_string();
 
     let body = res.text().await.expect("body text");
     assert!(
         body.contains("@serverbee-widget"),
         "asset body should contain the original JSDoc block"
     );
+
+    // Matching If-None-Match must short-circuit with 304 Not Modified.
+    let reval = client
+        .get(format!(
+            "{}/api/widget-modules/com.test.foo/index.js",
+            ctx.base_url
+        ))
+        .header("if-none-match", &etag)
+        .send()
+        .await
+        .expect("conditional GET asset failed");
+    assert_eq!(reval.status(), 304);
+    assert_eq!(
+        reval.headers().get("etag").and_then(|v| v.to_str().ok()),
+        Some(etag.as_str())
+    );
+    assert!(reval.bytes().await.expect("304 body").is_empty());
 }
 
 #[tokio::test]

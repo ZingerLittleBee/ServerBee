@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "dev:prod": "vite --mode prod-proxy",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && vite build && bun scripts/precompress-dist.ts",
     "typecheck": "tsc -b",
     "preview": "vite preview",
     "test": "vitest run",

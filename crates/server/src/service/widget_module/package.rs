@@ -83,6 +83,65 @@ impl UnpackedPackage {
         Ok(Self { entries })
     }
 
+    /// Extract a single file from a zip blob without decompressing sibling entries,
+    /// enforcing the same zip-slip, entry-count, and zip-bomb bounds as `from_zip`.
+    pub fn extract_single_from_zip(
+        blob: &[u8],
+        target_path: &str,
+    ) -> Result<Option<Vec<u8>>, WidgetModuleError> {
+        const MAX_ENTRY_BYTES: u64 = 5 * 1024 * 1024;
+        const MAX_ZIP_ENTRIES: usize = 64;
+
+        let normalised = target_path.trim_start_matches('/');
+        if normalised.is_empty() || normalised.contains("..") {
+            return Err(WidgetModuleError::InvalidAssetPath);
+        }
+
+        let reader = Cursor::new(blob);
+        let mut zip = zip::ZipArchive::new(reader)
+            .map_err(|e| WidgetModuleError::ManifestExtraction(format!("invalid zip: {e}")))?;
+        if zip.len() > MAX_ZIP_ENTRIES {
+            return Err(WidgetModuleError::ManifestExtraction(
+                "too many entries".into(),
+            ));
+        }
+
+        for i in 0..zip.len() {
+            let mut entry = zip
+                .by_index(i)
+                .map_err(|e| WidgetModuleError::ManifestExtraction(format!("zip entry: {e}")))?;
+            if entry.is_dir() {
+                continue;
+            }
+            let name = entry
+                .enclosed_name()
+                .ok_or(WidgetModuleError::InvalidAssetPath)?
+                .to_string_lossy()
+                .to_string();
+            if name != normalised {
+                continue;
+            }
+            if entry.size() > MAX_ENTRY_BYTES {
+                return Err(WidgetModuleError::ManifestExtraction(format!(
+                    "entry too large: {name}"
+                )));
+            }
+            let mut buf =
+                Vec::with_capacity(entry.size().min(MAX_ENTRY_BYTES).min(64 * 1024) as usize);
+            (&mut entry)
+                .take(MAX_ENTRY_BYTES.saturating_add(1))
+                .read_to_end(&mut buf)
+                .map_err(|e| WidgetModuleError::ManifestExtraction(format!("read: {e}")))?;
+            if buf.len() as u64 > MAX_ENTRY_BYTES {
+                return Err(WidgetModuleError::ManifestExtraction(format!(
+                    "entry too large: {name}"
+                )));
+            }
+            return Ok(Some(buf));
+        }
+        Ok(None)
+    }
+
     pub fn get(&self, path: &str) -> Option<&[u8]> {
         let normalised = path.trim_start_matches('/');
         if normalised.contains("..") {
@@ -165,6 +224,40 @@ mod tests {
         assert!(
             matches!(err, WidgetModuleError::ManifestExtraction(ref m) if m.contains("zip too large")),
             "expected zip too large error, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn extract_single_from_zip_returns_target_and_enforces_bounds() {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = ZipWriter::new(&mut cursor);
+            let options =
+                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            writer.start_file("sub/index.js", options).unwrap();
+            writer.write_all(b"export default 42;").unwrap();
+            writer.start_file("assets/big.bin", options).unwrap();
+            writer.write_all(&vec![7u8; 64 * 1024]).unwrap();
+            writer.finish().unwrap();
+        }
+        let blob = cursor.into_inner();
+
+        let found = UnpackedPackage::extract_single_from_zip(&blob, "sub/index.js")
+            .unwrap()
+            .expect("target must be found");
+        assert_eq!(found, b"export default 42;");
+
+        let missing = UnpackedPackage::extract_single_from_zip(&blob, "sub/missing.js").unwrap();
+        assert!(missing.is_none());
+
+        let err = UnpackedPackage::extract_single_from_zip(&blob, "../escape.js").unwrap_err();
+        assert!(matches!(err, WidgetModuleError::InvalidAssetPath));
+
+        let bomb = build_forged_size_zip(&[("index.js", 6 * 1024 * 1024)], 10);
+        let bomb_err = UnpackedPackage::extract_single_from_zip(&bomb, "index.js").unwrap_err();
+        assert!(
+            matches!(bomb_err, WidgetModuleError::ManifestExtraction(ref m) if m.contains("entry too large")),
+            "expected entry too large error, got {bomb_err:?}"
         );
     }
 }
