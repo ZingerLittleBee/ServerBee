@@ -34,6 +34,13 @@ struct MatchedSecurityRule {
     event_time: DateTime<Utc>,
 }
 
+struct PendingSecurityEffect {
+    server_id: String,
+    payload: SecurityEventPayload,
+    event_id: String,
+    matched: Vec<MatchedSecurityRule>,
+}
+
 #[derive(Clone)]
 struct RetainedSecurityEvent {
     event: security_event::Model,
@@ -46,6 +53,7 @@ pub(crate) fn authority_fingerprint(token_hash: &str) -> String {
 
 const MAX_RETAINED_EVENTS: usize = 4096;
 const RECOVERY_FALLBACK_SWEEP_SECS: u64 = 20;
+const MAX_CONCURRENT_SECURITY_NOTIFICATIONS: usize = 32;
 
 pub struct SecurityService {
     pub db: DatabaseConnection,
@@ -59,6 +67,7 @@ pub struct SecurityService {
     recovery_cursor: tokio::sync::Mutex<Option<(DateTime<Utc>, String)>>,
     push_cursor: tokio::sync::Mutex<Option<(DateTime<Utc>, String)>>,
     recovery_notify: tokio::sync::Notify,
+    notification_semaphore: Arc<tokio::sync::Semaphore>,
 }
 
 impl SecurityService {
@@ -82,6 +91,9 @@ impl SecurityService {
             recovery_cursor: tokio::sync::Mutex::new(None),
             push_cursor: tokio::sync::Mutex::new(None),
             recovery_notify: tokio::sync::Notify::new(),
+            notification_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                MAX_CONCURRENT_SECURITY_NOTIFICATIONS,
+            )),
         }
     }
 
@@ -262,66 +274,95 @@ impl SecurityService {
     }
 
     async fn recover_pending_once(&self) -> Result<bool, AppError> {
-        let _guard = self.admission_lock.lock().await;
-        let retained: Vec<_> = self
-            .retained
-            .lock()
-            .await
-            .iter()
-            .take(64)
-            .cloned()
-            .collect();
-        let mut had_work = !retained.is_empty();
-        for original in retained {
-            let id = &original.event.id;
-            let completed = self.persist_original(&original).await.is_ok();
-            let mut queue = self.retained.lock().await;
-            if let Some(position) = queue.iter().position(|item| &item.event.id == id) {
-                if completed {
-                    let _ = queue.remove(position);
-                } else if let Some(pending) = queue.remove(position) {
-                    queue.push_back(pending);
-                    tracing::warn!(
-                        "Security raw storage unavailable; owner retains original event"
-                    );
+        let (had_work, pending_effects, error) = {
+            let _guard = self.admission_lock.lock().await;
+            let retained: Vec<_> = self
+                .retained
+                .lock()
+                .await
+                .iter()
+                .take(64)
+                .cloned()
+                .collect();
+            let mut had_work = !retained.is_empty();
+            for original in retained {
+                let id = &original.event.id;
+                let completed = self.persist_original(&original).await.is_ok();
+                let mut queue = self.retained.lock().await;
+                if let Some(position) = queue.iter().position(|item| &item.event.id == id) {
+                    if completed {
+                        let _ = queue.remove(position);
+                    } else if let Some(pending) = queue.remove(position) {
+                        queue.push_back(pending);
+                        tracing::warn!(
+                            "Security raw storage unavailable; owner retains original event"
+                        );
+                    }
                 }
             }
-        }
 
-        let cursor = self.recovery_cursor.lock().await.clone();
-        let mut pending = self.pending_heads(cursor.clone()).await?;
-        if pending.is_empty() && cursor.is_some() {
-            pending = self.pending_heads(None).await?;
-        }
-        *self.recovery_cursor.lock().await = pending
-            .last()
-            .map(|event| (event.created_at, event.id.clone()));
-        if !pending.is_empty() {
-            had_work = true;
-        }
-        let mut error = None;
-        for event in pending {
-            if let Err(e) = self.admit_original_event(&event.id).await {
-                error = Some(e);
+            let cursor = self.recovery_cursor.lock().await.clone();
+            let mut pending = self.pending_heads(cursor.clone()).await?;
+            if pending.is_empty() && cursor.is_some() {
+                pending = self.pending_heads(None).await?;
+            }
+            *self.recovery_cursor.lock().await = pending
+                .last()
+                .map(|event| (event.created_at, event.id.clone()));
+            if !pending.is_empty() {
+                had_work = true;
+            }
+            let mut error = None;
+            let mut pending_effects = Vec::new();
+            for event in pending {
+                match self.admit_original_event(&event.id).await {
+                    Ok(Some(effect)) => pending_effects.push(effect),
+                    Ok(None) => {}
+                    Err(e) => {
+                        error = Some(e);
+                    }
+                }
+            }
+
+            let cursor = self.push_cursor.lock().await.clone();
+            let mut intents = self.pending_push_intents(cursor.clone()).await?;
+            if intents.is_empty() && cursor.is_some() {
+                intents = self.pending_push_intents(None).await?;
+            }
+            *self.push_cursor.lock().await = intents
+                .last()
+                .map(|event| (event.created_at, event.id.clone()));
+            if !intents.is_empty() {
+                had_work = true;
+            }
+            for event in intents {
+                if let Err(e) = self.materialize_push_intent(&event.id).await {
+                    error = Some(e);
+                }
+            }
+            (had_work, pending_effects, error)
+        };
+
+        // Dispatch firewall actions and external notifications strictly outside
+        // `admission_lock` so slow/hanging external I/O never stalls event admission.
+        for effect in pending_effects {
+            if let Err(e) = self
+                .dispatch_rule_effects(
+                    &effect.server_id,
+                    &effect.payload,
+                    &effect.event_id,
+                    &effect.matched,
+                )
+                .await
+            {
+                tracing::error!(
+                    server_id = %effect.server_id,
+                    error = %e,
+                    "security rule effects failed"
+                );
             }
         }
 
-        let cursor = self.push_cursor.lock().await.clone();
-        let mut intents = self.pending_push_intents(cursor.clone()).await?;
-        if intents.is_empty() && cursor.is_some() {
-            intents = self.pending_push_intents(None).await?;
-        }
-        *self.push_cursor.lock().await = intents
-            .last()
-            .map(|event| (event.created_at, event.id.clone()));
-        if !intents.is_empty() {
-            had_work = true;
-        }
-        for event in intents {
-            if let Err(e) = self.materialize_push_intent(&event.id).await {
-                error = Some(e);
-            }
-        }
         error.map_or(Ok(had_work), Err)
     }
 
@@ -437,15 +478,18 @@ impl SecurityService {
             .await?)
     }
 
-    async fn admit_original_event(&self, event_id: &str) -> Result<(), AppError> {
+    async fn admit_original_event(
+        &self,
+        event_id: &str,
+    ) -> Result<Option<PendingSecurityEffect>, AppError> {
         let txn = self.db.begin().await?;
         let Some(event) = self.lock_event(&txn, event_id).await? else {
             txn.commit().await?;
-            return Ok(());
+            return Ok(None);
         };
         let Some(ref original) = event.admission_payload else {
             txn.commit().await?;
-            return Ok(());
+            return Ok(None);
         };
         if !self
             .authority_valid(
@@ -459,11 +503,11 @@ impl SecurityService {
             model.admission_payload = Set(None);
             model.update(&txn).await?;
             txn.commit().await?;
-            return Ok(());
+            return Ok(None);
         }
         if self.has_earlier_original(&txn, &event).await? {
             txn.commit().await?;
-            return Ok(());
+            return Ok(None);
         }
         // A failed initial lookup or a pre-correction pending record has no
         // decision yet. Never infer permission from that missing snapshot.
@@ -476,7 +520,7 @@ impl SecurityService {
             model.maintenance_at_admission = Set(Some(decision));
             model.update(&txn).await?;
             txn.commit().await?;
-            return Ok(());
+            return Ok(None);
         }
         let payload: SecurityEventPayload = serde_json::from_str(original)
             .map_err(|_| AppError::Internal("Invalid stored security admission".into()))?;
@@ -519,13 +563,16 @@ impl SecurityService {
             self.alert_state_manager
                 .publish_committed_security_match(&admitted.state);
         }
-        if let Err(e) = self
-            .dispatch_rule_effects(&server_id, &payload, event_id, &matched)
-            .await
-        {
-            tracing::error!(server_id, error = %e, "security rule effects failed");
+        if matched.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(PendingSecurityEffect {
+                server_id,
+                payload,
+                event_id: event_id.to_string(),
+                matched,
+            }))
         }
-        Ok(())
     }
 
     async fn materialize_push_intent(&self, event_id: &str) -> Result<(), AppError> {
@@ -724,15 +771,24 @@ impl SecurityService {
                 time: now.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
                 ..Default::default()
             };
-            if let Err(e) =
-                NotificationService::send_group(&self.db, &self.config, group_id, &ctx).await
-            {
-                tracing::error!(
-                    rule_id = %rule.id,
-                    error = %e,
-                    "failed to dispatch security notification"
-                );
-            }
+            let db = self.db.clone();
+            let config = Arc::clone(&self.config);
+            let semaphore = Arc::clone(&self.notification_semaphore);
+            let group_id = group_id.clone();
+            let rule_id = rule.id.clone();
+            tokio::spawn(async move {
+                let Ok(_permit) = semaphore.acquire_owned().await else {
+                    return;
+                };
+                if let Err(e) = NotificationService::send_group(&db, &config, &group_id, &ctx).await
+                {
+                    tracing::error!(
+                        rule_id = %rule_id,
+                        error = %e,
+                        "failed to dispatch security notification"
+                    );
+                }
+            });
         }
         Ok(())
     }
@@ -1519,5 +1575,108 @@ mod tests {
         );
         assert_eq!(m2[0].state.last_notified_at, t2_after_window);
         assert_eq!(m2[0].state.count, 3);
+    }
+
+    #[tokio::test]
+    async fn record_event_does_not_block_on_slow_webhook() {
+        use axum::{Router, routing::post};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (db, _tmp) = setup_test_db().await;
+        insert_server(&db, "srv-1").await;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_c = Arc::clone(&hits);
+        let app = Router::new().route(
+            "/hook",
+            post(move |_body: String| {
+                let h = Arc::clone(&hits_c);
+                async move {
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                    h.fetch_add(1, Ordering::Relaxed);
+                    "ok"
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let _guard = NotificationService::allow_test_loopback_port(port);
+        let srv_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let now = Utc::now();
+        for i in 0..2 {
+            notification::ActiveModel {
+                id: Set(format!("slow-sec-{i}")),
+                name: Set(format!("Slow Hook {i}")),
+                notify_type: Set("webhook".into()),
+                config_json: Set(format!(
+                    r#"{{"url":"http://127.0.0.1:{port}/hook","method":"POST"}}"#
+                )),
+                enabled: Set(true),
+                created_at: Set(now),
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+        notification_group::ActiveModel {
+            id: Set("grp-slow-sec".into()),
+            name: Set("Slow Group".into()),
+            notification_ids_json: Set(r#"["slow-sec-0","slow-sec-1"]"#.into()),
+            created_at: Set(now),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        insert_rule(
+            &db,
+            "rule-slow-sec",
+            r#"[{"rule_type":"ssh_brute_force_detected","security":{"min_failed_count":5}}]"#,
+            Some("grp-slow-sec".into()),
+        )
+        .await;
+
+        let (svc, _rx) = build_service(db.clone(), Arc::new(AppConfig::default()));
+        let svc = Arc::new(svc);
+
+        let t0 = std::time::Instant::now();
+        let mut handles = Vec::new();
+        for i in 0..8u8 {
+            let svc = Arc::clone(&svc);
+            handles.push(tokio::spawn(async move {
+                svc.record_event(
+                    "srv-1",
+                    brute_force_payload(&format!("198.51.100.{}", i + 1), 20),
+                )
+                .await
+                .expect("record_event");
+            }));
+        }
+        for h in handles {
+            h.await.unwrap();
+        }
+        let admit_elapsed = t0.elapsed();
+
+        // Admission must complete well before a single 350ms webhook finishes.
+        assert!(
+            admit_elapsed < Duration::from_millis(300),
+            "record_event stalled behind slow webhooks: {admit_elapsed:?}"
+        );
+        // All 8 alert_states must already be durably committed.
+        let states = alert_state::Entity::find().all(&db).await.unwrap();
+        assert_eq!(states.len(), 8);
+
+        // Wait for async webhook deliveries (8 events * 2 channels = 16).
+        for _ in 0..40 {
+            if hits.load(Ordering::Relaxed) == 16 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        srv_handle.abort();
+        assert_eq!(hits.load(Ordering::Relaxed), 16);
     }
 }
