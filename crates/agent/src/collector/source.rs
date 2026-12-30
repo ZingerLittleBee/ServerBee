@@ -37,12 +37,23 @@ pub(crate) trait MetricsSource {
 
 pub(crate) struct SysinfoSource {
     sys: System,
+    #[cfg(target_os = "linux")]
+    networks: Option<Networks>,
+    #[cfg(not(target_os = "linux"))]
     networks: Networks,
     disks: Disks,
     components: Option<Components>,
     disk_io_state: disk_io::DiskIoState,
     gpu_collector: gpu::GpuCollector,
     proc_net_buf: Vec<u8>,
+    #[cfg(target_os = "linux")]
+    proc_net_dev_buf: Vec<u8>,
+    #[cfg(target_os = "linux")]
+    cached_net_bytes: (u64, u64),
+    #[cfg(target_os = "linux")]
+    cached_tcp_conn: i32,
+    #[cfg(target_os = "linux")]
+    cached_udp_conn: i32,
     last_list_refresh: Instant,
     exclude_tailscale_traffic: bool,
 }
@@ -54,7 +65,21 @@ impl SysinfoSource {
                 .with_cpu(CpuRefreshKind::everything())
                 .with_memory(MemoryRefreshKind::everything()),
         );
+        #[cfg(target_os = "linux")]
+        let (networks, proc_net_dev_buf, cached_net_bytes) = {
+            let mut dev_buf = Vec::with_capacity(16_384);
+            match network::read_proc_net_dev_with_buf(&mut dev_buf, exclude_tailscale_traffic) {
+                Ok(bytes) => (None, dev_buf, bytes),
+                Err(_) => {
+                    let nets = Networks::new_with_refreshed_list();
+                    let bytes = network::total_bytes(&nets, exclude_tailscale_traffic);
+                    (Some(nets), dev_buf, bytes)
+                }
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
         let networks = Networks::new_with_refreshed_list();
+
         let disks = Disks::new_with_refreshed_list();
         let components = enable_temperature.then(Components::new_with_refreshed_list);
         Self {
@@ -65,6 +90,14 @@ impl SysinfoSource {
             disk_io_state: disk_io::DiskIoState::new(),
             gpu_collector: gpu::GpuCollector::new(),
             proc_net_buf: vec![0u8; 8192],
+            #[cfg(target_os = "linux")]
+            proc_net_dev_buf,
+            #[cfg(target_os = "linux")]
+            cached_net_bytes,
+            #[cfg(target_os = "linux")]
+            cached_tcp_conn: 0,
+            #[cfg(target_os = "linux")]
+            cached_udp_conn: 0,
             last_list_refresh: Instant::now(),
             exclude_tailscale_traffic,
         }
@@ -150,7 +183,34 @@ impl MetricsSource for SysinfoSource {
     fn refresh(&mut self) {
         self.sys.refresh_cpu_usage();
         self.sys.refresh_memory();
-        self.networks.refresh(true);
+
+        #[cfg(target_os = "linux")]
+        {
+            match network::read_proc_net_dev_with_buf(
+                &mut self.proc_net_dev_buf,
+                self.exclude_tailscale_traffic,
+            ) {
+                Ok(bytes) => {
+                    self.cached_net_bytes = bytes;
+                }
+                Err(_) => {
+                    let nets = self
+                        .networks
+                        .get_or_insert_with(Networks::new_with_refreshed_list);
+                    nets.refresh(true);
+                    self.cached_net_bytes =
+                        network::total_bytes(nets, self.exclude_tailscale_traffic);
+                }
+            }
+
+            let (tcp, udp) = process::socket_counts_with_buf(&mut self.proc_net_buf);
+            self.cached_tcp_conn = tcp;
+            self.cached_udp_conn = udp;
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.networks.refresh(true);
+        }
 
         let refresh_lists = self.last_list_refresh.elapsed() >= RESOURCE_LIST_REFRESH_INTERVAL;
         if refresh_lists {
@@ -189,7 +249,14 @@ impl MetricsSource for SysinfoSource {
     }
 
     fn net_total_bytes(&self) -> (u64, u64) {
-        network::total_bytes(&self.networks, self.exclude_tailscale_traffic)
+        #[cfg(target_os = "linux")]
+        {
+            self.cached_net_bytes
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            network::total_bytes(&self.networks, self.exclude_tailscale_traffic)
+        }
     }
 
     fn load_averages(&self) -> (f64, f64, f64) {
@@ -198,11 +265,25 @@ impl MetricsSource for SysinfoSource {
     }
 
     fn tcp_connections(&mut self) -> i32 {
-        process::tcp_connections_with_buf(&mut self.proc_net_buf)
+        #[cfg(target_os = "linux")]
+        {
+            self.cached_tcp_conn
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            process::tcp_connections_with_buf(&mut self.proc_net_buf)
+        }
     }
 
     fn udp_connections(&mut self) -> i32 {
-        process::udp_connections_with_buf(&mut self.proc_net_buf)
+        #[cfg(target_os = "linux")]
+        {
+            self.cached_udp_conn
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            process::udp_connections_with_buf(&mut self.proc_net_buf)
+        }
     }
 
     fn process_count(&self) -> i32 {
@@ -245,5 +326,4 @@ mod tests {
     fn parse_os_release_empty_returns_none() {
         assert_eq!(parse_os_release(""), None);
     }
-
 }

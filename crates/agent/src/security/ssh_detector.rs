@@ -25,11 +25,19 @@ type Clock = Box<dyn Fn() -> Instant + Send + Sync>;
 const MAX_TRACKED_IPS: usize = 20_000;
 const SHRINK_MIN_CAPACITY: usize = 1024;
 
+#[derive(Default)]
+struct SshState {
+    attempts: VecDeque<(Instant, AuthAttempt)>,
+    evict_gen: u64,
+}
+
 pub struct SshDetector {
     window: Duration,
     threshold: u32,
     clock: Clock,
-    per_ip: HashMap<String, VecDeque<(Instant, AuthAttempt)>>,
+    per_ip: HashMap<String, SshState>,
+    evict_queue: VecDeque<(u64, String)>,
+    next_gen: u64,
 }
 
 #[derive(Debug)]
@@ -57,6 +65,8 @@ impl SshDetector {
             threshold,
             clock: Box::new(Instant::now),
             per_ip: HashMap::new(),
+            evict_queue: VecDeque::new(),
+            next_gen: 0,
         }
     }
 
@@ -71,6 +81,8 @@ impl SshDetector {
             threshold,
             clock: Box::new(clock),
             per_ip: HashMap::new(),
+            evict_queue: VecDeque::new(),
+            next_gen: 0,
         }
     }
 
@@ -81,18 +93,18 @@ impl SshDetector {
 
     fn sweep_at(&mut self, now: Instant) {
         if let Some(cutoff) = now.checked_sub(self.window) {
-            self.per_ip.retain(|_, q| {
-                while let Some((ts, _)) = q.front() {
+            self.per_ip.retain(|_, state| {
+                while let Some((ts, _)) = state.attempts.front() {
                     if *ts < cutoff {
-                        q.pop_front();
+                        state.attempts.pop_front();
                     } else {
                         break;
                     }
                 }
-                !q.is_empty()
+                !state.attempts.is_empty()
             });
         } else {
-            self.per_ip.retain(|_, q| !q.is_empty());
+            self.per_ip.retain(|_, state| !state.attempts.is_empty());
         }
         if self.per_ip.capacity() > SHRINK_MIN_CAPACITY
             && self.per_ip.capacity() > self.per_ip.len().saturating_mul(4)
@@ -100,21 +112,59 @@ impl SshDetector {
             self.per_ip
                 .shrink_to(self.per_ip.len().saturating_mul(2).max(256));
         }
+        self.compact_evict_queue();
     }
 
-    fn ensure_capacity_for(&mut self, ip: &str, now: Instant) {
+    fn alloc_gen(&mut self) -> u64 {
+        self.next_gen = self.next_gen.wrapping_add(1);
+        self.next_gen
+    }
+
+    fn push_evict_entry(&mut self, epoch: u64, ip: String) {
+        if let Some((back_gen, back_ip)) = self.evict_queue.back_mut()
+            && back_ip == &ip
+        {
+            *back_gen = epoch;
+        } else {
+            self.evict_queue.push_back((epoch, ip));
+        }
+        let max_queue = self.per_ip.len().saturating_mul(2).max(SHRINK_MIN_CAPACITY);
+        if self.evict_queue.len() > max_queue {
+            self.compact_evict_queue();
+        }
+    }
+
+    fn compact_evict_queue(&mut self) {
+        self.evict_queue
+            .retain(|(epoch, ip)| self.per_ip.get(ip).is_some_and(|s| s.evict_gen == *epoch));
+        if self.evict_queue.capacity() > SHRINK_MIN_CAPACITY
+            && self.evict_queue.capacity() > self.evict_queue.len().saturating_mul(4)
+        {
+            self.evict_queue
+                .shrink_to(self.evict_queue.len().saturating_mul(2).max(256));
+        }
+    }
+
+    fn ensure_capacity_for(&mut self, ip: &str) {
         if self.per_ip.len() < MAX_TRACKED_IPS || self.per_ip.contains_key(ip) {
             return;
         }
-        self.sweep_at(now);
-        if self.per_ip.len() >= MAX_TRACKED_IPS
-            && let Some(oldest_ip) = self
+        while self.per_ip.len() >= MAX_TRACKED_IPS {
+            let Some((epoch, candidate)) = self.evict_queue.pop_front() else {
+                if let Some(key) = self.per_ip.keys().next().cloned() {
+                    self.per_ip.remove(&key);
+                } else {
+                    break;
+                }
+                continue;
+            };
+            if self
                 .per_ip
-                .iter()
-                .min_by_key(|(_, q)| q.back().map(|(ts, _)| *ts))
-                .map(|(k, _)| k.clone())
-        {
-            self.per_ip.remove(&oldest_ip);
+                .get(&candidate)
+                .is_some_and(|state| state.evict_gen == epoch)
+            {
+                self.per_ip.remove(&candidate);
+            }
         }
     }
 
@@ -134,60 +184,71 @@ impl SshDetector {
         let now = (self.clock)();
         let cutoff = now.checked_sub(self.window);
         let ip = attempt.source_ip.clone();
-        self.ensure_capacity_for(&ip, now);
-        let entry = self.per_ip.entry(ip.clone()).or_default();
-        // Expire old entries when monotonic uptime has passed the window.
-        if let Some(cutoff) = cutoff {
-            while let Some((ts, _)) = entry.front() {
-                if *ts < cutoff {
-                    entry.pop_front();
-                } else {
-                    break;
+        self.ensure_capacity_for(&ip);
+        let epoch = self.alloc_gen();
+        let emit = {
+            let state = self.per_ip.entry(ip.clone()).or_default();
+            // Expire old entries when monotonic uptime has passed the window.
+            if let Some(cutoff) = cutoff {
+                while let Some((ts, _)) = state.attempts.front() {
+                    if *ts < cutoff {
+                        state.attempts.pop_front();
+                    } else {
+                        break;
+                    }
                 }
             }
-        }
-        entry.push_back((now, attempt));
+            state.attempts.push_back((now, attempt));
+            state.evict_gen = epoch;
 
-        if entry.len() as u32 >= self.threshold {
-            let failed_count = entry.len() as u32;
-            let mut users: HashSet<&str> = HashSet::new();
-            let mut sample_users: Vec<String> = Vec::new();
-            let mut invalid_user_count: u32 = 0;
-            for (_, a) in entry.iter() {
-                if users.insert(a.username.as_str()) && sample_users.len() < 5 {
-                    sample_users.push(a.username.clone());
+            if state.attempts.len() as u32 >= self.threshold {
+                let failed_count = state.attempts.len() as u32;
+                let mut users: HashSet<&str> = HashSet::new();
+                let mut sample_users: Vec<String> = Vec::new();
+                let mut invalid_user_count: u32 = 0;
+                for (_, a) in state.attempts.iter() {
+                    if users.insert(a.username.as_str()) && sample_users.len() < 5 {
+                        sample_users.push(a.username.clone());
+                    }
+                    if matches!(a.outcome, AuthOutcome::Failure { invalid_user: true }) {
+                        invalid_user_count += 1;
+                    }
                 }
-                if matches!(a.outcome, AuthOutcome::Failure { invalid_user: true }) {
-                    invalid_user_count += 1;
-                }
-            }
-            let distinct_users = users.len() as u32;
-            let severity = match distinct_users {
-                0 | 1 => Severity::Medium,
-                2..=4 => Severity::High,
-                _ => Severity::Critical,
-            };
-            let started_at = entry.front().map(|(t, _)| *t).unwrap_or(now);
-            let ended_at = now;
-            let window_seconds = self.window.as_secs() as u32;
-            let threshold = self.threshold;
-            entry.clear();
+                let distinct_users = users.len() as u32;
+                let severity = match distinct_users {
+                    0 | 1 => Severity::Medium,
+                    2..=4 => Severity::High,
+                    _ => Severity::Critical,
+                };
+                let started_at = state.attempts.front().map(|(t, _)| *t).unwrap_or(now);
+                let ended_at = now;
+                let window_seconds = self.window.as_secs() as u32;
+                let threshold = self.threshold;
 
-            DetectorEmit::BruteForce {
-                source_ip: ip,
-                severity,
-                evidence: SecurityEvidence::SshBruteForce {
-                    failed_count,
-                    distinct_users,
-                    sample_users,
-                    invalid_user_count,
-                    window_seconds,
-                    threshold,
-                },
-                started_at,
-                ended_at,
+                Some(DetectorEmit::BruteForce {
+                    source_ip: ip.clone(),
+                    severity,
+                    evidence: SecurityEvidence::SshBruteForce {
+                        failed_count,
+                        distinct_users,
+                        sample_users,
+                        invalid_user_count,
+                        window_seconds,
+                        threshold,
+                    },
+                    started_at,
+                    ended_at,
+                })
+            } else {
+                None
             }
+        };
+
+        if let Some(emit) = emit {
+            self.per_ip.remove(&ip);
+            emit
         } else {
+            self.push_evict_entry(epoch, ip);
             DetectorEmit::None
         }
     }
@@ -535,5 +596,57 @@ mod tests {
             }
             other => panic!("expected BruteForce emit without underflow eviction, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn evicts_least_recently_seen_ip_at_cap_in_o1_amortized() {
+        let initial = Instant::now();
+        let now = Arc::new(Mutex::new(initial));
+        let nowc = Arc::clone(&now);
+        let mut det =
+            SshDetector::with_clock(Duration::from_secs(60), 10, move || *nowc.lock().unwrap());
+
+        for i in 0..MAX_TRACKED_IPS {
+            let ip = format!("10.{}.{}.{}", (i >> 16) & 0xff, (i >> 8) & 0xff, i & 0xff);
+            det.observe(attempt("root", &ip, false));
+        }
+        assert_eq!(det.per_ip.len(), MAX_TRACKED_IPS);
+
+        // Refresh IP #0 so IP #1 becomes the oldest.
+        *now.lock().unwrap() += Duration::from_secs(1);
+        det.observe(attempt("root", "10.0.0.0", false));
+
+        for j in 0..2_000 {
+            let idx = MAX_TRACKED_IPS + j;
+            let ip = format!(
+                "10.{}.{}.{}",
+                (idx >> 16) & 0xff,
+                (idx >> 8) & 0xff,
+                idx & 0xff
+            );
+            det.observe(attempt("root", &ip, false));
+        }
+        assert_eq!(det.per_ip.len(), MAX_TRACKED_IPS);
+        assert!(
+            det.per_ip.contains_key("10.0.0.0"),
+            "recently refreshed IP must survive eviction ahead of older untouched IPs"
+        );
+        assert!(!det.per_ip.contains_key("10.0.0.1"));
+        assert!(det.evict_queue.len() <= MAX_TRACKED_IPS * 2);
+    }
+
+    #[test]
+    fn evict_queue_compacts_under_repeated_updates() {
+        let mut det = SshDetector::new(Duration::from_secs(60), 10_000);
+        for i in 0..5_000 {
+            let ip = if i % 2 == 0 { "1.1.1.1" } else { "2.2.2.2" };
+            det.observe(attempt("root", ip, false));
+        }
+        assert_eq!(det.per_ip.len(), 2);
+        assert!(
+            det.evict_queue.len() <= SHRINK_MIN_CAPACITY,
+            "evict_queue must stay bounded via compaction, got {}",
+            det.evict_queue.len()
+        );
     }
 }

@@ -120,41 +120,77 @@ impl FirewallManager {
             }
         }
 
-        let batch_add_ok = self.executor.supports_batch()
-            && valid_adds.len() > 1
-            && nft::add_elements_batch(&*self.executor, &valid_adds)
-                .await
-                .is_ok();
-
-        if batch_add_ok {
-            let mut desired = self.desired.lock().await;
-            for e in valid_adds {
-                desired.insert(e.id.clone(), e.clone());
-                results.push(BlocklistAckItem {
-                    id: e.id.clone(),
-                    state: BlocklistEntryState::Present,
-                    reason: None,
-                });
-            }
-        } else {
-            for e in valid_adds {
-                match nft::add_element(&*self.executor, e).await {
-                    Ok(()) => {
-                        self.desired.lock().await.insert(e.id.clone(), e.clone());
+        if self.executor.supports_batch() {
+            match nft::replace_elements_batch(&*self.executor, &valid_adds).await {
+                Ok(()) => {
+                    let mut desired = self.desired.lock().await;
+                    desired.clear();
+                    for e in valid_adds {
+                        desired.insert(e.id.clone(), e.clone());
                         results.push(BlocklistAckItem {
                             id: e.id.clone(),
                             state: BlocklistEntryState::Present,
                             reason: None,
                         });
                     }
-                    Err(err) => {
+                    for e in &to_remove {
+                        results.push(BlocklistAckItem {
+                            id: e.id.clone(),
+                            state: BlocklistEntryState::Absent,
+                            reason: None,
+                        });
+                    }
+                    return AgentMessage::BlocklistAck { results };
+                }
+                Err(
+                    err @ (nft::NftError::PermissionDenied
+                    | nft::NftError::BinaryMissing
+                    | nft::NftError::KernelMissing),
+                ) => {
+                    let reason = err.to_string();
+                    for e in valid_adds {
                         self.desired.lock().await.remove(&e.id);
                         results.push(BlocklistAckItem {
                             id: e.id.clone(),
                             state: BlocklistEntryState::Failed,
-                            reason: Some(err.to_string()),
+                            reason: Some(reason.clone()),
                         });
                     }
+                    for e in &to_remove {
+                        results.push(BlocklistAckItem {
+                            id: e.id.clone(),
+                            state: BlocklistEntryState::Failed,
+                            reason: Some(reason.clone()),
+                        });
+                    }
+                    return AgentMessage::BlocklistAck { results };
+                }
+                Err(nft::NftError::Other(err)) => {
+                    tracing::warn!(
+                        error = %err,
+                        "Atomic nft batch sync failed; falling back to per-entry reconciliation"
+                    );
+                }
+            }
+        }
+
+        for e in valid_adds {
+            match nft::add_element(&*self.executor, e).await {
+                Ok(()) => {
+                    self.desired.lock().await.insert(e.id.clone(), e.clone());
+                    results.push(BlocklistAckItem {
+                        id: e.id.clone(),
+                        state: BlocklistEntryState::Present,
+                        reason: None,
+                    });
+                }
+                Err(err) => {
+                    self.desired.lock().await.remove(&e.id);
+                    results.push(BlocklistAckItem {
+                        id: e.id.clone(),
+                        state: BlocklistEntryState::Failed,
+                        reason: Some(err.to_string()),
+                    });
                 }
             }
         }
@@ -492,8 +528,141 @@ mod tests {
         assert!(g.contains_key("new"));
     }
 
+    /// Stateful nft executor that mimics real nf_tables interval-set EEXIST
+    /// semantics: `add element` fails with "File exists" if any element is
+    /// already in the set unless `flush set` cleared it in the same batch.
+    #[derive(Default)]
+    struct StatefulEexistNftExec {
+        v4: Mutex<std::collections::HashSet<String>>,
+        v6: Mutex<std::collections::HashSet<String>>,
+        batch_calls: Mutex<usize>,
+        single_calls: Mutex<usize>,
+    }
+
+    #[async_trait]
+    impl NftExecutor for StatefulEexistNftExec {
+        async fn run(&self, _args: &[&str], _op: NftOp) -> Result<(), NftError> {
+            *self.single_calls.lock().await += 1;
+            Ok(())
+        }
+        async fn list_json(&self, _args: &[&str]) -> Result<String, NftError> {
+            Ok(r#"{"nftables":[]}"#.into())
+        }
+        fn supports_batch(&self) -> bool {
+            true
+        }
+        async fn run_batch(&self, script: &str, _op: NftOp) -> Result<(), NftError> {
+            *self.batch_calls.lock().await += 1;
+            let mut v4 = self.v4.lock().await.clone();
+            let mut v6 = self.v6.lock().await.clone();
+            for line in script.lines() {
+                let line = line.trim();
+                if line == "flush set inet serverbee block_v4" {
+                    v4.clear();
+                } else if line == "flush set inet serverbee block_v6" {
+                    v6.clear();
+                } else if let Some(rest) =
+                    line.strip_prefix("add element inet serverbee block_v4 { ")
+                    && let Some(items) = rest.strip_suffix(" }")
+                {
+                    for item in items.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                        if !v4.insert(item.to_string()) {
+                            return Err(NftError::Other(
+                                "Error: Could not process rule: File exists".into(),
+                            ));
+                        }
+                    }
+                } else if let Some(rest) =
+                    line.strip_prefix("add element inet serverbee block_v6 { ")
+                    && let Some(items) = rest.strip_suffix(" }")
+                {
+                    for item in items.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                        if !v6.insert(item.to_string()) {
+                            return Err(NftError::Other(
+                                "Error: Could not process rule: File exists".into(),
+                            ));
+                        }
+                    }
+                }
+            }
+            *self.v4.lock().await = v4;
+            *self.v6.lock().await = v6;
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn sync_is_idempotent_across_reconnects_with_500_existing_entries() {
+        let exec = Arc::new(StatefulEexistNftExec::default());
+        let mgr = FirewallManager::new(Arc::clone(&exec) as Arc<dyn NftExecutor>);
+
+        let entries: Vec<BlockEntry> = (0..500)
+            .map(|i| {
+                entry(
+                    &format!("blk-{i}"),
+                    &format!("198.51.{}.{}/32", i / 250, (i % 250) + 1),
+                    4,
+                )
+            })
+            .collect();
+
+        // First sync bootstraps resources (2 batch calls) + 1 replace batch.
+        let ack1 = mgr.handle_sync(entries.clone()).await;
+        match ack1 {
+            AgentMessage::BlocklistAck { results } => {
+                assert_eq!(results.len(), 500);
+                assert!(
+                    results
+                        .iter()
+                        .all(|r| r.state == BlocklistEntryState::Present)
+                );
+            }
+            other => panic!("expected BlocklistAck, got {other:?}"),
+        }
+        assert_eq!(*exec.single_calls.lock().await, 0);
+        assert_eq!(exec.v4.lock().await.len(), 500);
+        let calls_after_first = *exec.batch_calls.lock().await;
+
+        // Second sync with the EXACT same 500 already-present entries must NOT
+        // trigger EEXIST or fall back to 500 sequential `nft` calls — 1 batch!
+        let ack2 = mgr.handle_sync(entries.clone()).await;
+        match ack2 {
+            AgentMessage::BlocklistAck { results } => {
+                assert_eq!(results.len(), 500);
+                assert!(
+                    results
+                        .iter()
+                        .all(|r| r.state == BlocklistEntryState::Present)
+                );
+            }
+            other => panic!("expected BlocklistAck, got {other:?}"),
+        }
+        assert_eq!(*exec.single_calls.lock().await, 0);
+        assert_eq!(*exec.batch_calls.lock().await, calls_after_first + 1);
+
+        // Third sync shrinking to 100 entries atomically removes 400 orphans in 1 batch.
+        let ack3 = mgr.handle_sync(entries[..100].to_vec()).await;
+        match ack3 {
+            AgentMessage::BlocklistAck { results } => {
+                let present = results
+                    .iter()
+                    .filter(|r| r.state == BlocklistEntryState::Present)
+                    .count();
+                let absent = results
+                    .iter()
+                    .filter(|r| r.state == BlocklistEntryState::Absent)
+                    .count();
+                assert_eq!(present, 100);
+                assert_eq!(absent, 400);
+            }
+            other => panic!("expected BlocklistAck, got {other:?}"),
+        }
+        assert_eq!(*exec.single_calls.lock().await, 0);
+        assert_eq!(exec.v4.lock().await.len(), 100);
+        assert_eq!(*exec.batch_calls.lock().await, calls_after_first + 2);
+    }
+
     // ----- set_external_ip drives the guardrail in add -----
 
     // ----- ipv6 add round-trips through manager -----
-
 }

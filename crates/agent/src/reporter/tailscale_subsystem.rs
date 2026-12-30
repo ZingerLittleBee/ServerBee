@@ -1,10 +1,12 @@
 //! Tailscale availability state machine, connection-scoped.
 //!
-//! Mirrors [`super::docker_subsystem::DockerSubsystem`]: probes `tailscaled` on
-//! connection start, advertises `"tailscale"` in `SystemInfo.features`, pushes
-//! an initial `AgentMessage::TailscaleStatus` after `SystemInfo` when
-//! `CAP_TAILSCALE` is effective, refreshes every 60s while available, retries
-//! every 30s while absent, and answers `ServerMessage::TailscaleGetStatus`.
+//! Mirrors [`super::docker_subsystem::DockerSubsystem`]: starts probing
+//! `tailscaled` on connection start (overlapped with a short grace window so
+//! healthy hosts advertise `"tailscale"` in `SystemInfo.features` and emit an
+//! initial `AgentMessage::TailscaleStatus` immediately after `SystemInfo`,
+//! while slow/hanging sockets never stall registration and promote via
+//! `FeaturesUpdate` asynchronously), refreshes every 60s while available,
+//! retries every 30s while absent, and answers `ServerMessage::TailscaleGetStatus`.
 //!
 //! Availability transitions report `features_changed = true` to
 //! [`super::runtime::ConnectionRuntime`], which computes the combined `features`
@@ -30,6 +32,7 @@ const TAILSCALE_REFRESH_SECS: u64 = 60;
 const TAILSCALE_RETRY_BACKOFF_SECS: &[u64] = &[30, 60, 120, 300, 900];
 
 pub(super) enum TailscaleTick {
+    InitialProbe,
     Refresh,
     Retry,
 }
@@ -86,13 +89,13 @@ pub(super) struct TailscaleSubsystem {
     capabilities: Arc<CapabilityAuthority>,
     probe: Arc<dyn TailscaleProbe>,
     available: bool,
-    initial_status: Option<TailscaleStatusReport>,
     last_sent_fingerprint: Option<[u8; 32]>,
     retry_backoff_idx: usize,
     refresh_interval: tokio::time::Interval,
     retry_interval: tokio::time::Interval,
     pending_probe:
         Option<tokio::task::JoinHandle<(TailscaleTick, anyhow::Result<TailscaleStatusReport>)>>,
+    pending_probe_is_initial: bool,
 }
 
 impl Drop for TailscaleSubsystem {
@@ -119,12 +122,12 @@ impl TailscaleSubsystem {
             capabilities,
             probe,
             available: false,
-            initial_status: None,
             last_sent_fingerprint: None,
             retry_backoff_idx: 0,
             refresh_interval: delayed_interval(TAILSCALE_REFRESH_SECS),
             retry_interval: delayed_interval(TAILSCALE_RETRY_BACKOFF_SECS[0]),
             pending_probe: None,
+            pending_probe_is_initial: false,
         }
     }
 
@@ -136,6 +139,36 @@ impl TailscaleSubsystem {
         }
     }
 
+    pub(super) fn start_initial_probe(&mut self) {
+        self.start_background_tick(TailscaleTick::InitialProbe);
+    }
+
+    pub(super) fn has_pending_initial_probe(&self) -> bool {
+        self.pending_probe_is_initial && self.pending_probe.is_some()
+    }
+
+    /// Cancel-safely await the in-flight initial Tailscale probe. If dropped
+    /// before completion (e.g. grace timeout expires), the spawned task keeps
+    /// running and is collected later by [`Self::next_event`].
+    pub(super) async fn await_pending_initial_probe(
+        &mut self,
+    ) -> (TailscaleTick, anyhow::Result<TailscaleStatusReport>) {
+        let joined = match self.pending_probe.as_mut() {
+            Some(h) => h.await,
+            None => return std::future::pending().await,
+        };
+        self.pending_probe = None;
+        self.pending_probe_is_initial = false;
+        match joined {
+            Ok(pair) => pair,
+            Err(e) => (
+                TailscaleTick::InitialProbe,
+                Err(anyhow::anyhow!("Tailscale initial probe task failed: {e}")),
+            ),
+        }
+    }
+
+    #[cfg(test)]
     pub(super) async fn probe(&mut self) {
         match self.probe.fetch_status().await {
             Ok(status) => {
@@ -145,28 +178,13 @@ impl TailscaleSubsystem {
                 );
                 self.available = true;
                 self.retry_backoff_idx = 0;
-                self.initial_status = Some(status);
                 self.refresh_interval = delayed_interval(TAILSCALE_REFRESH_SECS);
             }
             Err(e) => {
                 tracing::info!("Tailscale not available: {e}");
                 self.available = false;
-                self.initial_status = None;
                 self.last_sent_fingerprint = None;
             }
-        }
-    }
-
-    pub(super) fn take_initial_status_message(&mut self) -> Option<AgentMessage> {
-        let status = self.initial_status.take()?;
-        if self.available && self.capabilities.has(CAP_TAILSCALE) {
-            self.last_sent_fingerprint = Some(status_fingerprint(&status));
-            Some(AgentMessage::TailscaleStatus {
-                msg_id: None,
-                status,
-            })
-        } else {
-            None
         }
     }
 
@@ -189,6 +207,7 @@ impl TailscaleSubsystem {
                 }
             } => {
                 self.pending_probe = None;
+                self.pending_probe_is_initial = false;
                 match joined {
                     Ok((tick, res)) => TailscaleEvent::ProbeResult(tick, Box::new(res)),
                     Err(e) => TailscaleEvent::ProbeResult(
@@ -208,6 +227,7 @@ impl TailscaleSubsystem {
         if self.pending_probe.is_some() {
             return;
         }
+        self.pending_probe_is_initial = matches!(tick, TailscaleTick::InitialProbe);
         let probe = Arc::clone(&self.probe);
         self.pending_probe = Some(tokio::spawn(async move {
             let result = probe.fetch_status().await;
@@ -221,6 +241,42 @@ impl TailscaleSubsystem {
         result: anyhow::Result<TailscaleStatusReport>,
     ) -> TailscaleStep {
         match tick {
+            TailscaleTick::InitialProbe => match result {
+                Ok(status) => {
+                    tracing::info!(
+                        backend_state = %status.summary.backend_state,
+                        "Tailscale daemon connected"
+                    );
+                    let changed = !self.available;
+                    self.available = true;
+                    self.retry_backoff_idx = 0;
+                    self.refresh_interval = delayed_interval(TAILSCALE_REFRESH_SECS);
+                    let messages = if self.capabilities.has(CAP_TAILSCALE) {
+                        self.last_sent_fingerprint = Some(status_fingerprint(&status));
+                        vec![AgentMessage::TailscaleStatus {
+                            msg_id: None,
+                            status,
+                        }]
+                    } else {
+                        Vec::new()
+                    };
+                    TailscaleStep {
+                        messages,
+                        features_changed: changed,
+                        emit_features_first: true,
+                    }
+                }
+                Err(e) => {
+                    tracing::info!("Tailscale not available: {e}");
+                    self.available = false;
+                    self.last_sent_fingerprint = None;
+                    TailscaleStep {
+                        messages: Vec::new(),
+                        features_changed: false,
+                        emit_features_first: false,
+                    }
+                }
+            },
             TailscaleTick::Refresh => match result {
                 Ok(status) => {
                     let messages = if self.capabilities.has(CAP_TAILSCALE) {
@@ -364,7 +420,6 @@ impl TailscaleSubsystem {
     }
 
     fn demote_internal(&mut self) -> bool {
-        self.initial_status = None;
         self.last_sent_fingerprint = None;
         if self.available {
             self.available = false;
@@ -377,6 +432,7 @@ impl TailscaleSubsystem {
     }
 
     pub(super) fn cleanup(&mut self) {
+        self.pending_probe_is_initial = false;
         if let Some(handle) = self.pending_probe.take() {
             handle.abort();
         }

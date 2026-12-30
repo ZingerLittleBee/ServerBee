@@ -24,6 +24,8 @@ pub struct ScanDetector {
     threshold: u32,
     clock: Clock,
     per_ip: HashMap<String, ScanState>,
+    evict_queue: VecDeque<(u64, String)>,
+    next_gen: u64,
 }
 
 struct ScanState {
@@ -34,10 +36,11 @@ struct ScanState {
     blocked_updated_at: Option<Instant>,
     window_started_at: Option<Instant>,
     last_seen: Instant,
+    evict_gen: u64,
 }
 
 impl ScanState {
-    fn new(now: Instant) -> Self {
+    fn new(now: Instant, evict_gen: u64) -> Self {
         Self {
             events: VecDeque::new(),
             port_counts: HashMap::new(),
@@ -46,6 +49,7 @@ impl ScanState {
             blocked_updated_at: None,
             window_started_at: Some(now),
             last_seen: now,
+            evict_gen,
         }
     }
 }
@@ -68,6 +72,8 @@ impl ScanDetector {
             threshold,
             clock: Box::new(Instant::now),
             per_ip: HashMap::new(),
+            evict_queue: VecDeque::new(),
+            next_gen: 0,
         }
     }
 
@@ -82,80 +88,91 @@ impl ScanDetector {
             threshold,
             clock: Box::new(clock),
             per_ip: HashMap::new(),
+            evict_queue: VecDeque::new(),
+            next_gen: 0,
         }
     }
 
     pub fn observe(&mut self, source_ip: String, dst_port: u16) -> ScanEmit {
         let now = (self.clock)();
-        self.ensure_capacity_for(&source_ip, now);
+        self.ensure_capacity_for(&source_ip);
+        let epoch = self.alloc_gen();
         let cutoff = now.checked_sub(self.window);
-        let state = self
-            .per_ip
-            .entry(source_ip.clone())
-            .or_insert_with(|| ScanState::new(now));
-        if let Some(cutoff) = cutoff {
-            Self::expire_head(state, cutoff);
-        }
-        state.events.push_back((now, dst_port));
-        *state.port_counts.entry(dst_port).or_insert(0) += 1;
-        state.total += 1;
-        state.last_seen = now;
-        if state.window_started_at.is_none() {
-            state.window_started_at = Some(now);
-        }
+        let emit = {
+            let state = self
+                .per_ip
+                .entry(source_ip.clone())
+                .or_insert_with(|| ScanState::new(now, epoch));
+            if let Some(cutoff) = cutoff {
+                Self::expire_head(state, cutoff);
+            }
+            state.events.push_back((now, dst_port));
+            *state.port_counts.entry(dst_port).or_insert(0) += 1;
+            state.total += 1;
+            state.last_seen = now;
+            state.evict_gen = epoch;
+            if state.window_started_at.is_none() {
+                state.window_started_at = Some(now);
+            }
 
-        if state.port_counts.len() as u32 >= self.threshold {
-            let mut sample_ports: Vec<u16> = Vec::with_capacity(20);
-            let mut seen = std::collections::HashSet::new();
-            for (_, p) in &state.events {
-                if seen.insert(*p) {
-                    sample_ports.push(*p);
-                    if sample_ports.len() >= 20 {
-                        break;
+            if state.port_counts.len() as u32 >= self.threshold {
+                let mut sample_ports: Vec<u16> = Vec::with_capacity(20);
+                let mut seen = std::collections::HashSet::new();
+                for (_, p) in &state.events {
+                    if seen.insert(*p) {
+                        sample_ports.push(*p);
+                        if sample_ports.len() >= 20 {
+                            break;
+                        }
                     }
                 }
+                let evidence = SecurityEvidence::PortScan {
+                    distinct_ports: state.port_counts.len() as u32,
+                    sample_ports,
+                    total_attempts: state.total,
+                    window_seconds: self.window.as_secs() as u32,
+                    threshold: self.threshold,
+                    blocked_count: state.blocked,
+                };
+                let started_at = state.window_started_at.unwrap_or(now);
+                let ended_at = now;
+                Some(ScanEmit::PortScan {
+                    source_ip: source_ip.clone(),
+                    evidence,
+                    started_at,
+                    ended_at,
+                })
+            } else {
+                None
             }
-            let evidence = SecurityEvidence::PortScan {
-                distinct_ports: state.port_counts.len() as u32,
-                sample_ports,
-                total_attempts: state.total,
-                window_seconds: self.window.as_secs() as u32,
-                threshold: self.threshold,
-                blocked_count: state.blocked,
-            };
-            let started_at = state.window_started_at.unwrap_or(now);
-            let ended_at = now;
-            state.events.clear();
-            state.port_counts.clear();
-            state.total = 0;
-            state.blocked = 0;
-            state.blocked_updated_at = None;
-            state.window_started_at = None;
-            ScanEmit::PortScan {
-                source_ip,
-                evidence,
-                started_at,
-                ended_at,
-            }
+        };
+
+        if let Some(emit) = emit {
+            self.per_ip.remove(&source_ip);
+            emit
         } else {
+            self.push_evict_entry(epoch, source_ip);
             ScanEmit::None
         }
     }
 
     pub fn record_blocked(&mut self, source_ip: &str) {
         let now = (self.clock)();
-        self.ensure_capacity_for(source_ip, now);
+        self.ensure_capacity_for(source_ip);
+        let epoch = self.alloc_gen();
         let cutoff = now.checked_sub(self.window);
         let state = self
             .per_ip
             .entry(source_ip.to_string())
-            .or_insert_with(|| ScanState::new(now));
+            .or_insert_with(|| ScanState::new(now, epoch));
         if let Some(cutoff) = cutoff {
             Self::expire_head(state, cutoff);
         }
         state.blocked = state.blocked.saturating_add(1);
         state.blocked_updated_at = Some(now);
         state.last_seen = now;
+        state.evict_gen = epoch;
+        self.push_evict_entry(epoch, source_ip.to_string());
     }
 
     pub fn sweep(&mut self) {
@@ -177,21 +194,59 @@ impl ScanDetector {
             self.per_ip
                 .shrink_to(self.per_ip.len().saturating_mul(2).max(256));
         }
+        self.compact_evict_queue();
     }
 
-    fn ensure_capacity_for(&mut self, ip: &str, now: Instant) {
+    fn alloc_gen(&mut self) -> u64 {
+        self.next_gen = self.next_gen.wrapping_add(1);
+        self.next_gen
+    }
+
+    fn push_evict_entry(&mut self, epoch: u64, ip: String) {
+        if let Some((back_gen, back_ip)) = self.evict_queue.back_mut()
+            && back_ip == &ip
+        {
+            *back_gen = epoch;
+        } else {
+            self.evict_queue.push_back((epoch, ip));
+        }
+        let max_queue = self.per_ip.len().saturating_mul(2).max(SHRINK_MIN_CAPACITY);
+        if self.evict_queue.len() > max_queue {
+            self.compact_evict_queue();
+        }
+    }
+
+    fn compact_evict_queue(&mut self) {
+        self.evict_queue
+            .retain(|(epoch, ip)| self.per_ip.get(ip).is_some_and(|s| s.evict_gen == *epoch));
+        if self.evict_queue.capacity() > SHRINK_MIN_CAPACITY
+            && self.evict_queue.capacity() > self.evict_queue.len().saturating_mul(4)
+        {
+            self.evict_queue
+                .shrink_to(self.evict_queue.len().saturating_mul(2).max(256));
+        }
+    }
+
+    fn ensure_capacity_for(&mut self, ip: &str) {
         if self.per_ip.len() < MAX_TRACKED_IPS || self.per_ip.contains_key(ip) {
             return;
         }
-        self.sweep_at(now);
-        if self.per_ip.len() >= MAX_TRACKED_IPS
-            && let Some(oldest_ip) = self
+        while self.per_ip.len() >= MAX_TRACKED_IPS {
+            let Some((epoch, candidate)) = self.evict_queue.pop_front() else {
+                if let Some(key) = self.per_ip.keys().next().cloned() {
+                    self.per_ip.remove(&key);
+                } else {
+                    break;
+                }
+                continue;
+            };
+            if self
                 .per_ip
-                .iter()
-                .min_by_key(|(_, state)| state.last_seen)
-                .map(|(k, _)| k.clone())
-        {
-            self.per_ip.remove(&oldest_ip);
+                .get(&candidate)
+                .is_some_and(|state| state.evict_gen == epoch)
+            {
+                self.per_ip.remove(&candidate);
+            }
         }
     }
 
@@ -369,5 +424,62 @@ mod tests {
             }
             other => panic!("expected PortScan emit without underflow eviction, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn evicts_least_recently_seen_ip_at_cap_in_o1_amortized() {
+        let initial = Instant::now();
+        let now = Arc::new(Mutex::new(initial));
+        let nowc = Arc::clone(&now);
+        let mut det =
+            ScanDetector::with_clock(Duration::from_secs(60), 10, move || *nowc.lock().unwrap());
+
+        for i in 0..MAX_TRACKED_IPS {
+            det.observe(
+                format!("10.{}.{}.{}", (i >> 16) & 0xff, (i >> 8) & 0xff, i & 0xff),
+                22,
+            );
+        }
+        assert_eq!(det.per_ip.len(), MAX_TRACKED_IPS);
+
+        // Refresh the very first IP so it becomes most-recently-seen; IP #1 is now oldest.
+        *now.lock().unwrap() += Duration::from_secs(1);
+        det.observe("10.0.0.0".into(), 80);
+
+        // Insert 2,000 new IPs past cap: IP #0 must survive while #1..=#2000 are evicted.
+        for j in 0..2_000 {
+            let idx = MAX_TRACKED_IPS + j;
+            det.observe(
+                format!(
+                    "10.{}.{}.{}",
+                    (idx >> 16) & 0xff,
+                    (idx >> 8) & 0xff,
+                    idx & 0xff
+                ),
+                22,
+            );
+        }
+        assert_eq!(det.per_ip.len(), MAX_TRACKED_IPS);
+        assert!(
+            det.per_ip.contains_key("10.0.0.0"),
+            "recently refreshed IP must not be evicted before older untouched IPs"
+        );
+        assert!(!det.per_ip.contains_key("10.0.0.1"));
+        assert!(det.evict_queue.len() <= MAX_TRACKED_IPS * 2);
+    }
+
+    #[test]
+    fn evict_queue_compacts_under_repeated_updates() {
+        let mut det = ScanDetector::new(Duration::from_secs(60), 10_000);
+        for i in 0..5_000 {
+            let ip = if i % 2 == 0 { "1.1.1.1" } else { "2.2.2.2" };
+            det.observe(ip.into(), 80);
+        }
+        assert_eq!(det.per_ip.len(), 2);
+        assert!(
+            det.evict_queue.len() <= SHRINK_MIN_CAPACITY,
+            "evict_queue must stay bounded via compaction, got {}",
+            det.evict_queue.len()
+        );
     }
 }
