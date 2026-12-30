@@ -444,6 +444,7 @@ function handleIpQualityMessage(raw: { type: string } & Record<string, unknown>,
 
 type BrowserMessageHandler = (msg: Record<string, unknown>) => void
 const subscribers = new Map<string, Set<BrowserMessageHandler>>()
+const serverSubscribers = new Map<string, Map<string, Set<BrowserMessageHandler>>>()
 
 export function subscribeBrowserMessage(type: string, handler: BrowserMessageHandler): () => void {
   let set = subscribers.get(type)
@@ -452,18 +453,70 @@ export function subscribeBrowserMessage(type: string, handler: BrowserMessageHan
     subscribers.set(type, set)
   }
   set.add(handler)
+  let active = true
   return () => {
-    set?.delete(handler)
+    if (!active) {
+      return
+    }
+    active = false
+    set.delete(handler)
+    if (set.size === 0 && subscribers.get(type) === set) {
+      subscribers.delete(type)
+    }
+  }
+}
+
+/**
+ * Subscribe to browser WS messages of `type` scoped to a specific `server_id`.
+ * Dispatches in O(1) per message instead of broadcasting to every mounted server card.
+ */
+export function subscribeServerBrowserMessage(
+  type: string,
+  serverId: string,
+  handler: BrowserMessageHandler
+): () => void {
+  let byServer = serverSubscribers.get(type)
+  if (!byServer) {
+    byServer = new Map()
+    serverSubscribers.set(type, byServer)
+  }
+  let set = byServer.get(serverId)
+  if (!set) {
+    set = new Set()
+    byServer.set(serverId, set)
+  }
+  set.add(handler)
+  let active = true
+  return () => {
+    if (!active) {
+      return
+    }
+    active = false
+    set.delete(handler)
+    if (set.size === 0 && byServer.get(serverId) === set) {
+      byServer.delete(serverId)
+      if (byServer.size === 0 && serverSubscribers.get(type) === byServer) {
+        serverSubscribers.delete(type)
+      }
+    }
   }
 }
 
 function dispatchToSubscribers(type: string, msg: Record<string, unknown>): void {
   const set = subscribers.get(type)
-  if (!set) {
-    return
+  if (set) {
+    for (const handler of set) {
+      handler(msg)
+    }
   }
-  for (const handler of set) {
-    handler(msg)
+  const serverId = typeof msg.server_id === 'string' ? msg.server_id : null
+  if (serverId) {
+    const serverSet = serverSubscribers.get(type)?.get(serverId)
+    if (serverSet) {
+      for (const handler of serverSet) {
+        handler(msg)
+      }
+    }
   }
 }
 

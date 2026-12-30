@@ -31,6 +31,8 @@ export interface UseAnimatedSeriesPathOptions {
   yScale: (value: number) => number | undefined
 }
 
+const EMPTY_POINTS: SeriesPathPoint[] = []
+
 export function useAnimatedSeriesPath({
   baselineY,
   renderData,
@@ -50,26 +52,30 @@ export function useAnimatedSeriesPath({
   const animatingRef = useRef(false)
 
   const xScaleDomain = useMemo(() => {
+    if (!enabled) {
+      return [new Date(0), new Date(0)] as [Date, Date]
+    }
     const scaleWithDomain = xScale as { domain?: () => [Date, Date] }
     return scaleWithDomain.domain?.() ?? [new Date(0), new Date(0)]
-  }, [xScale])
+  }, [enabled, xScale])
 
-  const transitionSignature = useMemo(
-    () =>
-      seriesPathTransitionSignature({
-        renderData,
-        xAccessor,
-        dataKey,
-        innerWidth,
-        xDomainMin: xScaleDomain[0]?.getTime?.() ?? 0,
-        xDomainMax: xScaleDomain[1]?.getTime?.() ?? 0
-      }),
-    [renderData, xAccessor, dataKey, innerWidth, xScaleDomain]
-  )
+  const transitionSignature = useMemo(() => {
+    if (!enabled) {
+      return ''
+    }
+    return seriesPathTransitionSignature({
+      renderData,
+      xAccessor,
+      dataKey,
+      innerWidth,
+      xDomainMin: xScaleDomain[0]?.getTime?.() ?? 0,
+      xDomainMax: xScaleDomain[1]?.getTime?.() ?? 0
+    })
+  }, [enabled, renderData, xAccessor, dataKey, innerWidth, xScaleDomain])
 
   const targetPoints = useMemo(
-    () => computeSeriesPathPoints(renderData, xAccessor, xScale, yScale, dataKey),
-    [renderData, xAccessor, xScale, yScale, dataKey]
+    () => (enabled ? computeSeriesPathPoints(renderData, xAccessor, xScale, yScale, dataKey) : EMPTY_POINTS),
+    [enabled, renderData, xAccessor, xScale, yScale, dataKey]
   )
 
   const targetPointsRef = useRef(targetPoints)
@@ -133,13 +139,16 @@ export function useAnimatedSeriesPath({
   }, [targetPoints])
 
   const activePoints = animatedPoints ?? targetPoints
-  const pathD = useMemo(() => seriesPathFromPoints(activePoints, curve), [activePoints, curve])
+  const pathD = useMemo(
+    () => (enabled ? seriesPathFromPoints(activePoints, curve) : ''),
+    [enabled, activePoints, curve]
+  )
   const areaPathD = useMemo(() => {
-    if (baselineY == null) {
+    if (!enabled || baselineY == null) {
       return ''
     }
     return seriesAreaPathFromPoints(activePoints, curve, baselineY)
-  }, [activePoints, baselineY, curve])
+  }, [enabled, activePoints, baselineY, curve])
 
   return {
     areaPathD,

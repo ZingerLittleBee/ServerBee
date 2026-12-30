@@ -78,6 +78,11 @@ function ServerListTable({ servers }: { servers: ServerMetrics[] }) {
     return new Map(entries.map((entry) => [entry.server_id, entry]))
   }, [costOverview])
 
+  const trafficByServerId = useMemo(
+    () => new Map(trafficOverview.map((entry) => [entry.server_id, entry])),
+    [trafficOverview]
+  )
+
   const columns = useMemo(
     () =>
       buildServerColumns({
@@ -88,9 +93,9 @@ function ServerListTable({ servers }: { servers: ServerMetrics[] }) {
         statusOptions: [],
         selectMode: false,
         onEdit: () => undefined,
-        trafficOverview
+        trafficByServerId
       }),
-    [t, costByServerId, trafficOverview]
+    [t, costByServerId, trafficByServerId]
   )
 
   const table = useReactTable({

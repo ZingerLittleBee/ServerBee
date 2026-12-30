@@ -3,7 +3,7 @@ import { stripAnsi } from '@/lib/ansi'
 import { WsClient } from '@/lib/ws-client'
 import type { DockerLogEntry } from '@/routes/_authed/servers/$serverId/docker/types'
 
-const MAX_LOG_ENTRIES = 1000
+export const MAX_LOG_ENTRIES = 1000
 
 let nextLogLineId = 1
 
@@ -35,6 +35,32 @@ interface UseDockerLogsResult {
   logs: DockerLogLine[]
 }
 
+/**
+ * Append incoming raw log entries while enforcing the MAX_LOG_ENTRIES cap
+ * immediately so backgrounded tabs (where rAF is paused) never grow pendingRef
+ * unboundedly and never run stripAnsi on lines that will be discarded before flush.
+ */
+export function appendPendingLogEntries(
+  pending: DockerLogEntry[],
+  incoming: readonly DockerLogEntry[],
+  maxEntries = MAX_LOG_ENTRIES
+): DockerLogEntry[] {
+  if (incoming.length === 0) {
+    return pending
+  }
+  if (incoming.length >= maxEntries) {
+    return incoming.slice(-maxEntries)
+  }
+  const overflow = pending.length + incoming.length - maxEntries
+  if (overflow > 0) {
+    pending.splice(0, overflow)
+  }
+  for (const entry of incoming) {
+    pending.push(entry)
+  }
+  return pending
+}
+
 export function useDockerLogs({
   serverId,
   containerId,
@@ -43,7 +69,7 @@ export function useDockerLogs({
 }: UseDockerLogsOptions): UseDockerLogsResult {
   const [logs, setLogs] = useState<DockerLogLine[]>([])
   const [isConnected, setIsConnected] = useState(false)
-  const pendingRef = useRef<DockerLogLine[]>([])
+  const pendingRef = useRef<DockerLogEntry[]>([])
   const rafIdRef = useRef<number | null>(null)
 
   useEffect(() => {
@@ -51,11 +77,16 @@ export function useDockerLogs({
 
     const flushPending = () => {
       rafIdRef.current = null
-      const batch = pendingRef.current
-      if (batch.length === 0) {
+      const rawBatch = pendingRef.current
+      if (rawBatch.length === 0) {
         return
       }
       pendingRef.current = []
+      const batch: DockerLogLine[] = rawBatch.map((entry) => ({
+        ...entry,
+        id: nextLogLineId++,
+        plainMessage: stripAnsi(entry.message)
+      }))
       setLogs((prev) => {
         const updated = prev.length === 0 ? batch : [...prev, ...batch]
         return updated.length > MAX_LOG_ENTRIES ? updated.slice(-MAX_LOG_ENTRIES) : updated
@@ -77,14 +108,8 @@ export function useDockerLogs({
         })
       } else if (msg.type === 'logs') {
         const entries = (msg as DockerLogEntriesMessage).entries
-        for (const entry of entries) {
-          pendingRef.current.push({
-            ...entry,
-            id: nextLogLineId++,
-            plainMessage: stripAnsi(entry.message)
-          })
-        }
-        if (rafIdRef.current === null) {
+        pendingRef.current = appendPendingLogEntries(pendingRef.current, entries, MAX_LOG_ENTRIES)
+        if (rafIdRef.current === null && pendingRef.current.length > 0) {
           rafIdRef.current = requestAnimationFrame(flushPending)
         }
       }

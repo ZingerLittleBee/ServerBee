@@ -7,10 +7,17 @@ import { readLiveServers, type ServerMetrics, subscribeLiveServers } from '@/lib
 const MAX_BUFFER_SIZE = 200
 const TRIM_THRESHOLD = 250
 const RENDER_THROTTLE_MS = 2000
+const MAX_CACHED_SERVERS = 16
 const EMPTY_BUFFER: RealtimeDataPoint[] = []
 
-// Persist buffers across unmounts so route switches don't lose data
-const bufferCache = new WeakMap<QueryClient, Map<string, { buffer: RealtimeDataPoint[]; lastActive: number }>>()
+interface CachedBufferEntry {
+  buffer: RealtimeDataPoint[]
+  lastActive: number
+}
+
+// Persist buffers across unmounts so route switches don't lose data,
+// bounded as an LRU cache per QueryClient so visiting large fleets cannot leak.
+const bufferCache = new WeakMap<QueryClient, Map<string, CachedBufferEntry>>()
 
 interface RealtimeBufferState {
   buffer: RealtimeDataPoint[]
@@ -21,15 +28,43 @@ interface RealtimeBufferState {
   throttleTimer: ReturnType<typeof setTimeout> | null
 }
 
-function getQueryClientBufferCache(
-  queryClient: QueryClient
-): Map<string, { buffer: RealtimeDataPoint[]; lastActive: number }> {
+function getQueryClientBufferCache(queryClient: QueryClient): Map<string, CachedBufferEntry> {
   let cache = bufferCache.get(queryClient)
   if (!cache) {
     cache = new Map()
     bufferCache.set(queryClient, cache)
   }
   return cache
+}
+
+function touchCachedBuffer(cache: Map<string, CachedBufferEntry>, serverId: string, entry: CachedBufferEntry): void {
+  cache.delete(serverId)
+  cache.set(serverId, entry)
+  while (cache.size > MAX_CACHED_SERVERS) {
+    const oldestKey = cache.keys().next().value
+    if (oldestKey === undefined) {
+      break
+    }
+    cache.delete(oldestKey)
+  }
+}
+
+function pruneRemovedServersFromCache(
+  cache: Map<string, CachedBufferEntry>,
+  liveServers: ServerMetrics[] | undefined
+): void {
+  if (!liveServers || cache.size === 0) {
+    return
+  }
+  const liveIds = new Set<string>()
+  for (const s of liveServers) {
+    liveIds.add(s.id)
+  }
+  for (const cachedId of cache.keys()) {
+    if (!liveIds.has(cachedId)) {
+      cache.delete(cachedId)
+    }
+  }
 }
 
 /** Realtime points are ordinary chart rows: the WS feed and the records API
@@ -70,6 +105,7 @@ function createRealtimeBufferState(queryClient: QueryClient, serverId: string): 
   }
 
   if (cached && cached.buffer.length > 0) {
+    touchCachedBuffer(cache, serverId, cached)
     return {
       buffer: cached.buffer,
       lastActive: cached.lastActive,
@@ -115,6 +151,7 @@ export function useRealtimeMetrics(serverId: string, enabled = true): RealtimeDa
     }
     const cache = getQueryClientBufferCache(queryClient)
     const servers = readLiveServers(queryClient)
+    pruneRemovedServersFromCache(cache, servers)
     const server = servers?.find((s) => s.id === serverId)
     if (!server?.online || server.last_active <= 0) {
       cache.delete(serverId)
@@ -142,7 +179,16 @@ export function useRealtimeMetrics(serverId: string, enabled = true): RealtimeDa
       }
 
       const server = data.find((s) => s.id === serverId)
-      if (!server?.online) {
+      if (!server) {
+        cache.delete(serverId)
+        if (state.buffer.length > 0) {
+          state.buffer = []
+          state.lastActive = 0
+          scheduleRender()
+        }
+        return
+      }
+      if (!server.online) {
         return
       }
 
@@ -167,8 +213,11 @@ export function useRealtimeMetrics(serverId: string, enabled = true): RealtimeDa
         clearTimeout(state.throttleTimer)
         state.throttleTimer = null
       }
-      if (state.buffer.length > 0) {
-        cache.set(serverId, {
+      const latestServers = readLiveServers(queryClient)
+      pruneRemovedServersFromCache(cache, latestServers)
+      const stillPresent = !latestServers || latestServers.some((s) => s.id === serverId)
+      if (stillPresent && state.buffer.length > 0) {
+        touchCachedBuffer(cache, serverId, {
           buffer: state.buffer,
           lastActive: state.lastActive
         })

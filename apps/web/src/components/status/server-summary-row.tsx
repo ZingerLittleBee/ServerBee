@@ -1,6 +1,6 @@
 import { Link } from '@tanstack/react-router'
 import { ArrowDown, ArrowUp, Cpu, HardDrive, MemoryStick, Network, Sigma, Wrench } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { memo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { CountryFlag } from '@/components/country-flag'
 import { MetricValue } from '@/components/server/metric-value'
@@ -214,7 +214,7 @@ function ServerName({ server, clickable }: { clickable: boolean; server: PublicS
   )
 }
 
-export function ServerSummaryRow({ server, clickable, thresholds }: Props) {
+export const ServerSummaryRow = memo(function ServerSummaryRow({ server, clickable, thresholds }: Props) {
   const { t } = useTranslation('servers')
   const metrics = server.metrics
   const uptimePct = computeAggregateUptime(server.uptime_daily) ?? server.uptime_percent
@@ -263,4 +263,4 @@ export function ServerSummaryRow({ server, clickable, thresholds }: Props) {
       </TableCell>
     </TableRow>
   )
-}
+})

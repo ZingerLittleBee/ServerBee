@@ -104,7 +104,7 @@ export function ChoroplethStableProvider({
   return <ChoroplethStableContext.Provider value={value}>{children}</ChoroplethStableContext.Provider>
 }
 
-export function ChoroplethInteractionShell({ children }: { children: React.ReactNode }) {
+function ChoroplethInteractionProvider({ children }: { children: React.ReactNode }) {
   const [hoveredFeatureIndex, setHoveredFeatureIndex] = useState<number | null>(null)
   const [tooltipData, setTooltipData] = useState<ChoroplethTooltipData | null>(null)
 
@@ -119,6 +119,14 @@ export function ChoroplethInteractionShell({ children }: { children: React.React
   )
 
   return <ChoroplethInteractionContext.Provider value={interaction}>{children}</ChoroplethInteractionContext.Provider>
+}
+
+export function ChoroplethInteractionShell({ children }: { children: React.ReactNode }) {
+  const existing = useContext(ChoroplethInteractionContext)
+  if (existing) {
+    return <>{children}</>
+  }
+  return <ChoroplethInteractionProvider>{children}</ChoroplethInteractionProvider>
 }
 
 export function useChoroplethStable(): ChoroplethStableContextValue {
