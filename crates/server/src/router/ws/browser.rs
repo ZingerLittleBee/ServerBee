@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,6 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use futures_util::{SinkExt, StreamExt};
 use sea_orm::{EntityTrait, QueryOrder};
+use tokio::sync::broadcast;
 
 use crate::entity::server_tag;
 use crate::middleware::auth::{AuthenticatedConnection, resolve_ws_connection_with_peer};
@@ -24,6 +25,16 @@ use serverbee_common::types::{
 
 const WS_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const WS_PING_INTERVAL: Duration = Duration::from_secs(30);
+const AGENT_DOCKER_CMD_SEND_TIMEOUT: Duration = Duration::from_millis(250);
+
+async fn recv_optional_docker_frame(
+    rx: &mut Option<broadcast::Receiver<(String, Utf8Bytes)>>,
+) -> Option<Result<(String, Utf8Bytes), broadcast::error::RecvError>> {
+    match rx {
+        Some(receiver) => Some(receiver.recv().await),
+        None => std::future::pending().await,
+    }
+}
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new().route("/ws/servers", get(browser_ws_handler))
@@ -61,6 +72,8 @@ async fn handle_browser_ws(socket: WebSocket, state: Arc<AppState>, auth: Authen
     }
 
     let mut browser_rx = state.browser_frame_tx.subscribe();
+    let mut subscribed_docker_servers: HashSet<String> = HashSet::new();
+    let mut docker_rx: Option<broadcast::Receiver<(String, Utf8Bytes)>> = None;
     let mut ping_interval = tokio::time::interval(WS_PING_INTERVAL);
     ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     ping_interval.tick().await;
@@ -90,6 +103,25 @@ async fn handle_browser_ws(socket: WebSocket, state: Arc<AppState>, auth: Authen
                     }
                 }
             }
+            Some(docker_msg) = recv_optional_docker_frame(&mut docker_rx) => {
+                match docker_msg {
+                    Ok((server_id, frame)) => {
+                        if subscribed_docker_servers.contains(&server_id)
+                            && state.docker_viewers.is_viewer(&server_id, &connection_id)
+                            && let Err(e) = send_ws_frame(&mut ws_sink, Message::Text(frame)).await
+                        {
+                            tracing::debug!("Failed to send DockerUpdate to browser WS: {e}");
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        tracing::debug!("Browser Docker WS lagged by {n} updates; awaiting next tick");
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        docker_rx = None;
+                    }
+                }
+            }
             _ = ping_interval.tick() => {
                 if let Err(e) = send_ws_frame(&mut ws_sink, Message::Ping(vec![].into())).await {
                     tracing::debug!("Failed to ping browser WS: {e}");
@@ -100,7 +132,14 @@ async fn handle_browser_ws(socket: WebSocket, state: Arc<AppState>, auth: Authen
                 match msg {
                     Some(Ok(Message::Text(text))) => {
                         if let Ok(client_msg) = serde_json::from_str::<BrowserClientMessage>(&text) {
-                            handle_browser_client_message(&state, &connection_id, client_msg).await;
+                            handle_browser_client_message(
+                                &state,
+                                &connection_id,
+                                &mut subscribed_docker_servers,
+                                &mut docker_rx,
+                                client_msg,
+                            )
+                            .await;
                         }
                     }
                     Some(Ok(Message::Close(_))) | None => {
@@ -150,10 +189,22 @@ async fn handle_browser_ws(socket: WebSocket, state: Arc<AppState>, auth: Authen
     for (server_id, was_last) in affected {
         if was_last {
             // Last viewer disconnected — tell agent to stop streaming docker data
-            if let Some(tx) = state.agent_manager.get_sender(&server_id) {
-                let _ = tx.send(ServerMessage::DockerStopStats).await;
-                let _ = tx.send(ServerMessage::DockerEventsStop).await;
-            }
+            state
+                .agent_manager
+                .send_bounded_or_disconnect(
+                    &server_id,
+                    ServerMessage::DockerStopStats,
+                    AGENT_DOCKER_CMD_SEND_TIMEOUT,
+                )
+                .await;
+            state
+                .agent_manager
+                .send_bounded_or_disconnect(
+                    &server_id,
+                    ServerMessage::DockerEventsStop,
+                    AGENT_DOCKER_CMD_SEND_TIMEOUT,
+                )
+                .await;
         }
     }
 
@@ -163,6 +214,8 @@ async fn handle_browser_ws(socket: WebSocket, state: Arc<AppState>, auth: Authen
 async fn handle_browser_client_message(
     state: &Arc<AppState>,
     connection_id: &str,
+    subscribed_docker_servers: &mut HashSet<String>,
+    docker_rx: &mut Option<broadcast::Receiver<(String, Utf8Bytes)>>,
     msg: BrowserClientMessage,
 ) {
     match msg {
@@ -173,27 +226,57 @@ async fn handle_browser_client_message(
             {
                 return;
             }
+            subscribed_docker_servers.insert(server_id.clone());
+            if docker_rx.is_none() {
+                *docker_rx = Some(state.docker_frame_tx.subscribe());
+            }
             let is_first = state.docker_viewers.add_viewer(&server_id, connection_id);
             if is_first {
                 // First viewer — tell agent to start streaming docker data
-                if let Some(tx) = state.agent_manager.get_sender(&server_id) {
-                    let _ = tx
-                        .send(ServerMessage::DockerStartStats { interval_secs: 3 })
-                        .await;
-                    let _ = tx.send(ServerMessage::DockerEventsStart).await;
-                }
+                state
+                    .agent_manager
+                    .send_bounded_or_disconnect(
+                        &server_id,
+                        ServerMessage::DockerStartStats { interval_secs: 3 },
+                        AGENT_DOCKER_CMD_SEND_TIMEOUT,
+                    )
+                    .await;
+                state
+                    .agent_manager
+                    .send_bounded_or_disconnect(
+                        &server_id,
+                        ServerMessage::DockerEventsStart,
+                        AGENT_DOCKER_CMD_SEND_TIMEOUT,
+                    )
+                    .await;
             }
         }
         BrowserClientMessage::DockerUnsubscribe { server_id } => {
+            subscribed_docker_servers.remove(&server_id);
+            if subscribed_docker_servers.is_empty() {
+                *docker_rx = None;
+            }
             let is_last = state
                 .docker_viewers
                 .remove_viewer(&server_id, connection_id);
             if is_last {
                 // Last viewer — tell agent to stop streaming docker data
-                if let Some(tx) = state.agent_manager.get_sender(&server_id) {
-                    let _ = tx.send(ServerMessage::DockerStopStats).await;
-                    let _ = tx.send(ServerMessage::DockerEventsStop).await;
-                }
+                state
+                    .agent_manager
+                    .send_bounded_or_disconnect(
+                        &server_id,
+                        ServerMessage::DockerStopStats,
+                        AGENT_DOCKER_CMD_SEND_TIMEOUT,
+                    )
+                    .await;
+                state
+                    .agent_manager
+                    .send_bounded_or_disconnect(
+                        &server_id,
+                        ServerMessage::DockerEventsStop,
+                        AGENT_DOCKER_CMD_SEND_TIMEOUT,
+                    )
+                    .await;
             }
         }
     }

@@ -30,6 +30,27 @@ pub(super) fn on_docker_info(
         });
 }
 
+fn emit_docker_update_to_viewers(
+    state: &Arc<AppState>,
+    server_id: &str,
+    containers: Vec<DockerContainer>,
+    stats: Option<Vec<DockerContainerStats>>,
+) {
+    if !state.docker_viewers.has_viewers(server_id) || state.docker_frame_tx.receiver_count() == 0 {
+        return;
+    }
+    let msg = BrowserMessage::DockerUpdate {
+        server_id: server_id.to_string(),
+        containers,
+        stats,
+    };
+    if let Ok(text) = serde_json::to_string(&msg) {
+        let _ = state
+            .docker_frame_tx
+            .send((server_id.to_string(), axum::extract::ws::Utf8Bytes::from(text)));
+    }
+}
+
 pub(super) fn on_docker_containers(
     state: &Arc<AppState>,
     server_id: &str,
@@ -45,14 +66,10 @@ pub(super) fn on_docker_containers(
             .agent_manager
             .dispatch_pending_response(server_id, msg_id, msg.clone());
     }
-    let stats = state.agent_manager.get_docker_stats(server_id);
-    state
-        .agent_manager
-        .broadcast_browser(BrowserMessage::DockerUpdate {
-            server_id: server_id.to_string(),
-            containers: containers.to_vec(),
-            stats,
-        });
+    if state.docker_viewers.has_viewers(server_id) {
+        let stats = state.agent_manager.get_docker_stats(server_id);
+        emit_docker_update_to_viewers(state, server_id, containers.to_vec(), stats);
+    }
 }
 
 pub(super) fn on_docker_stats(
@@ -63,14 +80,10 @@ pub(super) fn on_docker_stats(
     state
         .agent_manager
         .update_docker_stats(server_id, stats.to_vec());
-    if let Some(containers) = state.agent_manager.get_docker_containers(server_id) {
-        state
-            .agent_manager
-            .broadcast_browser(BrowserMessage::DockerUpdate {
-                server_id: server_id.to_string(),
-                containers,
-                stats: Some(stats.to_vec()),
-            });
+    if state.docker_viewers.has_viewers(server_id)
+        && let Some(containers) = state.agent_manager.get_docker_containers(server_id)
+    {
+        emit_docker_update_to_viewers(state, server_id, containers, Some(stats.to_vec()));
     }
 }
 

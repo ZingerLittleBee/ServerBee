@@ -9,7 +9,10 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
+use futures_util::future::join_all;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use serverbee_common::constants::{
     CAP_DEFAULT, CAP_FIREWALL_BLOCK, has_capability, probe_type_to_cap,
@@ -17,14 +20,15 @@ use serverbee_common::constants::{
 use serverbee_common::firewall::FIREWALL_MIN_PROTOCOL;
 use serverbee_common::protocol::{ServerMessage, UnlockServiceDef};
 use serverbee_common::types::{NetworkProbeTarget, PingTaskConfig};
-use tokio::sync::Mutex;
 
 use crate::entity::{ping_task, server};
 use crate::error::AppError;
-use crate::service::agent_manager::AgentManager;
+use crate::service::agent_manager::{AgentManager, ReconcileSendOutcome};
 use crate::service::firewall::FirewallService;
 use crate::service::ip_quality::IpQualityService;
 use crate::service::network_probe::{NetworkProbeService, NetworkProbeSetting, TargetDto};
+
+const AGENT_RECONCILE_SEND_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// A full-state configuration owned by the server and executed by an agent.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -35,28 +39,29 @@ pub enum AgentDesiredStateDomain {
     Firewall,
 }
 
-/// Serializes each provider's read-and-send sequence.
-///
-/// A mutation commits before it requests reconciliation. Holding the provider
-/// lock across both the database read and the sends means two concurrent
-/// mutations can send the same newest snapshot, but can never send an older
-/// snapshot after a newer one.
-#[derive(Default)]
-struct ProviderLocks {
-    ping_tasks: Mutex<()>,
-    network_probes: Mutex<()>,
-    ip_quality: Mutex<()>,
-    firewall: Mutex<()>,
+impl AgentDesiredStateDomain {
+    fn index(self) -> usize {
+        match self {
+            Self::PingTasks => 0,
+            Self::NetworkProbes => 1,
+            Self::IpQuality => 2,
+            Self::Firewall => 3,
+        }
+    }
 }
 
-impl ProviderLocks {
-    fn for_domain(&self, domain: AgentDesiredStateDomain) -> &Mutex<()> {
-        match domain {
-            AgentDesiredStateDomain::PingTasks => &self.ping_tasks,
-            AgentDesiredStateDomain::NetworkProbes => &self.network_probes,
-            AgentDesiredStateDomain::IpQuality => &self.ip_quality,
-            AgentDesiredStateDomain::Firewall => &self.firewall,
-        }
+/// Monotonic per-domain sequence counters used together with each
+/// `AgentConnection`'s per-domain `reconcile_seqs` so an older snapshot can
+/// never overwrite a newer one without holding any global mutex across DB
+/// reads or outbound WS sends.
+#[derive(Default)]
+struct DomainSequences {
+    seqs: [AtomicU64; 4],
+}
+
+impl DomainSequences {
+    fn next(&self, domain: AgentDesiredStateDomain) -> u64 {
+        self.seqs[domain.index()].fetch_add(1, Ordering::AcqRel) + 1
     }
 }
 
@@ -66,7 +71,7 @@ pub struct AgentDesiredStateReconciler {
     db: DatabaseConnection,
     agent_manager: Arc<AgentManager>,
     firewall: Arc<FirewallService>,
-    locks: Arc<ProviderLocks>,
+    domain_seqs: Arc<DomainSequences>,
 }
 
 impl AgentDesiredStateReconciler {
@@ -79,7 +84,7 @@ impl AgentDesiredStateReconciler {
             db,
             agent_manager,
             firewall,
-            locks: Arc::new(ProviderLocks::default()),
+            domain_seqs: Arc::new(DomainSequences::default()),
         }
     }
 
@@ -114,38 +119,67 @@ impl AgentDesiredStateReconciler {
         server_id: &str,
         domain: AgentDesiredStateDomain,
     ) -> Result<(), AppError> {
-        let _guard = self.locks.for_domain(domain).lock().await;
+        let seq = self.domain_seqs.next(domain);
         match domain {
             AgentDesiredStateDomain::PingTasks => {
                 let tasks = self.load_ping_tasks().await?;
                 let capabilities = self.capabilities_for_agent(server_id).await?;
-                self.send_ping_tasks(server_id, &tasks, capabilities).await;
+                let configs = ping_configs_for_agent(&tasks, server_id, capabilities);
+                self.deliver_one(
+                    server_id,
+                    domain,
+                    seq,
+                    vec![ServerMessage::PingTasksSync { tasks: configs }],
+                )
+                .await;
                 Ok(())
             }
             AgentDesiredStateDomain::NetworkProbes => {
                 let setting = NetworkProbeService::get_setting(&self.db).await?;
-                self.send_network_probes(server_id, &setting).await
+                let msg = self.build_network_probe_message(server_id, &setting).await?;
+                self.deliver_one(server_id, domain, seq, vec![msg]).await;
+                Ok(())
             }
-            AgentDesiredStateDomain::IpQuality => self.send_ip_quality(server_id).await,
-            AgentDesiredStateDomain::Firewall => self.send_firewall(server_id).await,
+            AgentDesiredStateDomain::IpQuality => {
+                let (services, interval_hours) = self.load_ip_quality().await?;
+                self.deliver_one(
+                    server_id,
+                    domain,
+                    seq,
+                    vec![ServerMessage::IpQualitySync {
+                        services,
+                        interval_hours,
+                    }],
+                )
+                .await;
+                Ok(())
+            }
+            AgentDesiredStateDomain::Firewall => {
+                let messages = self.build_firewall_messages_for_agent(server_id).await?;
+                if !messages.is_empty() {
+                    self.deliver_one(server_id, domain, seq, messages).await;
+                }
+                Ok(())
+            }
         }
     }
 
     /// Reconcile one provider for every agent that is online at the start of
-    /// this call. Provider-global state is fetched once and reused for the
-    /// complete fan-out.
+    /// this call. Provider-global state is fetched once and fanned out with
+    /// non-blocking `try_send` first so a stalled agent never blocks healthy
+    /// agents or admin API mutations.
     pub async fn reconcile_connected(
         &self,
         domain: AgentDesiredStateDomain,
     ) -> Result<(), AppError> {
-        let _guard = self.locks.for_domain(domain).lock().await;
+        let seq = self.domain_seqs.next(domain);
         match domain {
-            AgentDesiredStateDomain::PingTasks => self.reconcile_connected_ping_tasks().await,
+            AgentDesiredStateDomain::PingTasks => self.reconcile_connected_ping_tasks(seq).await,
             AgentDesiredStateDomain::NetworkProbes => {
-                self.reconcile_connected_network_probes().await
+                self.reconcile_connected_network_probes(seq).await
             }
-            AgentDesiredStateDomain::IpQuality => self.reconcile_connected_ip_quality().await,
-            AgentDesiredStateDomain::Firewall => self.reconcile_connected_firewall().await,
+            AgentDesiredStateDomain::IpQuality => self.reconcile_connected_ip_quality(seq).await,
+            AgentDesiredStateDomain::Firewall => self.reconcile_connected_firewall(seq).await,
         }
     }
 
@@ -175,71 +209,102 @@ impl AgentDesiredStateReconciler {
         }
     }
 
-    async fn reconcile_connected_ping_tasks(&self) -> Result<(), AppError> {
+    async fn reconcile_connected_ping_tasks(&self, seq: u64) -> Result<(), AppError> {
         let server_ids = self.agent_manager.connected_server_ids();
         let tasks = self.load_ping_tasks().await?;
         let capabilities = self.capabilities_for_agents(&server_ids).await?;
 
-        for server_id in server_ids {
-            let server_capabilities = capabilities.get(&server_id).copied().unwrap_or(CAP_DEFAULT);
-            self.send_ping_tasks(&server_id, &tasks, server_capabilities)
-                .await;
-        }
+        let batch = server_ids
+            .into_iter()
+            .map(|server_id| {
+                let server_capabilities =
+                    capabilities.get(&server_id).copied().unwrap_or(CAP_DEFAULT);
+                let configs = ping_configs_for_agent(&tasks, &server_id, server_capabilities);
+                (server_id, vec![ServerMessage::PingTasksSync { tasks: configs }])
+            })
+            .collect();
+        self.deliver_batch(AgentDesiredStateDomain::PingTasks, seq, batch)
+            .await;
         Ok(())
     }
 
-    async fn reconcile_connected_network_probes(&self) -> Result<(), AppError> {
+    async fn reconcile_connected_network_probes(&self, seq: u64) -> Result<(), AppError> {
         let server_ids = self.agent_manager.connected_server_ids();
         let setting = NetworkProbeService::get_setting(&self.db).await?;
         let mut first_error = None;
+        let mut batch = Vec::with_capacity(server_ids.len());
 
         for server_id in server_ids {
-            if let Err(error) = self.send_network_probes(&server_id, &setting).await {
-                tracing::warn!(
-                    server_id,
-                    error = %error,
-                    "failed to reconcile network probe desired state"
-                );
-                first_error.get_or_insert(error);
+            match self.build_network_probe_message(&server_id, &setting).await {
+                Ok(msg) => batch.push((server_id, vec![msg])),
+                Err(error) => {
+                    tracing::warn!(
+                        server_id,
+                        error = %error,
+                        "failed to reconcile network probe desired state"
+                    );
+                    first_error.get_or_insert(error);
+                }
             }
         }
 
+        self.deliver_batch(AgentDesiredStateDomain::NetworkProbes, seq, batch)
+            .await;
         first_error.map_or(Ok(()), Err)
     }
 
-    async fn reconcile_connected_ip_quality(&self) -> Result<(), AppError> {
+    async fn reconcile_connected_ip_quality(&self, seq: u64) -> Result<(), AppError> {
         let server_ids = self.agent_manager.connected_server_ids();
         let (services, interval_hours) = self.load_ip_quality().await?;
 
-        for server_id in server_ids {
-            self.send_if_online(
-                &server_id,
-                ServerMessage::IpQualitySync {
-                    services: services.clone(),
-                    interval_hours,
-                },
-            )
+        let batch = server_ids
+            .into_iter()
+            .map(|server_id| {
+                (
+                    server_id,
+                    vec![ServerMessage::IpQualitySync {
+                        services: services.clone(),
+                        interval_hours,
+                    }],
+                )
+            })
+            .collect();
+        self.deliver_batch(AgentDesiredStateDomain::IpQuality, seq, batch)
             .await;
-        }
         Ok(())
     }
 
-    async fn reconcile_connected_firewall(&self) -> Result<(), AppError> {
-        let server_ids = self.agent_manager.connected_server_ids();
-        let mut first_error = None;
-
-        for server_id in server_ids {
-            if let Err(error) = self.send_firewall(&server_id).await {
-                tracing::warn!(
-                    server_id,
-                    error = %error,
-                    "failed to reconcile firewall desired state"
-                );
-                first_error.get_or_insert(error);
-            }
+    async fn reconcile_connected_firewall(&self, seq: u64) -> Result<(), AppError> {
+        let online = self.agent_manager.online_agents();
+        let eligible_ids: Vec<String> = online
+            .into_iter()
+            .filter(|(_, pv)| *pv >= FIREWALL_MIN_PROTOCOL)
+            .map(|(id, _)| id)
+            .collect();
+        if eligible_ids.is_empty() {
+            return Ok(());
         }
 
-        first_error.map_or(Ok(()), Err)
+        let capabilities = self.capabilities_for_agents(&eligible_ids).await?;
+        let all_blocks = self.firewall.list_all_blocks().await?;
+        let mut batch = Vec::with_capacity(eligible_ids.len());
+
+        for server_id in eligible_ids {
+            let caps = capabilities.get(&server_id).copied().unwrap_or(CAP_DEFAULT);
+            // Reset is intentionally sent even when the capability is disabled.
+            // It removes ServerBee's stale nftables state after capability
+            // revocation; the agent protocol defines reset as an ungated cleanup.
+            let mut messages = vec![ServerMessage::BlocklistReset];
+            if has_capability(caps, CAP_FIREWALL_BLOCK) {
+                let entries = FirewallService::filter_blocks_for_server(&all_blocks, &server_id);
+                messages.push(ServerMessage::BlocklistSync { entries });
+            }
+            batch.push((server_id, messages));
+        }
+
+        self.deliver_batch(AgentDesiredStateDomain::Firewall, seq, batch)
+            .await;
+        Ok(())
     }
 
     async fn load_ping_tasks(&self) -> Result<Vec<ping_task::Model>, AppError> {
@@ -304,35 +369,18 @@ impl AgentDesiredStateReconciler {
         ))
     }
 
-    async fn send_ping_tasks(
-        &self,
-        server_id: &str,
-        tasks: &[ping_task::Model],
-        capabilities: u32,
-    ) {
-        let tasks = ping_configs_for_agent(tasks, server_id, capabilities);
-        self.send_if_online(server_id, ServerMessage::PingTasksSync { tasks })
-            .await;
-    }
-
-    async fn send_network_probes(
+    async fn build_network_probe_message(
         &self,
         server_id: &str,
         setting: &NetworkProbeSetting,
-    ) -> Result<(), AppError> {
+    ) -> Result<ServerMessage, AppError> {
         let targets = NetworkProbeService::get_server_targets(&self.db, server_id).await?;
         let targets = network_targets_for_agent(targets);
-
-        self.send_if_online(
-            server_id,
-            ServerMessage::NetworkProbeSync {
-                targets,
-                interval: setting.interval,
-                packet_count: setting.packet_count,
-            },
-        )
-        .await;
-        Ok(())
+        Ok(ServerMessage::NetworkProbeSync {
+            targets,
+            interval: setting.interval,
+            packet_count: setting.packet_count,
+        })
     }
 
     /// Load the enabled unlock-service catalog and check interval that every
@@ -347,54 +395,100 @@ impl AgentDesiredStateReconciler {
         Ok((services, interval_hours))
     }
 
-    async fn send_ip_quality(&self, server_id: &str) -> Result<(), AppError> {
-        let (services, interval_hours) = self.load_ip_quality().await?;
-        self.send_if_online(
-            server_id,
-            ServerMessage::IpQualitySync {
-                services,
-                interval_hours,
-            },
-        )
-        .await;
-        Ok(())
-    }
-
-    async fn send_firewall(&self, server_id: &str) -> Result<(), AppError> {
+    async fn build_firewall_messages_for_agent(
+        &self,
+        server_id: &str,
+    ) -> Result<Vec<ServerMessage>, AppError> {
         let protocol_version = self
             .agent_manager
             .get_protocol_version(server_id)
             .unwrap_or_default();
         if protocol_version < FIREWALL_MIN_PROTOCOL {
-            return Ok(());
+            return Ok(Vec::new());
         }
 
         // Reset is intentionally sent even when the capability is disabled.
         // It removes ServerBee's stale nftables state after capability
         // revocation; the agent protocol defines reset as an ungated cleanup.
-        self.firewall
-            .push_reset_to(server_id, &self.agent_manager)
-            .await;
+        let mut messages = vec![ServerMessage::BlocklistReset];
         if self
             .agent_has_capability(server_id, CAP_FIREWALL_BLOCK)
             .await?
         {
-            self.firewall
-                .push_sync_to(server_id, &self.agent_manager)
-                .await?;
+            let entries = self.firewall.list_for_server(server_id).await?;
+            messages.push(ServerMessage::BlocklistSync { entries });
         }
-        Ok(())
+        Ok(messages)
     }
 
-    async fn send_if_online(&self, server_id: &str, message: ServerMessage) {
-        let Some(sender) = self.agent_manager.get_sender(server_id) else {
-            return;
-        };
-        if sender.send(message).await.is_err() {
-            tracing::debug!(
-                server_id,
-                "agent disconnected during desired-state reconcile"
-            );
+    async fn deliver_one(
+        &self,
+        server_id: &str,
+        domain: AgentDesiredStateDomain,
+        seq: u64,
+        messages: Vec<ServerMessage>,
+    ) {
+        if let ReconcileSendOutcome::NeedsBoundedSend {
+            connection_id,
+            tx,
+            remaining,
+        } = self.agent_manager.try_send_reconcile_messages(
+            server_id,
+            domain.index(),
+            seq,
+            messages,
+        ) {
+            self.agent_manager
+                .finish_bounded_sends(
+                    server_id,
+                    connection_id,
+                    tx,
+                    remaining,
+                    AGENT_RECONCILE_SEND_TIMEOUT,
+                )
+                .await;
+        }
+    }
+
+    async fn deliver_batch(
+        &self,
+        domain: AgentDesiredStateDomain,
+        seq: u64,
+        batch: Vec<(String, Vec<ServerMessage>)>,
+    ) {
+        let domain_idx = domain.index();
+        let mut slow = Vec::new();
+        // Pass 1: synchronously deliver to every healthy agent via try_send.
+        for (server_id, messages) in batch {
+            if let ReconcileSendOutcome::NeedsBoundedSend {
+                connection_id,
+                tx,
+                remaining,
+            } = self
+                .agent_manager
+                .try_send_reconcile_messages(&server_id, domain_idx, seq, messages)
+            {
+                slow.push((server_id, connection_id, tx, remaining));
+            }
+        }
+
+        // Pass 2: concurrently complete any backpressured agents under a short
+        // bounded timeout, cancelling stalled connections so they resync on reconnect.
+        if !slow.is_empty() {
+            join_all(slow.into_iter().map(
+                |(server_id, connection_id, tx, remaining)| async move {
+                    self.agent_manager
+                        .finish_bounded_sends(
+                            &server_id,
+                            connection_id,
+                            tx,
+                            remaining,
+                            AGENT_RECONCILE_SEND_TIMEOUT,
+                        )
+                        .await;
+                },
+            ))
+            .await;
         }
     }
 }
@@ -691,5 +785,93 @@ mod tests {
             ServerMessage::BlocklistReset
         ));
         assert!(receiver.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn stalled_agent_does_not_block_healthy_agents_on_firewall_and_probe_reconcile() {
+        let (db, _tmp) = setup_test_db().await;
+        let (reconciler, agent_manager) = test_reconciler(&db);
+
+        // Stalled agent with a full 1-slot outbound queue (simulates backpressured TCP socket).
+        let (stalled_tx, _stalled_rx) = mpsc::channel(1);
+        let (stalled_shutdown_tx, stalled_shutdown_rx) = tokio::sync::watch::channel(false);
+        stalled_tx.try_send(ServerMessage::Ping).unwrap();
+        agent_manager.add_connection_with_shutdown(
+            "stalled".to_string(),
+            "Stalled".to_string(),
+            stalled_tx,
+            test_addr(10010),
+            stalled_shutdown_tx,
+        );
+        agent_manager.update_agent_local_capabilities(
+            "stalled",
+            CAP_PING_ICMP | CAP_FIREWALL_BLOCK,
+        );
+        agent_manager.set_protocol_version("stalled", FIREWALL_MIN_PROTOCOL);
+
+        // Two healthy agents with plenty of channel headroom.
+        let (healthy_tx_1, mut healthy_rx_1) = mpsc::channel(16);
+        let (healthy_tx_2, mut healthy_rx_2) = mpsc::channel(16);
+        agent_manager.add_connection(
+            "healthy-1".to_string(),
+            "Healthy 1".to_string(),
+            healthy_tx_1,
+            test_addr(10011),
+        );
+        agent_manager.add_connection(
+            "healthy-2".to_string(),
+            "Healthy 2".to_string(),
+            healthy_tx_2,
+            test_addr(10012),
+        );
+        for id in ["healthy-1", "healthy-2"] {
+            agent_manager.update_agent_local_capabilities(id, CAP_PING_ICMP | CAP_FIREWALL_BLOCK);
+            agent_manager.set_protocol_version(id, FIREWALL_MIN_PROTOCOL);
+        }
+
+        // Run fleet-wide Firewall reconcile + concurrent single-agent reconcile on healthy-1.
+        let fleet_fut = reconciler.reconcile_connected(AgentDesiredStateDomain::Firewall);
+        let single_fut = tokio::time::timeout(
+            Duration::from_millis(150),
+            reconciler.reconcile_agent("healthy-1", AgentDesiredStateDomain::NetworkProbes),
+        );
+        let (fleet_res, single_res) = tokio::join!(
+            tokio::time::timeout(Duration::from_secs(2), fleet_fut),
+            single_fut
+        );
+        fleet_res
+            .expect("fleet firewall reconcile must not hang on stalled agent")
+            .unwrap();
+        single_res
+            .expect("concurrent single-agent reconcile must not be blocked by stalled agent")
+            .unwrap();
+
+        // Stalled agent must have been signalled to cancel/disconnect.
+        assert!(
+            *stalled_shutdown_rx.borrow(),
+            "stalled agent shutdown signal must fire after bounded send timeout"
+        );
+
+        // Both healthy agents received BlocklistReset + BlocklistSync without waiting.
+        let h2_msgs = receive_messages(&mut healthy_rx_2, 2).await;
+        assert!(matches!(h2_msgs[0], ServerMessage::BlocklistReset));
+        assert!(matches!(h2_msgs[1], ServerMessage::BlocklistSync { .. }));
+
+        let h1_msgs = receive_messages(&mut healthy_rx_1, 3).await;
+        assert!(
+            h1_msgs
+                .iter()
+                .any(|m| matches!(m, ServerMessage::BlocklistReset))
+        );
+        assert!(
+            h1_msgs
+                .iter()
+                .any(|m| matches!(m, ServerMessage::BlocklistSync { .. }))
+        );
+        assert!(
+            h1_msgs
+                .iter()
+                .any(|m| matches!(m, ServerMessage::NetworkProbeSync { .. }))
+        );
     }
 }

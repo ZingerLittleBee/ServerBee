@@ -1,10 +1,11 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
-use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
+use futures_util::future::join_all;
+use tokio::sync::{Mutex, broadcast, mpsc, oneshot, watch};
 
 use serverbee_common::constants::{CAP_DOCKER, has_capability};
 use serverbee_common::docker_types::*;
@@ -146,14 +147,45 @@ struct PendingRequest {
     ttl: std::time::Duration,
 }
 
+/// Outcome of attempting to synchronously enqueue desired-state reconcile
+/// messages onto an agent's outbound queue under its per-domain sequence guard.
+pub enum ReconcileSendOutcome {
+    /// All messages were enqueued without blocking.
+    Sent,
+    /// A newer reconcile snapshot was already delivered to this connection.
+    Superseded,
+    /// Agent is not currently connected (or its channel closed).
+    Offline,
+    /// The agent's outbound channel was full; caller should complete the
+    /// remaining sends outside any lock with a short bounded timeout and
+    /// cancel the connection if it remains stalled.
+    NeedsBoundedSend {
+        connection_id: u64,
+        tx: mpsc::Sender<ServerMessage>,
+        remaining: Vec<ServerMessage>,
+    },
+}
+
 pub struct AgentConnection {
     pub connection_id: u64,
     authority_fingerprint: Option<String>,
     pub server_name: String,
     pub tx: mpsc::Sender<ServerMessage>,
+    shutdown_tx: watch::Sender<bool>,
+    /// Per-domain monotonic reconcile sequence numbers for this connection
+    /// (indexed by `AgentDesiredStateDomain`). Locked briefly (no awaits) to
+    /// prevent an older DB snapshot from overtaking a newer one without
+    /// holding any global lock across DB reads or WS sends.
+    reconcile_seqs: [std::sync::Mutex<u64>; 4],
     pub last_report_at: Instant,
     pub remote_addr: SocketAddr,
     pub protocol_version: u32,
+}
+
+impl AgentConnection {
+    fn cancel(&self) {
+        let _ = self.shutdown_tx.send(true);
+    }
 }
 
 impl AgentManager {
@@ -186,20 +218,43 @@ impl AgentManager {
         tx: mpsc::Sender<ServerMessage>,
         remote_addr: SocketAddr,
     ) -> u64 {
+        let (shutdown_tx, _) = watch::channel(false);
+        self.add_connection_with_shutdown(server_id, server_name, tx, remote_addr, shutdown_tx)
+    }
+
+    /// Register a new agent connection with a caller-owned shutdown signal.
+    /// Any superseded connection for the same `server_id` is immediately cancelled.
+    pub fn add_connection_with_shutdown(
+        &self,
+        server_id: String,
+        server_name: String,
+        tx: mpsc::Sender<ServerMessage>,
+        remote_addr: SocketAddr,
+        shutdown_tx: watch::Sender<bool>,
+    ) -> u64 {
         let now = Instant::now();
         let connection_id = self.next_connection_id.fetch_add(1, Ordering::Relaxed);
-        self.connections.insert(
+        if let Some(previous) = self.connections.insert(
             server_id.clone(),
             AgentConnection {
                 connection_id,
                 authority_fingerprint: None,
                 server_name,
                 tx,
+                shutdown_tx,
+                reconcile_seqs: [
+                    std::sync::Mutex::new(0),
+                    std::sync::Mutex::new(0),
+                    std::sync::Mutex::new(0),
+                    std::sync::Mutex::new(0),
+                ],
                 last_report_at: now,
                 remote_addr,
                 protocol_version: 1,
             },
-        );
+        ) {
+            previous.cancel();
+        }
 
         let _ = self
             .browser_tx
@@ -208,9 +263,11 @@ impl AgentManager {
         connection_id
     }
 
-    /// Unregister an agent connection and broadcast ServerOffline to browsers.
+    /// Unregister an agent connection, signal its socket tasks to stop, and
+    /// broadcast ServerOffline to browsers.
     pub fn remove_connection(&self, server_id: &str) {
-        if self.connections.remove(server_id).is_some() {
+        if let Some((_, removed)) = self.connections.remove(server_id) {
+            removed.cancel();
             self.finish_connection_removal(server_id);
         }
     }
@@ -223,11 +280,167 @@ impl AgentManager {
         let removed = self.connections.remove_if(server_id, |_, connection| {
             connection.connection_id == expected_connection_id
         });
-        if removed.is_some() {
+        if let Some((_, removed)) = removed {
+            removed.cancel();
             self.finish_connection_removal(server_id);
             true
         } else {
             false
+        }
+    }
+
+    /// Signal the live socket for `server_id` to close immediately if it still
+    /// matches `expected_connection_id`. Non-blocking and safe to call even
+    /// while holding `server_lifecycle_lock`.
+    pub fn cancel_connection_if_current(
+        &self,
+        server_id: &str,
+        expected_connection_id: u64,
+    ) -> bool {
+        if let Some(conn) = self.connections.get(server_id)
+            && conn.connection_id == expected_connection_id
+        {
+            conn.cancel();
+            return true;
+        }
+        false
+    }
+
+    /// Enqueue desired-state reconcile messages onto an agent's outbound queue
+    /// without blocking. Guarantees monotonic per-(connection, domain) ordering
+    /// without holding any global lock across DB reads or WS writes.
+    pub fn try_send_reconcile_messages(
+        &self,
+        server_id: &str,
+        domain_idx: usize,
+        seq: u64,
+        messages: Vec<ServerMessage>,
+    ) -> ReconcileSendOutcome {
+        let Some(conn) = self.connections.get(server_id) else {
+            return ReconcileSendOutcome::Offline;
+        };
+        let mut last_seq = conn.reconcile_seqs[domain_idx]
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if seq < *last_seq {
+            return ReconcileSendOutcome::Superseded;
+        }
+        let mut iter = messages.into_iter();
+        while let Some(msg) = iter.next() {
+            match conn.tx.try_send(msg) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Full(unsent)) => {
+                    *last_seq = seq;
+                    let mut remaining = vec![unsent];
+                    remaining.extend(iter);
+                    return ReconcileSendOutcome::NeedsBoundedSend {
+                        connection_id: conn.connection_id,
+                        tx: conn.tx.clone(),
+                        remaining,
+                    };
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    return ReconcileSendOutcome::Offline;
+                }
+            }
+        }
+        *last_seq = seq;
+        ReconcileSendOutcome::Sent
+    }
+
+    /// Complete a sequence of sends whose fast-path `try_send` hit a full queue
+    /// using a bounded timeout; cancels the stalled connection on timeout so it
+    /// reconnects cleanly and resyncs.
+    pub async fn finish_bounded_sends(
+        &self,
+        server_id: &str,
+        connection_id: u64,
+        tx: mpsc::Sender<ServerMessage>,
+        messages: Vec<ServerMessage>,
+        timeout: Duration,
+    ) -> bool {
+        let deadline = tokio::time::Instant::now() + timeout;
+        for msg in messages {
+            match tokio::time::timeout_at(deadline, tx.send(msg)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => return false,
+                Err(_) => {
+                    tracing::warn!(
+                        server_id,
+                        connection_id,
+                        timeout_ms = timeout.as_millis() as u64,
+                        "Agent outbound queue remained full; cancelling stalled connection"
+                    );
+                    self.cancel_connection_if_current(server_id, connection_id);
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Fast-path non-blocking send with a short bounded fallback; cancels the
+    /// agent connection if its outbound queue remains full past `timeout`.
+    pub async fn send_bounded_or_disconnect(
+        &self,
+        server_id: &str,
+        message: ServerMessage,
+        timeout: Duration,
+    ) -> bool {
+        let Some((connection_id, tx)) = self
+            .connections
+            .get(server_id)
+            .map(|c| (c.connection_id, c.tx.clone()))
+        else {
+            return false;
+        };
+        match tx.try_send(message) {
+            Ok(()) => true,
+            Err(mpsc::error::TrySendError::Full(unsent)) => {
+                self.finish_bounded_sends(server_id, connection_id, tx, vec![unsent], timeout)
+                    .await
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => false,
+        }
+    }
+
+    /// Deliver messages to many agents without head-of-line blocking:
+    /// Pass 1 enqueues all healthy agents synchronously via `try_send` (0ms);
+    /// Pass 2 runs bounded fallback sends concurrently for any backpressured
+    /// agents and cancels any that remain stalled past `timeout`.
+    pub async fn fanout_bounded_or_disconnect(
+        &self,
+        targets: Vec<(String, ServerMessage)>,
+        timeout: Duration,
+    ) {
+        let mut slow = Vec::new();
+        for (server_id, message) in targets {
+            let Some((connection_id, tx)) = self
+                .connections
+                .get(&server_id)
+                .map(|c| (c.connection_id, c.tx.clone()))
+            else {
+                continue;
+            };
+            if let Err(mpsc::error::TrySendError::Full(unsent)) = tx.try_send(message) {
+                slow.push((server_id, connection_id, tx, unsent));
+            }
+        }
+
+        if !slow.is_empty() {
+            join_all(slow.into_iter().map(
+                |(server_id, connection_id, tx, unsent)| async move {
+                    self.finish_bounded_sends(
+                        &server_id,
+                        connection_id,
+                        tx,
+                        vec![unsent],
+                        timeout,
+                    )
+                    .await;
+                },
+            ))
+            .await;
         }
     }
 
@@ -1209,5 +1422,47 @@ mod tests {
         assert_eq!(mgr.get_temporary_grants("missing").len(), 0);
         mgr.update_temporary_grants("s1", vec![]);
         assert!(mgr.get_temporary_grants("s1").is_empty());
+    }
+
+    #[test]
+    fn offline_and_replacement_cancel_stale_connection_shutdown_signal() {
+        let mgr = make_manager_simple();
+
+        let (tx1, _rx1) = mpsc::channel(4);
+        let (shutdown_tx1, shutdown_rx1) = watch::channel(false);
+        let conn1 = mgr.add_connection_with_shutdown(
+            "s1".into(),
+            "Srv".into(),
+            tx1,
+            test_addr(),
+            shutdown_tx1,
+        );
+        assert!(!*shutdown_rx1.borrow());
+
+        // Replacement connection immediately cancels superseded connection's shutdown signal.
+        let (tx2, _rx2) = mpsc::channel(4);
+        let (shutdown_tx2, shutdown_rx2) = watch::channel(false);
+        let conn2 = mgr.add_connection_with_shutdown(
+            "s1".into(),
+            "Srv".into(),
+            tx2,
+            test_addr(),
+            shutdown_tx2,
+        );
+        assert_ne!(conn1, conn2);
+        assert!(
+            *shutdown_rx1.borrow(),
+            "replacement connection must cancel superseded socket immediately"
+        );
+        assert!(!*shutdown_rx2.borrow());
+
+        // Offline timeout removal (`remove_connection_if_current`) immediately cancels socket.
+        assert!(!mgr.remove_connection_if_current("s1", conn1));
+        assert!(!*shutdown_rx2.borrow());
+        assert!(mgr.remove_connection_if_current("s1", conn2));
+        assert!(
+            *shutdown_rx2.borrow(),
+            "offline removal must cancel stale socket immediately so FD closes"
+        );
     }
 }

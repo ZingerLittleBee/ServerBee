@@ -553,6 +553,7 @@ pub struct AuthorityEvent {
 pub struct NewConnection {
     pub tx: mpsc::Sender<ServerMessage>,
     pub remote_addr: SocketAddr,
+    pub shutdown_tx: Option<tokio::sync::watch::Sender<bool>>,
 }
 
 impl fmt::Debug for NewConnection {
@@ -560,6 +561,7 @@ impl fmt::Debug for NewConnection {
         f.debug_struct("NewConnection")
             .field("tx", &"<channel>")
             .field("remote_addr", &self.remote_addr)
+            .field("has_shutdown", &self.shutdown_tx.is_some())
             .finish()
     }
 }

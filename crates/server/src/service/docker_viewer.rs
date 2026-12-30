@@ -41,6 +41,12 @@ impl DockerViewerTracker {
             .is_some_and(|set| !set.is_empty())
     }
 
+    pub fn is_viewer(&self, server_id: &str, connection_id: &str) -> bool {
+        self.viewers
+            .get(server_id)
+            .is_some_and(|set| set.contains(connection_id))
+    }
+
     /// Remove all subscriptions for a connection (browser disconnect).
     /// Returns vec of (server_id, was_last_viewer).
     pub fn remove_all_for_connection(&self, connection_id: &str) -> Vec<(String, bool)> {

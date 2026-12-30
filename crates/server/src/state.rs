@@ -89,6 +89,9 @@ pub struct AppState {
     pub server_onboarding: Arc<ServerOnboarding>,
     pub browser_tx: broadcast::Sender<BrowserMessage>,
     pub browser_frame_tx: broadcast::Sender<Utf8Bytes>,
+    /// Scoped DockerUpdate frames `(server_id, pre-serialized JSON)` routed
+    /// strictly to browser WS clients subscribed via `docker_viewers`.
+    pub docker_frame_tx: broadcast::Sender<(String, Utf8Bytes)>,
     pub auth_invalidation_tx: broadcast::Sender<AuthInvalidationEvent>,
     pub config: AppConfig,
     pub upgrade_tracker: UpgradeJobTracker,
@@ -156,6 +159,11 @@ fn cleanup_expired_entries(map: &DashMap<String, RateLimitEntry>, window_minutes
 }
 
 const BROWSER_BROADCAST_CAPACITY: usize = 1024;
+/// Bounded ring capacity for pre-serialized browser WS frames (`browser_frame_tx`
+/// and `docker_frame_tx`). At 500ms coalescing intervals, 32 slots hold ~16s of
+/// updates while capping worst-case memory pinned by a slow browser tab by 32x
+/// (lagging browsers already resync cleanly via `FullSync` on `RecvError::Lagged`).
+const BROWSER_FRAME_BROADCAST_CAPACITY: usize = 32;
 const BROWSER_UPDATE_COALESCE_INTERVAL: Duration = Duration::from_millis(500);
 
 fn spawn_browser_frame_coalescer(
@@ -281,7 +289,8 @@ impl AppState {
     ) -> Result<Arc<Self>, AppError> {
         crate::service::renewal::advance_all(&db, renewal_clock.now()).await?;
         let (browser_tx, _) = broadcast::channel(BROWSER_BROADCAST_CAPACITY);
-        let (browser_frame_tx, _) = broadcast::channel(BROWSER_BROADCAST_CAPACITY);
+        let (browser_frame_tx, _) = broadcast::channel(BROWSER_FRAME_BROADCAST_CAPACITY);
+        let (docker_frame_tx, _) = broadcast::channel(BROWSER_FRAME_BROADCAST_CAPACITY);
         spawn_browser_frame_coalescer(browser_tx.subscribe(), browser_frame_tx.clone());
         let auth_invalidation_tx = auth_invalidation_sender();
         let agent_manager = Arc::new(AgentManager::new(browser_tx.clone()));
@@ -370,6 +379,7 @@ impl AppState {
             server_onboarding,
             browser_tx,
             browser_frame_tx,
+            docker_frame_tx,
             auth_invalidation_tx,
             config,
             upgrade_tracker,

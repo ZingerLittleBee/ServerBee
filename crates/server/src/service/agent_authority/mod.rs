@@ -151,7 +151,7 @@ impl AgentAuthority {
         active_offer.update(&tx).await.map_err(AppError::from)?;
 
         let mut active_server: server::ActiveModel = server.clone().into();
-        active_server.token_hash = Set(Some(token_hash));
+        active_server.token_hash = Set(Some(token_hash.clone()));
         active_server.token_prefix = Set(Some(token_prefix));
         active_server.last_remote_addr = Set(input.remote_addr.clone());
         active_server.updated_at = Set(now);
@@ -175,6 +175,12 @@ impl AgentAuthority {
         tx.commit().await.map_err(AppError::from)?;
         // Keep the lifecycle lock through both commit and runtime fencing.
         // A failed database transition leaves the authorized socket intact.
+        AuthService::invalidate_agent_token_cache(&server_id);
+        AuthService::cache_verified_agent_token(
+            &server_id,
+            &token_hash,
+            input.proposed_run_token.expose(),
+        );
         self.agent_manager.remove_connection(&server_id);
         self.broadcast_authority_state(&server_id, AuthorityStatus::Claimed, None);
 
@@ -239,6 +245,7 @@ impl AgentAuthority {
         .await?;
         tx.commit().await.map_err(AppError::from)?;
         if matches!(input.mode, ReenrollmentMode::Emergency) {
+            AuthService::invalidate_agent_token_cache(&server.id);
             self.agent_manager.remove_connection(&server.id);
         }
         self.broadcast_issued_offer_state(&server.id, authority_after, &issued);
@@ -417,6 +424,7 @@ impl AgentAuthority {
         let open_offer = find_open_offer(&tx, &server.id).await?;
         if before == AuthorityStatus::Unclaimed && open_offer.is_none() {
             tx.commit().await.map_err(AppError::from)?;
+            AuthService::invalidate_agent_token_cache(&server.id);
             self.agent_manager.remove_connection(&server.id);
             self.broadcast_authority_state(&server.id, AuthorityStatus::Unclaimed, None);
             return Ok(RevocationReceipt {
@@ -468,6 +476,7 @@ impl AgentAuthority {
         tx.commit().await.map_err(AppError::from)?;
         // Keep the lifecycle lock through both commit and runtime fencing.
         // A failed database transition leaves the authorized socket intact.
+        AuthService::invalidate_agent_token_cache(&server.id);
         self.agent_manager.remove_connection(&server.id);
         self.broadcast_authority_state(&server.id, AuthorityStatus::Unclaimed, None);
         Ok(RevocationReceipt {
@@ -667,6 +676,7 @@ impl AgentAuthority {
         persist_verified_tailscale_knock_tx(&tx, &server, &input, before, mode).await?;
 
         tx.commit().await.map_err(AppError::from)?;
+        AuthService::invalidate_agent_token_cache(&server_id);
         self.agent_manager.remove_connection(&server_id);
         self.broadcast_authority_state(&server_id, AuthorityStatus::Claimed, None);
 
@@ -784,6 +794,7 @@ impl AgentAuthority {
         }
         tx.commit().await?;
 
+        AuthService::invalidate_agent_token_cache_many(&existing_ids);
         for row in &rows {
             self.agent_manager.remove_connection(&row.id);
         }
@@ -832,11 +843,15 @@ impl PendingAdmission {
                     .is_some_and(|hash| hash == self.verified_token_hash)
             })
             .ok_or(AdmissionError::Rejected)?;
-        let connection_id = self.authority.agent_manager.add_connection(
+        let shutdown_tx = connection
+            .shutdown_tx
+            .unwrap_or_else(|| tokio::sync::watch::channel(false).0);
+        let connection_id = self.authority.agent_manager.add_connection_with_shutdown(
             server.id.clone(),
             server.name.clone(),
             connection.tx,
             connection.remote_addr,
+            shutdown_tx,
         );
         self.authority.agent_manager.bind_security_authority(
             &server.id,
@@ -1893,6 +1908,7 @@ mod tests {
             .admit(NewConnection {
                 tx,
                 remote_addr: loopback(),
+                shutdown_tx: None,
             })
             .await
             .expect("old authority reconnects after failed transition");
@@ -1923,6 +1939,7 @@ mod tests {
             .admit(NewConnection {
                 tx,
                 remote_addr: loopback(),
+                shutdown_tx: None,
             })
             .await;
 
@@ -2194,6 +2211,90 @@ mod tests {
                 .await
                 .expect("read server")
                 .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn agent_token_cache_invalidated_on_revoke_rotate_and_delete() {
+        let fixture = authority_with_unclaimed_server().await;
+        fixture.claim_initial(FIRST_TOKEN).await;
+
+        // First validate populates cache (or hits pre-warmed entry).
+        assert!(
+            AuthService::validate_agent_token(&fixture.db, FIRST_TOKEN)
+                .await
+                .expect("validate first")
+                .is_some()
+        );
+        assert!(AuthService::agent_token_cache_has_server(
+            fixture.server_id.as_str()
+        ));
+
+        // 1. Revocation immediately clears cache and rejects old token.
+        fixture
+            .authority
+            .revoke_authority(RevokeAuthority {
+                server_id: fixture.server_id.clone(),
+                actor: user_actor(),
+                source: api_source(),
+            })
+            .await
+            .expect("revoke authority");
+        assert!(
+            !AuthService::agent_token_cache_has_server(fixture.server_id.as_str()),
+            "revoke_authority must evict cached agent token entries"
+        );
+        assert!(
+            AuthService::validate_agent_token(&fixture.db, FIRST_TOKEN)
+                .await
+                .expect("validate revoked")
+                .is_none()
+        );
+
+        // 2. Re-enrollment / rotation invalidates old token and admits new token.
+        let offer = fixture.issue().await;
+        fixture
+            .authority
+            .claim(ClaimAgent {
+                code: offer.code,
+                proposed_run_token: ProposedRunToken::parse(SECOND_TOKEN).expect("second token"),
+                remote_addr: Some("127.0.0.1".to_string()),
+                source: api_source(),
+            })
+            .await
+            .expect("claim rotated token");
+        assert!(
+            AuthService::validate_agent_token(&fixture.db, FIRST_TOKEN)
+                .await
+                .expect("old token after rotate")
+                .is_none()
+        );
+        assert!(
+            AuthService::validate_agent_token(&fixture.db, SECOND_TOKEN)
+                .await
+                .expect("new token after rotate")
+                .is_some()
+        );
+
+        // 3. Server deletion immediately evicts cache entries.
+        fixture
+            .authority
+            .delete_servers(
+                std::slice::from_ref(&fixture.server_id),
+                &user_actor(),
+                &api_source(),
+            )
+            .await
+            .expect("delete server");
+        assert!(
+            !AuthService::agent_token_cache_has_server(fixture.server_id.as_str()),
+            "delete_servers must evict cached agent token entries"
+        );
+        assert!(
+            AuthService::validate_agent_token(&fixture.db, SECOND_TOKEN)
+                .await
+                .expect("validate deleted")
+                .is_none()
         );
     }
 }

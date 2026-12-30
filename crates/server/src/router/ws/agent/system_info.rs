@@ -185,6 +185,7 @@ pub(super) async fn on_system_info(
         region,
         country_code,
         current_remote_addr,
+        agent_local_capabilities,
     )
     .await
     {
@@ -198,7 +199,6 @@ pub(super) async fn on_system_info(
     };
     apply_ip_change(state, server_id, change).await;
 
-    let _ = ServerService::update_features(&state.db, server_id, &info.features).await;
     state
         .agent_manager
         .update_features(server_id, info.features.clone());
@@ -213,15 +213,6 @@ pub(super) async fn on_system_info(
         state
             .agent_manager
             .update_agent_local_capabilities(server_id, bits);
-
-        // Persist the agent-reported caps into the read-only mirror
-        // column so the dashboard can display them while the agent is
-        // offline and so the cache survives a server restart.
-        if let Err(e) =
-            ServerService::update_capabilities_mirror(&state.db, server_id, bits).await
-        {
-            tracing::error!("Failed to mirror capabilities for {server_id}: {e}");
-        }
 
         // Capabilities are agent-owned: effective == what the agent
         // reports, and `capabilities` mirrors the same value.
@@ -266,18 +257,27 @@ pub(super) async fn on_system_info(
         .note_agent_external_ip(server_id, fw_ip)
         .await;
 
-    // Send Ack
-    if let Some(tx) = state.agent_manager.get_sender(server_id) {
-        let _ = tx.send(ServerMessage::Ack { msg_id }).await;
-
-        if state.docker_viewers.has_viewers(server_id)
-            && info.features.iter().any(|feature| feature == "docker")
-        {
-            let _ = tx
-                .send(ServerMessage::DockerStartStats { interval_secs: 3 })
-                .await;
-            let _ = tx.send(ServerMessage::DockerEventsStart).await;
-        }
+    // Send Ack (bounded so a stalled socket never blocks server_lifecycle_lock)
+    let send_timeout = std::time::Duration::from_millis(250);
+    if state
+        .agent_manager
+        .send_bounded_or_disconnect(server_id, ServerMessage::Ack { msg_id }, send_timeout)
+        .await
+        && state.docker_viewers.has_viewers(server_id)
+        && info.features.iter().any(|feature| feature == "docker")
+    {
+        state
+            .agent_manager
+            .send_bounded_or_disconnect(
+                server_id,
+                ServerMessage::DockerStartStats { interval_secs: 3 },
+                send_timeout,
+            )
+            .await;
+        state
+            .agent_manager
+            .send_bounded_or_disconnect(server_id, ServerMessage::DockerEventsStart, send_timeout)
+            .await;
     }
 
     if let Err(error) = state
@@ -399,7 +399,47 @@ async fn persist_system_info(
     region: Option<String>,
     country_code: Option<String>,
     remote: Option<String>,
+    agent_local_capabilities: Option<u32>,
 ) -> Result<IpChange, AppError> {
+    let features_json = serde_json::to_string(&info.features).unwrap_or_else(|_| "[]".into());
+
+    // Fast path for reconnect storms: check under a concurrent WAL read whether
+    // any persisted column actually changed before contending on SQLite's single
+    // write lock. Caller already holds `server_lifecycle_lock(server_id)`.
+    let current = server::Entity::find_by_id(server_id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("Server {server_id} not found")))?;
+    let current_change = IpChange {
+        old_ipv4: current.ipv4.clone(),
+        new_ipv4: info.ipv4.clone(),
+        old_ipv6: current.ipv6.clone(),
+        new_ipv6: info.ipv6.clone(),
+        old_remote_addr: current.last_remote_addr.clone(),
+        new_remote_addr: remote.clone(),
+    };
+    let geo_changed =
+        !current.geo_manual && (current.region != region || current.country_code != country_code);
+    let caps_changed =
+        agent_local_capabilities.is_some_and(|bits| current.capabilities != bits as i32);
+    let spec_changed = current.cpu_name.as_deref() != Some(info.cpu_name.as_str())
+        || current.cpu_cores != Some(info.cpu_cores)
+        || current.cpu_arch.as_deref() != Some(info.cpu_arch.as_str())
+        || current.os.as_deref() != Some(info.os.as_str())
+        || current.kernel_version.as_deref() != Some(info.kernel_version.as_str())
+        || current.mem_total != Some(info.mem_total)
+        || current.swap_total != Some(info.swap_total)
+        || current.disk_total != Some(info.disk_total)
+        || current.virtualization != info.virtualization
+        || current.agent_version.as_deref() != Some(info.agent_version.as_str())
+        || current.protocol_version != info.protocol_version as i32
+        || current.features != features_json
+        || geo_changed
+        || caps_changed;
+    if !current_change.changed() && !spec_changed {
+        return Ok(current_change);
+    }
+
     let txn = source_transaction(state, server_id).await?;
     let srv = source_server(&txn, server_id).await?;
     let change = IpChange {
@@ -413,12 +453,34 @@ async fn persist_system_info(
     if change.changed() {
         alert_event_intents::capture(&txn, server_id, "ip_changed", chrono::Utc::now()).await?;
     }
-    ServerService::update_system_info(&txn, server_id, info, region, country_code).await?;
-    if let Some(remote) = remote {
-        let mut active: server::ActiveModel = source_server(&txn, server_id).await?.into();
-        active.last_remote_addr = Set(Some(remote));
-        active.update(&txn).await?;
+    let geo_manual = srv.geo_manual;
+    let mut active: server::ActiveModel = srv.into();
+    active.cpu_name = Set(Some(info.cpu_name.clone()));
+    active.cpu_cores = Set(Some(info.cpu_cores));
+    active.cpu_arch = Set(Some(info.cpu_arch.clone()));
+    active.os = Set(Some(info.os.clone()));
+    active.kernel_version = Set(Some(info.kernel_version.clone()));
+    active.mem_total = Set(Some(info.mem_total));
+    active.swap_total = Set(Some(info.swap_total));
+    active.disk_total = Set(Some(info.disk_total));
+    active.ipv4 = Set(info.ipv4.clone());
+    active.ipv6 = Set(info.ipv6.clone());
+    active.virtualization = Set(info.virtualization.clone());
+    active.agent_version = Set(Some(info.agent_version.clone()));
+    if !geo_manual {
+        active.region = Set(region);
+        active.country_code = Set(country_code);
     }
+    active.protocol_version = Set(info.protocol_version as i32);
+    active.features = Set(features_json);
+    if let Some(bits) = agent_local_capabilities {
+        active.capabilities = Set(bits as i32);
+    }
+    if let Some(remote) = remote {
+        active.last_remote_addr = Set(Some(remote));
+    }
+    active.updated_at = Set(chrono::Utc::now());
+    active.update(&txn).await?;
     txn.commit().await?;
     Ok(change)
 }
