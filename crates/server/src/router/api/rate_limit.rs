@@ -236,6 +236,7 @@ pub async fn reset_rate_limit(
             _ => {
                 cleared += u32::try_from(map.len()).unwrap_or(u32::MAX);
                 map.clear();
+                map.shrink_to_fit();
             }
         }
     }

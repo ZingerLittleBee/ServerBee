@@ -47,20 +47,30 @@ pub async fn run(state: Arc<AppState>) {
         // Clean expired sessions from database
         cleanup_once(&state.db, now).await;
 
+        // Clean expired OAuth login states (older than 10 minutes)
+        let oauth_cutoff = now - chrono::Duration::minutes(10);
+        state
+            .oauth_states
+            .retain(|_, v| v.created_at > oauth_cutoff);
+        crate::state::maybe_shrink_dashmap(&state.oauth_states);
+
         // Clean expired pending TOTP secrets (older than 10 minutes)
         let totp_cutoff = now - chrono::Duration::minutes(10);
         state.pending_totp.retain(|_, v| v.created_at > totp_cutoff);
+        crate::state::maybe_shrink_dashmap(&state.pending_totp);
 
         // Clean expired login rate limit entries (older than 15 minutes)
         let rate_cutoff = now - chrono::Duration::minutes(15);
         state
             .login_rate_limit
             .retain(|_, v| v.window_start > rate_cutoff);
+        crate::state::maybe_shrink_dashmap(&state.login_rate_limit);
 
         // Clean expired registration rate limit entries (older than 15 minutes)
         state
             .register_rate_limit
             .retain(|_, v| v.window_start > rate_cutoff);
+        crate::state::maybe_shrink_dashmap(&state.register_rate_limit);
 
         // Clean expired public-status rate limit entries (older than 5 minutes;
         // the bucket window is 60s so this is a generous safety margin).
@@ -68,6 +78,7 @@ pub async fn run(state: Arc<AppState>) {
         state
             .public_rate_limit
             .retain(|_, v| v.window_start > public_cutoff);
+        crate::state::maybe_shrink_dashmap(&state.public_rate_limit);
     }
 }
 

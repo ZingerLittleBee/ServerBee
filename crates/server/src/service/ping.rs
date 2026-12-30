@@ -139,6 +139,12 @@ impl PingService {
         to: DateTime<Utc>,
         server_id: Option<&str>,
     ) -> Result<Vec<ping_record::Model>, AppError> {
+        const MAX_PING_HISTORY_ROWS: u64 = 5_000;
+
+        if from > to {
+            return Ok(Vec::new());
+        }
+
         let mut query = ping_record::Entity::find()
             .filter(ping_record::Column::TaskId.eq(task_id))
             .filter(ping_record::Column::Time.gte(from))
@@ -148,10 +154,14 @@ impl PingService {
             query = query.filter(ping_record::Column::ServerId.eq(sid));
         }
 
-        Ok(query
-            .order_by_asc(ping_record::Column::Time)
+        let mut records = query
+            .order_by_desc(ping_record::Column::Time)
+            .order_by_desc(ping_record::Column::Id)
+            .limit(MAX_PING_HISTORY_ROWS)
             .all(db)
-            .await?)
+            .await?;
+        records.reverse();
+        Ok(records)
     }
 }
 

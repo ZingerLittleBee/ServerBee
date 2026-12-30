@@ -165,7 +165,7 @@ pub async fn oauth_authorize(
     // re-checked on callback to defend against login CSRF / session fixation.
     let nonce = AuthService::generate_session_token();
 
-    state.oauth_states.insert(
+    state.insert_oauth_state(
         csrf_token.secret().clone(),
         OAuthFlowState {
             provider,
@@ -174,12 +174,6 @@ pub async fn oauth_authorize(
             pkce_verifier: pkce_verifier.secret().clone(),
         },
     );
-
-    // Evict expired states (older than 10 minutes) to prevent memory leak
-    let cutoff = Utc::now() - chrono::Duration::minutes(10);
-    state
-        .oauth_states
-        .retain(|_, flow| flow.created_at > cutoff);
 
     let secure_flag = if state.config.auth.secure_cookie {
         "; Secure"

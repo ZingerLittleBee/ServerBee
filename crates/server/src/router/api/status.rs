@@ -12,7 +12,6 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::Json;
 use axum::body::Body;
@@ -29,7 +28,7 @@ use crate::error::{ApiResponse, AppError, ok};
 use crate::router::utils::extract_client_ip;
 use crate::service::public_status::{self as svc, PublicScope, PublicStatusConfigFingerprint};
 use crate::service::uptime::UptimeDailyEntry;
-use crate::state::{AppState, RateLimitEntry};
+use crate::state::AppState;
 
 const PUBLIC_STATUS_CACHE_CONTROL: HeaderValue = HeaderValue::from_static("public, max-age=5");
 const VARY_ACCEPT_ENCODING: HeaderValue = HeaderValue::from_static("Accept-Encoding");
@@ -139,11 +138,6 @@ pub fn public_router(state: Arc<AppState>) -> Router<Arc<AppState>> {
 const PUBLIC_STATUS_WINDOW_SECONDS: i64 = 60;
 const PUBLIC_STATUS_MAX_REQUESTS: u32 = 60;
 
-/// In-band sweep counter. Every 100th invocation of `check_public_rate`
-/// triggers eviction of long-stale entries. Mirrors `RATE_CHECK_COUNTER` in
-/// `state.rs` so the two limiters use the same idiom.
-static SWEEP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
 /// Per-IP token-bucket-ish rate limiter for the public status surface.
 ///
 /// Extracts the client IP using the project's standard `extract_client_ip`
@@ -166,7 +160,7 @@ async fn public_status_rate_limit(
     )
     .to_string();
 
-    if !check_public_rate(&state.public_rate_limit, &ip) {
+    if !state.check_public_rate(&ip, PUBLIC_STATUS_MAX_REQUESTS, PUBLIC_STATUS_WINDOW_SECONDS) {
         return AppError::TooManyRequests(format!(
             "Public status surface rate limit exceeded ({PUBLIC_STATUS_MAX_REQUESTS} requests per {PUBLIC_STATUS_WINDOW_SECONDS}s)."
         ))
@@ -174,45 +168,6 @@ async fn public_status_rate_limit(
     }
 
     next.run(req).await
-}
-
-/// Token check against the 60req/60s public status bucket. Returns `true` when
-/// the request is allowed. Mirrors the structure of `AppState::check_rate`
-/// (login/register) but uses a 60-second window keyed in seconds rather than
-/// minutes so callers don't need to know about that detail.
-///
-/// Every 100th call sweeps `map` for entries whose `window_start` is older
-/// than `PUBLIC_STATUS_WINDOW_SECONDS * 2` seconds (2× margin avoids evicting
-/// a window that is still actively counting). `session_cleaner.rs` runs an
-/// hourly safety-net sweep on top of this in-band pruning.
-fn check_public_rate(map: &dashmap::DashMap<String, RateLimitEntry>, ip: &str) -> bool {
-    let count = SWEEP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    if count.is_multiple_of(100) {
-        let cutoff =
-            chrono::Utc::now() - chrono::Duration::seconds(PUBLIC_STATUS_WINDOW_SECONDS * 2);
-        map.retain(|_, entry| entry.window_start > cutoff);
-    }
-
-    let now = chrono::Utc::now();
-    let window = chrono::Duration::seconds(PUBLIC_STATUS_WINDOW_SECONDS);
-
-    let mut entry = map.entry(ip.to_string()).or_insert_with(|| RateLimitEntry {
-        count: 0,
-        window_start: now,
-    });
-
-    if now - entry.window_start > window {
-        entry.count = 1;
-        entry.window_start = now;
-        return true;
-    }
-
-    if entry.count >= PUBLIC_STATUS_MAX_REQUESTS {
-        return false;
-    }
-
-    entry.count += 1;
-    true
 }
 
 // ---------------------------------------------------------------------------

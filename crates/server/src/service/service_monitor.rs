@@ -331,11 +331,14 @@ impl ServiceMonitorService {
             query = query.filter(service_monitor_record::Column::Time.lte(t));
         }
 
+        const MAX_SERVICE_MONITOR_HISTORY_ROWS: u64 = 5_000;
+
         query = query.order_by_desc(service_monitor_record::Column::Time);
 
-        if let Some(l) = limit {
-            query = query.limit(l);
-        }
+        let effective_limit = limit
+            .unwrap_or(MAX_SERVICE_MONITOR_HISTORY_ROWS)
+            .min(MAX_SERVICE_MONITOR_HISTORY_ROWS);
+        query = query.limit(effective_limit);
 
         Ok(query.all(db).await?)
     }
