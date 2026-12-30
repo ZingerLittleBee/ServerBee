@@ -59,11 +59,13 @@ impl DockerService {
         retention_days: u32,
     ) -> Result<u64, DbErr> {
         let cutoff = chrono::Utc::now().timestamp() - (retention_days as i64 * 86400);
-        let result = docker_event::Entity::delete_many()
-            .filter(docker_event::Column::Timestamp.lt(cutoff))
-            .exec(db)
-            .await?;
-        Ok(result.rows_affected)
+        super::chunked_delete::delete_in_chunks(
+            db,
+            "docker_event",
+            "timestamp < ?",
+            vec![cutoff.into()],
+        )
+        .await
     }
 }
 

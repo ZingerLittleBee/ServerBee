@@ -346,31 +346,24 @@ impl RecordService {
     ) -> Result<u64, AppError> {
         let cutoff = Utc::now() - Duration::days(retention_days as i64);
 
-        let result = match table {
-            "records" => {
-                record::Entity::delete_many()
-                    .filter(record::Column::Time.lt(cutoff))
-                    .exec(db)
-                    .await?
-            }
-            "records_hourly" => {
-                record_hourly::Entity::delete_many()
-                    .filter(record_hourly::Column::Time.lt(cutoff))
-                    .exec(db)
-                    .await?
-            }
-            "gpu_records" => {
-                gpu_record::Entity::delete_many()
-                    .filter(gpu_record::Column::Time.lt(cutoff))
-                    .exec(db)
-                    .await?
-            }
+        let table_name = match table {
+            "records" => "records",
+            "records_hourly" => "records_hourly",
+            "gpu_records" => "gpu_records",
             _ => {
                 return Err(AppError::BadRequest(format!("Unknown table: {table}")));
             }
         };
 
-        Ok(result.rows_affected)
+        let deleted = super::chunked_delete::delete_in_chunks(
+            db,
+            table_name,
+            "time < ?",
+            vec![cutoff.into()],
+        )
+        .await?;
+
+        Ok(deleted)
     }
 }
 

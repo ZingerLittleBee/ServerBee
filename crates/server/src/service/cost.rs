@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, DurationRound, NaiveDate, Utc};
 use sea_orm::{
     ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait, Statement, Value,
 };
@@ -413,16 +413,25 @@ async fn compute_costs(
     Ok(computed)
 }
 
-async fn load_utilization_stats(
+struct UtilizationBucketStats {
+    row_count: i64,
+    avg_cpu: Option<f64>,
+    avg_memory_percent: Option<f64>,
+    has_network_activity: bool,
+    has_disk_io_activity: bool,
+}
+
+async fn query_utilization_table(
     db: &DatabaseConnection,
+    table: &str,
     server_ids: &[String],
-    now: DateTime<Utc>,
-) -> Result<HashMap<String, UtilizationStats>, AppError> {
+    cutoff: DateTime<Utc>,
+    skip_disk_io_parse_for: Option<&HashMap<String, UtilizationBucketStats>>,
+) -> Result<HashMap<String, UtilizationBucketStats>, AppError> {
     if server_ids.is_empty() {
         return Ok(HashMap::new());
     }
 
-    let recent_cutoff = now - chrono::Duration::hours(RECORD_LOOKBACK_HOURS);
     let placeholders = sql_placeholders(server_ids.len());
     // Network activity is gated on the per-window *speed* columns only.
     // `net_*_transfer` is a cumulative since-boot counter (sysinfo
@@ -432,6 +441,7 @@ async fn load_utilization_stats(
         r#"
         SELECT
             r.server_id,
+            COUNT(*) AS row_count,
             AVG(r.cpu) AS avg_cpu,
             AVG(
                 CASE
@@ -448,8 +458,15 @@ async fn load_utilization_stats(
                     ELSE 0
                 END
             ) AS has_network_activity,
-            GROUP_CONCAT(r.disk_io_json, char(30)) AS disk_io_samples
-        FROM records r
+            GROUP_CONCAT(
+                CASE
+                    WHEN r.disk_io_json IS NOT NULL AND r.disk_io_json != '[]'
+                    THEN r.disk_io_json
+                    ELSE NULL
+                END,
+                char(30)
+            ) AS disk_io_samples
+        FROM {table} r
         INNER JOIN servers s ON s.id = r.server_id
         WHERE r.server_id IN ({placeholders})
             AND r.time >= ?
@@ -462,7 +479,7 @@ async fn load_utilization_stats(
         .cloned()
         .map(Value::from)
         .collect::<Vec<_>>();
-    values.push(recent_cutoff.into());
+    values.push(cutoff.into());
     let rows = db
         .query_all(Statement::from_sql_and_values(
             DatabaseBackend::Sqlite,
@@ -471,23 +488,147 @@ async fn load_utilization_stats(
         ))
         .await?;
 
-    let mut stats = HashMap::new();
+    let mut stats = HashMap::with_capacity(rows.len());
     for row in rows {
         let server_id: String = row.try_get_by_index(0)?;
-        let avg_cpu: Option<f64> = row.try_get_by_index(1)?;
-        let avg_memory_percent: Option<f64> = row.try_get_by_index(2)?;
-        let has_network_activity: i64 = row.try_get_by_index(3).unwrap_or(0);
-        let disk_io_samples: Option<String> = row.try_get_by_index(4)?;
+        let row_count: i64 = row.try_get_by_index(1).unwrap_or(0);
+        let avg_cpu: Option<f64> = row.try_get_by_index(2)?;
+        let avg_memory_percent: Option<f64> = row.try_get_by_index(3)?;
+        let has_network_activity: i64 = row.try_get_by_index(4).unwrap_or(0);
+
+        let already_active_disk_io = skip_disk_io_parse_for
+            .and_then(|existing| existing.get(&server_id))
+            .is_some_and(|existing| existing.has_disk_io_activity);
+        let has_disk_io_activity = if already_active_disk_io {
+            true
+        } else {
+            let disk_io_samples: Option<String> = row.try_get_by_index(5)?;
+            disk_io_samples
+                .as_deref()
+                .is_some_and(disk_io_samples_have_activity)
+        };
 
         stats.insert(
             server_id,
-            UtilizationStats {
+            UtilizationBucketStats {
+                row_count,
                 avg_cpu,
                 avg_memory_percent,
                 has_network_activity: has_network_activity > 0,
-                has_disk_io_activity: disk_io_samples
-                    .as_deref()
-                    .is_some_and(disk_io_samples_have_activity),
+                has_disk_io_activity,
+            },
+        );
+    }
+
+    Ok(stats)
+}
+
+fn combine_weighted_avg(
+    left: Option<f64>,
+    left_weight: f64,
+    right: Option<f64>,
+    right_weight: f64,
+) -> Option<f64> {
+    match (left, right) {
+        (Some(l), Some(r)) => {
+            let total_weight = left_weight + right_weight;
+            if total_weight > 0.0 {
+                Some((l * left_weight + r * right_weight) / total_weight)
+            } else {
+                Some(l)
+            }
+        }
+        (Some(l), None) => Some(l),
+        (None, Some(r)) => Some(r),
+        (None, None) => None,
+    }
+}
+
+async fn load_utilization_stats(
+    db: &DatabaseConnection,
+    server_ids: &[String],
+    now: DateTime<Utc>,
+) -> Result<HashMap<String, UtilizationStats>, AppError> {
+    if server_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let recent_cutoff = now - chrono::Duration::hours(RECORD_LOOKBACK_HOURS);
+    let current_hour_start = now
+        .duration_trunc(chrono::Duration::hours(1))
+        .unwrap_or(recent_cutoff)
+        .max(recent_cutoff);
+
+    // Query rolled-up `records_hourly` first (60x fewer rows than raw 1-min
+    // `records`). Established servers only need the unaggregated current hour
+    // from `records`; servers with no hourly rows yet (fresh DB / newly added)
+    // fall back to raw `records` over the full 24h window.
+    let hourly_stats =
+        query_utilization_table(db, "records_hourly", server_ids, recent_cutoff, None).await?;
+
+    let mut with_hourly = Vec::with_capacity(hourly_stats.len());
+    let mut without_hourly = Vec::new();
+    for server_id in server_ids {
+        if hourly_stats.contains_key(server_id) {
+            with_hourly.push(server_id.clone());
+        } else {
+            without_hourly.push(server_id.clone());
+        }
+    }
+
+    let mut current_hour_raw = query_utilization_table(
+        db,
+        "records",
+        &with_hourly,
+        current_hour_start,
+        Some(&hourly_stats),
+    )
+    .await?;
+
+    let fallback_raw =
+        query_utilization_table(db, "records", &without_hourly, recent_cutoff, None).await?;
+
+    let mut stats = HashMap::with_capacity(hourly_stats.len() + fallback_raw.len());
+
+    for (server_id, hourly) in hourly_stats {
+        let merged = if let Some(recent) = current_hour_raw.remove(&server_id) {
+            let hourly_weight = hourly.row_count.max(1) as f64;
+            let raw_weight = (recent.row_count.max(1) as f64 / 60.0).min(1.0);
+            UtilizationStats {
+                avg_cpu: combine_weighted_avg(
+                    hourly.avg_cpu,
+                    hourly_weight,
+                    recent.avg_cpu,
+                    raw_weight,
+                ),
+                avg_memory_percent: combine_weighted_avg(
+                    hourly.avg_memory_percent,
+                    hourly_weight,
+                    recent.avg_memory_percent,
+                    raw_weight,
+                ),
+                has_network_activity: hourly.has_network_activity || recent.has_network_activity,
+                has_disk_io_activity: hourly.has_disk_io_activity || recent.has_disk_io_activity,
+            }
+        } else {
+            UtilizationStats {
+                avg_cpu: hourly.avg_cpu,
+                avg_memory_percent: hourly.avg_memory_percent,
+                has_network_activity: hourly.has_network_activity,
+                has_disk_io_activity: hourly.has_disk_io_activity,
+            }
+        };
+        stats.insert(server_id, merged);
+    }
+
+    for (server_id, raw) in fallback_raw {
+        stats.insert(
+            server_id,
+            UtilizationStats {
+                avg_cpu: raw.avg_cpu,
+                avg_memory_percent: raw.avg_memory_percent,
+                has_network_activity: raw.has_network_activity,
+                has_disk_io_activity: raw.has_disk_io_activity,
             },
         );
     }
@@ -564,9 +705,21 @@ fn sql_placeholders(count: usize) -> String {
 }
 
 fn disk_io_samples_have_activity(samples: &str) -> bool {
-    samples
-        .split('\u{1e}')
-        .any(disk_io_json_sample_has_activity)
+    let mut last_sample: Option<&str> = None;
+    for raw in samples.split('\u{1e}') {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed == "[]" {
+            continue;
+        }
+        if last_sample == Some(trimmed) {
+            continue;
+        }
+        last_sample = Some(trimmed);
+        if disk_io_json_sample_has_activity(trimmed) {
+            return true;
+        }
+    }
+    false
 }
 
 fn disk_io_json_sample_has_activity(sample: &str) -> bool {
@@ -1262,5 +1415,140 @@ mod tests {
             has_disk_io_activity: false,
         };
         assert!(!super::is_low_utilization(&no_samples));
+    }
+
+    #[tokio::test]
+    async fn utilization_stats_reads_records_hourly_and_merges_current_hour_raw() {
+        use crate::entity::record_hourly;
+        use chrono::DurationRound;
+
+        let (db, _tmp) = crate::test_utils::setup_test_db().await;
+        let now = Utc::now();
+        let current_hour = now
+            .duration_trunc(chrono::Duration::hours(1))
+            .expect("hour trunc");
+        let prev_hour = current_hour - chrono::Duration::hours(2);
+
+        for (id, name) in [
+            ("srv-hourly-idle", "Hourly Idle"),
+            ("srv-hourly-disk", "Hourly Active Disk"),
+            ("srv-hourly-cur-active", "Hourly Idle + Current Hour Active"),
+            ("srv-raw-only", "Fresh Raw Only"),
+        ] {
+            insert_test_server(
+                &db,
+                id,
+                name,
+                Some(10.0),
+                Some("monthly"),
+                Some("USD"),
+                None,
+            )
+            .await;
+        }
+
+        // Helper to seed an hourly row.
+        let seed_hourly = |server_id: &str, cpu: f64, net_in: i64, disk_io: Option<&str>| {
+            record_hourly::ActiveModel {
+                server_id: Set(server_id.to_string()),
+                time: Set(prev_hour),
+                cpu: Set(cpu),
+                mem_used: Set(512 * 1024 * 1024), // 0.5 GiB / 8 GiB = 6.25%
+                swap_used: Set(0),
+                disk_used: Set(0),
+                net_in_speed: Set(net_in),
+                net_out_speed: Set(0),
+                net_in_transfer: Set(0),
+                net_out_transfer: Set(0),
+                load1: Set(0.0),
+                load5: Set(0.0),
+                load15: Set(0.0),
+                tcp_conn: Set(0),
+                udp_conn: Set(0),
+                process_count: Set(0),
+                disk_io_json: Set(disk_io.map(str::to_string)),
+                ..Default::default()
+            }
+        };
+
+        // 1. Idle in records_hourly -> should raise IdleBurn.
+        seed_hourly(
+            "srv-hourly-idle",
+            1.5,
+            0,
+            Some(r#"[{"name":"vda","read_bytes_per_sec":0,"write_bytes_per_sec":0}]"#),
+        )
+        .insert(&db)
+        .await
+        .unwrap();
+
+        // 2. Low CPU/mem but active disk I/O in records_hourly -> NOT IdleBurn.
+        seed_hourly(
+            "srv-hourly-disk",
+            1.5,
+            0,
+            Some(r#"[{"name":"vda","read_bytes_per_sec":2048,"write_bytes_per_sec":0}]"#),
+        )
+        .insert(&db)
+        .await
+        .unwrap();
+
+        // 3. Idle in records_hourly, but active network in current unaggregated hour -> NOT IdleBurn.
+        seed_hourly("srv-hourly-cur-active", 1.5, 0, Some("[]"))
+            .insert(&db)
+            .await
+            .unwrap();
+        insert_test_record_with_disk_io_json(
+            &db,
+            "srv-hourly-cur-active",
+            2.0,
+            512 * 1024 * 1024,
+            true,
+            Some("[]".to_string()),
+        )
+        .await;
+
+        // 4. Fresh server with NO records_hourly rows, only raw records (idle) -> IdleBurn.
+        insert_test_record_with_disk_io_json(
+            &db,
+            "srv-raw-only",
+            1.0,
+            512 * 1024 * 1024,
+            false,
+            Some(r#"[{"name":"vda","read_bytes_per_sec":0,"write_bytes_per_sec":0}]"#.to_string()),
+        )
+        .await;
+
+        let overview =
+            CostService::overview_with_expiry_time(&db, &test_agent_manager(), Utc::now())
+                .await
+                .expect("overview should succeed");
+
+        let advisories_for = |id: &str| {
+            overview
+                .servers
+                .iter()
+                .find(|s| s.server_id == id)
+                .unwrap_or_else(|| panic!("missing server {id}"))
+                .advisories
+                .clone()
+        };
+
+        assert!(
+            advisories_for("srv-hourly-idle").contains(&CostAdvisory::IdleBurn),
+            "idle server backed by records_hourly should surface IdleBurn"
+        );
+        assert!(
+            !advisories_for("srv-hourly-disk").contains(&CostAdvisory::IdleBurn),
+            "active disk_io in records_hourly must suppress IdleBurn"
+        );
+        assert!(
+            !advisories_for("srv-hourly-cur-active").contains(&CostAdvisory::IdleBurn),
+            "current-hour raw network activity must suppress IdleBurn"
+        );
+        assert!(
+            advisories_for("srv-raw-only").contains(&CostAdvisory::IdleBurn),
+            "fresh server with only raw records must fall back and surface IdleBurn"
+        );
     }
 }
