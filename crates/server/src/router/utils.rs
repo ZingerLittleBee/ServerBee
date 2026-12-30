@@ -54,6 +54,39 @@ fn is_trusted(ip: IpAddr, proxies: &[IpNet]) -> bool {
     proxies.iter().any(|net| net.contains(&ip))
 }
 
+/// Evaluates an HTTP `If-None-Match` precondition against `current_etag` using
+/// RFC 9110 §13.1.2 weak comparison.
+///
+/// Supports wildcard (`*`), comma-separated entity-tag lists, multiple
+/// `If-None-Match` header fields, and weak (`W/"..."`) vs strong (`"..."`)
+/// entity tags.
+pub fn if_none_match_matches(headers: &HeaderMap, current_etag: &str) -> bool {
+    let target = strip_weak_prefix(current_etag.trim());
+    if target.is_empty() {
+        return false;
+    }
+
+    for value in headers.get_all(axum::http::header::IF_NONE_MATCH) {
+        let Ok(raw) = value.to_str() else {
+            continue;
+        };
+        for candidate in raw.split(',') {
+            let trimmed = candidate.trim();
+            if trimmed == "*" {
+                return true;
+            }
+            if !trimmed.is_empty() && strip_weak_prefix(trimmed) == target {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn strip_weak_prefix(tag: &str) -> &str {
+    tag.strip_prefix("W/").unwrap_or(tag)
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -134,5 +167,41 @@ mod tests {
         let ip = extract_client_ip(&ci, &headers, &proxies);
         // Must return the actual TCP source, not the spoofed 127.0.0.1.
         assert_eq!(ip, IpAddr::V4(Ipv4Addr::new(198, 51, 100, 9)));
+    }
+
+    #[test]
+    fn if_none_match_handles_exact_weak_list_wildcard_and_mismatch() {
+        use super::if_none_match_matches;
+        use axum::http::header::IF_NONE_MATCH;
+
+        let empty = HeaderMap::new();
+        assert!(!if_none_match_matches(&empty, "\"abc-br\""));
+
+        let mut exact = HeaderMap::new();
+        exact.insert(IF_NONE_MATCH, "\"abc-br\"".parse().unwrap());
+        assert!(if_none_match_matches(&exact, "\"abc-br\""));
+        assert!(!if_none_match_matches(&exact, "\"abc-gz\""));
+
+        let mut weak = HeaderMap::new();
+        weak.insert(IF_NONE_MATCH, "W/\"abc-br\"".parse().unwrap());
+        assert!(if_none_match_matches(&weak, "\"abc-br\""));
+        assert!(if_none_match_matches(&weak, "W/\"abc-br\""));
+
+        let mut list = HeaderMap::new();
+        list.insert(
+            IF_NONE_MATCH,
+            "\"old-1\", W/\"abc-br\", \"old-2\"".parse().unwrap(),
+        );
+        assert!(if_none_match_matches(&list, "\"abc-br\""));
+        assert!(!if_none_match_matches(&list, "\"other\""));
+
+        let mut multi = HeaderMap::new();
+        multi.append(IF_NONE_MATCH, "\"first\"".parse().unwrap());
+        multi.append(IF_NONE_MATCH, "\"abc-br\"".parse().unwrap());
+        assert!(if_none_match_matches(&multi, "\"abc-br\""));
+
+        let mut star = HeaderMap::new();
+        star.insert(IF_NONE_MATCH, "*".parse().unwrap());
+        assert!(if_none_match_matches(&star, "\"anything\""));
     }
 }

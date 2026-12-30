@@ -19,7 +19,7 @@ use crate::{
         audit::AuditService,
         widget_module::{
             WidgetModuleService,
-            service::{InstalledFrom, WidgetModuleListEntry},
+            service::{AssetServeResult, InstalledFrom, WidgetModuleListEntry},
         },
     },
     state::AppState,
@@ -74,29 +74,51 @@ pub async fn list_modules(
 pub async fn serve_asset(
     State(state): State<Arc<AppState>>,
     Path((id, asset_path)): Path<(String, String)>,
+    req_headers: HeaderMap,
 ) -> Result<impl IntoResponse, AppError> {
-    let served = WidgetModuleService::serve_asset(&state.db, &id, &asset_path).await?;
-    let etag_suffix_len = 8.min(served.code_sha256.len());
-    let etag = format!(
-        "\"{}-{}\"",
-        served.version,
-        &served.code_sha256[..etag_suffix_len]
-    );
+    let result = WidgetModuleService::serve_asset_conditional(
+        &state.db,
+        Some(&state.widget_asset_cache),
+        &id,
+        &asset_path,
+        Some(&req_headers),
+    )
+    .await?;
 
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_str(&served.mime).map_err(|e| AppError::Internal(e.to_string()))?,
-    );
-    headers.insert(
-        header::ETAG,
-        HeaderValue::from_str(&etag).map_err(|e| AppError::Internal(e.to_string()))?,
-    );
-    headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=86400, immutable"),
-    );
-    Ok((StatusCode::OK, headers, served.bytes))
+    match result {
+        AssetServeResult::NotModified { etag } => {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::ETAG,
+                HeaderValue::from_str(&etag).map_err(|e| AppError::Internal(e.to_string()))?,
+            );
+            headers.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=86400, immutable"),
+            );
+            Ok((StatusCode::NOT_MODIFIED, headers, axum::body::Bytes::new()))
+        }
+        AssetServeResult::Asset {
+            asset: served,
+            etag,
+        } => {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_str(&served.mime)
+                    .map_err(|e| AppError::Internal(e.to_string()))?,
+            );
+            headers.insert(
+                header::ETAG,
+                HeaderValue::from_str(&etag).map_err(|e| AppError::Internal(e.to_string()))?,
+            );
+            headers.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=86400, immutable"),
+            );
+            Ok((StatusCode::OK, headers, served.bytes))
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -432,6 +454,9 @@ pub async fn install_widget_module(
         let rows =
             WidgetModuleService::install_collection_from_zip(&state.db, bytes, from, user_id)
                 .await?;
+        for row in rows.iter() {
+            state.widget_asset_cache.invalidate_module(&row.id);
+        }
         let payload: Vec<serde_json::Value> = rows
             .iter()
             .map(|r| serde_json::json!({ "id": r.id, "version": r.version }))
@@ -459,6 +484,7 @@ pub async fn install_widget_module(
         ok(serde_json::Value::Array(payload))
     } else {
         let row = WidgetModuleService::install_single_file(&state.db, bytes, from, user_id).await?;
+        state.widget_asset_cache.invalidate_module(&row.id);
         let detail = serde_json::json!({
             "id": row.id,
             "version": row.version,
@@ -505,6 +531,7 @@ pub async fn uninstall_module(
     )
     .to_string();
     WidgetModuleService::uninstall(&state.db, &id).await?;
+    state.widget_asset_cache.invalidate_module(&id);
     let detail = serde_json::json!({ "id": id }).to_string();
     let _ = AuditService::log(
         &state.db,

@@ -1,18 +1,181 @@
 use std::borrow::Cow;
+use std::collections::{HashMap, VecDeque};
+use std::sync::Mutex;
 
 use axum::body::Bytes;
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
+use axum::http::HeaderMap;
+use sea_orm::{
+    ColumnTrait, DatabaseConnection, EntityTrait, FromQueryResult, QueryFilter, QueryOrder,
+    QuerySelect,
+};
 use serde::Serialize;
 use utoipa::ToSchema;
 
 use super::{WidgetModuleError, package::UnpackedPackage};
 use crate::entity::widget_module::{self, Entity as WidgetModuleEntity, SourceType};
+use crate::router::utils::if_none_match_matches;
+
+const DEFAULT_ASSET_CACHE_MAX_ENTRIES: usize = 128;
+const DEFAULT_ASSET_CACHE_MAX_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+const DEFAULT_ASSET_CACHE_MAX_ENTRY_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct AssetCacheKey {
+    module_id: String,
+    etag: String,
+    asset_path: String,
+}
+
+#[derive(Clone)]
+struct CachedAsset {
+    bytes: Bytes,
+    mime: String,
+}
+
+struct AssetCacheInner {
+    entries: HashMap<AssetCacheKey, CachedAsset>,
+    order: VecDeque<AssetCacheKey>,
+    total_bytes: usize,
+}
+
+/// Small bounded in-memory cache of extracted widget module assets, keyed by
+/// `(module_id, etag, asset_path)` so upgraded modules automatically miss and
+/// memory stays strictly capped.
+pub struct WidgetAssetCache {
+    inner: Mutex<AssetCacheInner>,
+    max_entries: usize,
+    max_total_bytes: usize,
+    max_entry_bytes: usize,
+}
+
+impl Default for WidgetAssetCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WidgetAssetCache {
+    pub fn new() -> Self {
+        Self::with_limits(
+            DEFAULT_ASSET_CACHE_MAX_ENTRIES,
+            DEFAULT_ASSET_CACHE_MAX_TOTAL_BYTES,
+            DEFAULT_ASSET_CACHE_MAX_ENTRY_BYTES,
+        )
+    }
+
+    pub(crate) fn with_limits(
+        max_entries: usize,
+        max_total_bytes: usize,
+        max_entry_bytes: usize,
+    ) -> Self {
+        Self {
+            inner: Mutex::new(AssetCacheInner {
+                entries: HashMap::new(),
+                order: VecDeque::new(),
+                total_bytes: 0,
+            }),
+            max_entries,
+            max_total_bytes,
+            max_entry_bytes,
+        }
+    }
+
+    pub fn get(&self, module_id: &str, etag: &str, asset_path: &str) -> Option<(Bytes, String)> {
+        let key = AssetCacheKey {
+            module_id: module_id.to_string(),
+            etag: etag.to_string(),
+            asset_path: asset_path.to_string(),
+        };
+        let guard = self.inner.lock().ok()?;
+        guard
+            .entries
+            .get(&key)
+            .map(|entry| (entry.bytes.clone(), entry.mime.clone()))
+    }
+
+    pub fn insert(
+        &self,
+        module_id: &str,
+        etag: &str,
+        asset_path: &str,
+        bytes: Bytes,
+        mime: String,
+    ) {
+        let entry_len = bytes.len();
+        if entry_len > self.max_entry_bytes
+            || entry_len > self.max_total_bytes
+            || self.max_entries == 0
+        {
+            return;
+        }
+        let Ok(mut guard) = self.inner.lock() else {
+            return;
+        };
+        let key = AssetCacheKey {
+            module_id: module_id.to_string(),
+            etag: etag.to_string(),
+            asset_path: asset_path.to_string(),
+        };
+        if let Some(existing) = guard.entries.get_mut(&key) {
+            let old_len = existing.bytes.len();
+            existing.bytes = bytes;
+            existing.mime = mime;
+            guard.total_bytes = guard
+                .total_bytes
+                .saturating_sub(old_len)
+                .saturating_add(entry_len);
+            return;
+        }
+
+        while guard.entries.len() >= self.max_entries
+            || guard.total_bytes.saturating_add(entry_len) > self.max_total_bytes
+        {
+            let Some(oldest_key) = guard.order.pop_front() else {
+                break;
+            };
+            if let Some(removed) = guard.entries.remove(&oldest_key) {
+                guard.total_bytes = guard.total_bytes.saturating_sub(removed.bytes.len());
+            }
+        }
+
+        guard.total_bytes = guard.total_bytes.saturating_add(entry_len);
+        guard.order.push_back(key.clone());
+        guard.entries.insert(key, CachedAsset { bytes, mime });
+    }
+
+    pub fn invalidate_module(&self, module_id: &str) {
+        let Ok(mut guard) = self.inner.lock() else {
+            return;
+        };
+        guard.order.retain(|k| k.module_id != module_id);
+        let mut removed_bytes = 0usize;
+        guard.entries.retain(|k, v| {
+            if k.module_id == module_id {
+                removed_bytes = removed_bytes.saturating_add(v.bytes.len());
+                false
+            } else {
+                true
+            }
+        });
+        guard.total_bytes = guard.total_bytes.saturating_sub(removed_bytes);
+    }
+}
 
 pub struct ServedAsset {
     pub bytes: Bytes,
     pub mime: String,
     pub version: String,
     pub code_sha256: String,
+}
+
+pub enum AssetServeResult {
+    NotModified { etag: String },
+    Asset { asset: ServedAsset, etag: String },
+}
+
+pub fn format_asset_etag(version: &str, code_sha256: &str) -> String {
+    let suffix_len = 8.min(code_sha256.len());
+    format!("\"{}-{}\"", version, &code_sha256[..suffix_len])
 }
 
 #[derive(Debug, Clone)]
@@ -33,6 +196,33 @@ pub struct WidgetModuleListEntry {
     pub enabled: bool,
 }
 
+/// Metadata-only projection for `list()` so `package_blob` is never read from SQLite.
+#[derive(FromQueryResult)]
+struct WidgetModuleListRow {
+    id: String,
+    version: String,
+    source_type: SourceType,
+    entry_path: String,
+    code_sha256: String,
+    manifest_json: String,
+    enabled: bool,
+}
+
+/// Metadata-only projection for `serve_asset` conditional ETag checks.
+#[derive(FromQueryResult)]
+struct WidgetModuleAssetMeta {
+    version: String,
+    source_type: SourceType,
+    entry_path: String,
+    code_sha256: String,
+    enabled: bool,
+}
+
+#[derive(FromQueryResult)]
+struct WidgetModuleBlobRow {
+    package_blob: Option<Vec<u8>>,
+}
+
 pub struct WidgetModuleService;
 
 impl WidgetModuleService {
@@ -40,8 +230,19 @@ impl WidgetModuleService {
         db: &DatabaseConnection,
     ) -> Result<Vec<WidgetModuleListEntry>, WidgetModuleError> {
         let rows = WidgetModuleEntity::find()
+            .select_only()
+            .columns([
+                widget_module::Column::Id,
+                widget_module::Column::Version,
+                widget_module::Column::SourceType,
+                widget_module::Column::EntryPath,
+                widget_module::Column::CodeSha256,
+                widget_module::Column::ManifestJson,
+                widget_module::Column::Enabled,
+            ])
             .filter(widget_module::Column::Enabled.eq(true))
             .order_by_asc(widget_module::Column::Id)
+            .into_model::<WidgetModuleListRow>()
             .all(db)
             .await?;
         rows.into_iter()
@@ -76,30 +277,65 @@ impl WidgetModuleService {
     }
 
     /// Loads the package and returns bytes + mime + ETag inputs for a requested
-    /// asset path. The route layer wraps these into HTTP cache headers without
-    /// needing a second database round-trip.
+    /// asset path.
     pub async fn serve_asset(
         db: &DatabaseConnection,
         id: &str,
         requested: &str,
     ) -> Result<ServedAsset, WidgetModuleError> {
-        let row = Self::get(db, id).await?;
-        if !row.enabled {
-            return Err(WidgetModuleError::NotFound(id.to_string()));
+        match Self::serve_asset_conditional(db, None, id, requested, None).await? {
+            AssetServeResult::Asset { asset, .. } => Ok(asset),
+            AssetServeResult::NotModified { .. } => {
+                unreachable!("NotModified is only returned when If-None-Match headers are provided")
+            }
         }
+    }
 
+    /// Conditional asset serving that checks `If-None-Match` against module
+    /// metadata before loading or unzipping `package_blob`, consults an
+    /// optional bounded in-memory cache, and offloads ZIP extraction to a
+    /// blocking worker thread.
+    pub async fn serve_asset_conditional(
+        db: &DatabaseConnection,
+        cache: Option<&WidgetAssetCache>,
+        id: &str,
+        requested: &str,
+        req_headers: Option<&HeaderMap>,
+    ) -> Result<AssetServeResult, WidgetModuleError> {
         if requested.contains("..") {
             return Err(WidgetModuleError::InvalidAssetPath);
         }
 
-        let version = row.version.clone();
-        let code_sha256 = row.code_sha256.clone();
+        let meta = WidgetModuleEntity::find_by_id(id.to_string())
+            .select_only()
+            .columns([
+                widget_module::Column::Version,
+                widget_module::Column::SourceType,
+                widget_module::Column::EntryPath,
+                widget_module::Column::CodeSha256,
+                widget_module::Column::Enabled,
+            ])
+            .into_model::<WidgetModuleAssetMeta>()
+            .one(db)
+            .await?
+            .ok_or_else(|| WidgetModuleError::NotFound(id.to_string()))?;
 
-        if matches!(row.source_type, SourceType::Builtin) {
+        if !meta.enabled {
+            return Err(WidgetModuleError::NotFound(id.to_string()));
+        }
+
+        let etag = format_asset_etag(&meta.version, &meta.code_sha256);
+        if let Some(headers) = req_headers
+            && if_none_match_matches(headers, &etag)
+        {
+            return Ok(AssetServeResult::NotModified { etag });
+        }
+
+        if matches!(meta.source_type, SourceType::Builtin) {
             // Builtin: the URL `/api/widget-modules/<id>/<requested>` resolves to a path
-            // within the embedded directory. `row.entry_path` is the module's main file
+            // within the embedded directory. `meta.entry_path` is the module's main file
             // (e.g. "hello-world/index.js"); we resolve `requested` relative to its folder.
-            let folder = row
+            let folder = meta
                 .entry_path
                 .rsplit_once('/')
                 .map(|(d, _)| d)
@@ -115,53 +351,87 @@ impl WidgetModuleService {
                 Cow::Borrowed(slice) => Bytes::from_static(slice),
                 Cow::Owned(vec) => Bytes::from(vec),
             };
-            return Ok(ServedAsset {
-                bytes,
-                mime: mime_for(&full),
-                version,
-                code_sha256,
+            return Ok(AssetServeResult::Asset {
+                asset: ServedAsset {
+                    bytes,
+                    mime: mime_for(&full),
+                    version: meta.version,
+                    code_sha256: meta.code_sha256,
+                },
+                etag,
             });
         }
 
-        let blob = row
-            .package_blob
+        if let Some(cache) = cache
+            && let Some((bytes, mime)) = cache.get(id, &etag, requested)
+        {
+            return Ok(AssetServeResult::Asset {
+                asset: ServedAsset {
+                    bytes,
+                    mime,
+                    version: meta.version,
+                    code_sha256: meta.code_sha256,
+                },
+                etag,
+            });
+        }
+
+        let blob = WidgetModuleEntity::find_by_id(id.to_string())
+            .select_only()
+            .column(widget_module::Column::PackageBlob)
+            .into_model::<WidgetModuleBlobRow>()
+            .one(db)
+            .await?
+            .and_then(|r| r.package_blob)
             .ok_or_else(|| WidgetModuleError::NotFound(format!("{id}: no blob")))?;
 
         let is_zip = blob.starts_with(b"PK\x03\x04");
-        let package = if is_zip {
-            UnpackedPackage::from_zip(&blob)?
-        } else {
-            UnpackedPackage::from_single_file(&row.entry_path, blob)
-        };
-
-        // For zip collections, asset requests are resolved relative to the
-        // entry's folder inside the zip (mirrors Builtin behavior). For single
-        // files there is no folder so we look up the requested path verbatim.
-        let lookup_path = if is_zip {
-            let folder = row
+        let (bytes, mime) = if is_zip {
+            // For zip collections, asset requests are resolved relative to the
+            // entry's folder inside the zip (mirrors Builtin behavior).
+            let folder = meta
                 .entry_path
                 .rsplit_once('/')
                 .map(|(d, _)| d)
                 .unwrap_or("");
-            if folder.is_empty() {
+            let lookup_path = if folder.is_empty() {
                 requested.to_string()
             } else {
                 format!("{folder}/{requested}")
-            }
+            };
+            let mime = mime_for(&lookup_path);
+            let requested_owned = requested.to_string();
+            let extracted = tokio::task::spawn_blocking(move || {
+                UnpackedPackage::extract_single_from_zip(&blob, &lookup_path)
+            })
+            .await
+            .map_err(|e| {
+                WidgetModuleError::ManifestExtraction(format!("zip extraction task failed: {e}"))
+            })??
+            .ok_or(WidgetModuleError::AssetNotFound(requested_owned))?;
+            (Bytes::from(extracted), mime)
         } else {
-            requested.to_string()
+            // For single files there is no folder so we match the requested path verbatim.
+            let normalised_req = requested.trim_start_matches('/');
+            let normalised_entry = meta.entry_path.trim_start_matches('/');
+            if normalised_req != normalised_entry {
+                return Err(WidgetModuleError::AssetNotFound(requested.to_string()));
+            }
+            (Bytes::from(blob), mime_for(requested))
         };
 
-        let bytes = package
-            .get(&lookup_path)
-            .ok_or_else(|| WidgetModuleError::AssetNotFound(requested.to_string()))?
-            .to_vec();
-        let mime = mime_for(&lookup_path);
-        Ok(ServedAsset {
-            bytes: Bytes::from(bytes),
-            mime,
-            version,
-            code_sha256,
+        if let Some(cache) = cache {
+            cache.insert(id, &etag, requested, bytes.clone(), mime.clone());
+        }
+
+        Ok(AssetServeResult::Asset {
+            asset: ServedAsset {
+                bytes,
+                mime,
+                version: meta.version,
+                code_sha256: meta.code_sha256,
+            },
+            etag,
         })
     }
 
@@ -1246,5 +1516,143 @@ export default {{ id: "{id}" }};
         // Unknown extension and case-insensitivity.
         assert_eq!(mime_for("a.bin"), "application/octet-stream");
         assert_eq!(mime_for("A.JS"), "text/javascript; charset=utf-8");
+    }
+
+    #[tokio::test]
+    async fn serve_asset_conditional_returns_304_without_loading_blob() {
+        let (db, _tmp) = setup_test_db().await;
+        // Seed with `package_blob = None`: if serve_asset_conditional tried to
+        // load or unzip package_blob before checking If-None-Match, it would
+        // return NotFound("...no blob"). Returning NotModified proves the
+        // conditional check short-circuits on metadata alone.
+        seed_row(
+            &db,
+            "cond.id",
+            SourceType::Upload,
+            "index.js",
+            "{}",
+            None,
+            true,
+        )
+        .await;
+
+        let expected_etag = format_asset_etag("1.0.0", "deadbeef");
+        let mut headers = HeaderMap::new();
+        headers.insert(axum::http::header::IF_NONE_MATCH, expected_etag.parse().unwrap());
+
+        let res = WidgetModuleService::serve_asset_conditional(
+            &db,
+            None,
+            "cond.id",
+            "index.js",
+            Some(&headers),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(res, AssetServeResult::NotModified { ref etag } if etag == &expected_etag));
+
+        // Weak ETag form also matches per RFC 9110 §13.1.2.
+        let mut weak_headers = HeaderMap::new();
+        weak_headers.insert(
+            axum::http::header::IF_NONE_MATCH,
+            format!("W/{expected_etag}").parse().unwrap(),
+        );
+        let weak_res = WidgetModuleService::serve_asset_conditional(
+            &db,
+            None,
+            "cond.id",
+            "index.js",
+            Some(&weak_headers),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(weak_res, AssetServeResult::NotModified { .. }));
+
+        // Path traversal is still rejected even when If-None-Match matches.
+        let err = WidgetModuleService::serve_asset_conditional(
+            &db,
+            None,
+            "cond.id",
+            "../secret",
+            Some(&headers),
+        )
+        .await
+        .err()
+        .expect("path traversal must be rejected before 304");
+        assert!(matches!(err, WidgetModuleError::InvalidAssetPath));
+    }
+
+    #[tokio::test]
+    async fn serve_asset_conditional_uses_and_bounds_asset_cache() {
+        let (db, _tmp) = setup_test_db().await;
+        let zip = build_zip(&[
+            ("w/index.js", b"export default 'cached';"),
+            ("w/extra.bin", &vec![9u8; 32 * 1024]),
+        ]);
+        seed_row(
+            &db,
+            "cached.id",
+            SourceType::Upload,
+            "w/index.js",
+            "{}",
+            Some(zip),
+            true,
+        )
+        .await;
+
+        let cache = WidgetAssetCache::with_limits(2, 1024, 512);
+        let first = WidgetModuleService::serve_asset_conditional(
+            &db,
+            Some(&cache),
+            "cached.id",
+            "index.js",
+            None,
+        )
+        .await
+        .unwrap();
+        let AssetServeResult::Asset { asset, etag } = first else {
+            panic!("expected Asset on cold miss");
+        };
+        assert_eq!(asset.bytes.as_ref(), b"export default 'cached';");
+
+        // Clear package_blob in DB; a cache hit must still serve the cached bytes.
+        let mut active: widget_module::ActiveModel = WidgetModuleEntity::find_by_id("cached.id")
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .into();
+        active.package_blob = Set(None);
+        active.update(&db).await.unwrap();
+
+        let second = WidgetModuleService::serve_asset_conditional(
+            &db,
+            Some(&cache),
+            "cached.id",
+            "index.js",
+            None,
+        )
+        .await
+        .unwrap();
+        let AssetServeResult::Asset {
+            asset: cached_asset,
+            ..
+        } = second
+        else {
+            panic!("expected cached Asset");
+        };
+        assert_eq!(cached_asset.bytes.as_ref(), b"export default 'cached';");
+
+        // Invalidation evicts the module's cached entries.
+        cache.invalidate_module("cached.id");
+        assert!(cache.get("cached.id", &etag, "index.js").is_none());
+
+        // Entry-count eviction bound.
+        cache.insert("m1", "\"1\"", "a.js", Bytes::from_static(b"111"), "text/javascript".into());
+        cache.insert("m2", "\"1\"", "a.js", Bytes::from_static(b"222"), "text/javascript".into());
+        cache.insert("m3", "\"1\"", "a.js", Bytes::from_static(b"333"), "text/javascript".into());
+        assert!(cache.get("m1", "\"1\"", "a.js").is_none());
+        assert!(cache.get("m2", "\"1\"", "a.js").is_some());
+        assert!(cache.get("m3", "\"1\"", "a.js").is_some());
     }
 }
