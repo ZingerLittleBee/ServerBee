@@ -412,6 +412,7 @@ impl ServerOnboarding {
             .await?;
 
         tx.commit().await.map_err(AppError::from)?;
+        crate::service::auth::AuthService::invalidate_agent_token_cache(server_id.as_str());
         self.authority
             .broadcast_authority_state(server_id.as_str(), AuthorityStatus::Claimed, None);
 

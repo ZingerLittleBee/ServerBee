@@ -210,18 +210,21 @@ impl FirewallService {
         );
     }
 
-    /// List all `block_list` rows that cover `server_id`, oldest first so the
-    /// agent applies them in stable order.
-    pub async fn list_for_server(
-        &self,
-        server_id: &str,
-    ) -> Result<Vec<serverbee_common::firewall::BlockEntry>, AppError> {
+    /// List all `block_list` rows ordered oldest first.
+    pub async fn list_all_blocks(&self) -> Result<Vec<block_list::Model>, AppError> {
         use sea_orm::{EntityTrait, QueryOrder};
 
-        let rows = block_list::Entity::find()
+        Ok(block_list::Entity::find()
             .order_by_asc(block_list::Column::CreatedAt)
             .all(&self.db)
-            .await?;
+            .await?)
+    }
+
+    /// Filter a pre-loaded snapshot of `block_list` rows to those covering `server_id`.
+    pub fn filter_blocks_for_server(
+        rows: &[block_list::Model],
+        server_id: &str,
+    ) -> Vec<serverbee_common::firewall::BlockEntry> {
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
             if crate::service::alert::rule_covers_server(
@@ -230,18 +233,29 @@ impl FirewallService {
                 server_id,
             ) {
                 out.push(serverbee_common::firewall::BlockEntry {
-                    id: row.id,
-                    target: row.target,
+                    id: row.id.clone(),
+                    target: row.target.clone(),
                     family: row.family as u8,
                 });
             }
         }
-        Ok(out)
+        out
+    }
+
+    /// List all `block_list` rows that cover `server_id`, oldest first so the
+    /// agent applies them in stable order.
+    pub async fn list_for_server(
+        &self,
+        server_id: &str,
+    ) -> Result<Vec<serverbee_common::firewall::BlockEntry>, AppError> {
+        let rows = self.list_all_blocks().await?;
+        Ok(Self::filter_blocks_for_server(&rows, server_id))
     }
 
     /// Push a `BlocklistAdd` to every covered, online, capability-allowed
     /// agent whose negotiated protocol is high enough to understand firewall
-    /// messages.
+    /// messages. Uses non-blocking fan-out with a short concurrent fallback so
+    /// one stalled/blackholed agent never blocks healthy agents or HTTP APIs.
     pub async fn push_add_to_covered_agents(
         &self,
         row: &block_list::Model,
@@ -257,6 +271,7 @@ impl FirewallService {
             family: row.family as u8,
         };
 
+        let mut targets = Vec::new();
         for (server_id, protocol_version) in agent_manager.online_agents() {
             if !crate::service::alert::rule_covers_server(
                 &row.cover_type,
@@ -274,18 +289,21 @@ impl FirewallService {
             if protocol_version < FIREWALL_MIN_PROTOCOL {
                 continue;
             }
-            if let Some(tx) = agent_manager.get_sender(&server_id) {
-                let _ = tx
-                    .send(ServerMessage::BlocklistAdd {
-                        entry: entry.clone(),
-                    })
-                    .await;
-            }
+            targets.push((
+                server_id,
+                ServerMessage::BlocklistAdd {
+                    entry: entry.clone(),
+                },
+            ));
         }
+
+        agent_manager
+            .fanout_bounded_or_disconnect(targets, std::time::Duration::from_millis(250))
+            .await;
     }
 
     /// Push a `BlocklistRemove` to every covered, online, capability-allowed
-    /// agent on a high-enough protocol version.
+    /// agent on a high-enough protocol version without head-of-line blocking.
     pub async fn push_remove_to_covered_agents(
         &self,
         row: &block_list::Model,
@@ -295,6 +313,7 @@ impl FirewallService {
         use serverbee_common::firewall::FIREWALL_MIN_PROTOCOL;
         use serverbee_common::protocol::ServerMessage;
 
+        let mut targets = Vec::new();
         for (server_id, protocol_version) in agent_manager.online_agents() {
             if !crate::service::alert::rule_covers_server(
                 &row.cover_type,
@@ -312,12 +331,15 @@ impl FirewallService {
             if protocol_version < FIREWALL_MIN_PROTOCOL {
                 continue;
             }
-            if let Some(tx) = agent_manager.get_sender(&server_id) {
-                let _ = tx
-                    .send(ServerMessage::BlocklistRemove { id: row.id.clone() })
-                    .await;
-            }
+            targets.push((
+                server_id,
+                ServerMessage::BlocklistRemove { id: row.id.clone() },
+            ));
         }
+
+        agent_manager
+            .fanout_bounded_or_disconnect(targets, std::time::Duration::from_millis(250))
+            .await;
     }
 
     /// Send the complete set of covering block entries to a single agent.
@@ -328,11 +350,13 @@ impl FirewallService {
         agent_manager: &crate::service::agent_manager::AgentManager,
     ) -> Result<(), AppError> {
         let entries = self.list_for_server(server_id).await?;
-        if let Some(tx) = agent_manager.get_sender(server_id) {
-            let _ = tx
-                .send(serverbee_common::protocol::ServerMessage::BlocklistSync { entries })
-                .await;
-        }
+        agent_manager
+            .send_bounded_or_disconnect(
+                server_id,
+                serverbee_common::protocol::ServerMessage::BlocklistSync { entries },
+                std::time::Duration::from_millis(250),
+            )
+            .await;
         Ok(())
     }
 
@@ -347,11 +371,13 @@ impl FirewallService {
         server_id: &str,
         agent_manager: &crate::service::agent_manager::AgentManager,
     ) {
-        if let Some(tx) = agent_manager.get_sender(server_id) {
-            let _ = tx
-                .send(serverbee_common::protocol::ServerMessage::BlocklistReset)
-                .await;
-        }
+        agent_manager
+            .send_bounded_or_disconnect(
+                server_id,
+                serverbee_common::protocol::ServerMessage::BlocklistReset,
+                std::time::Duration::from_millis(250),
+            )
+            .await;
     }
 
     /// Update `apply_state`, write an audit row, and fan out a
@@ -1507,5 +1533,73 @@ mod tests {
         assert!(!map.contains_key(&("b1".into(), "s1".into())));
         assert!(map.contains_key(&("b2".into(), "s1".into())));
         assert!(map.contains_key(&("b3".into(), "s1".into())));
+    }
+
+    #[tokio::test]
+    async fn push_add_does_not_hol_block_healthy_agents_when_one_agent_is_stalled() {
+        use serverbee_common::constants::CAP_FIREWALL_BLOCK;
+        use serverbee_common::firewall::FIREWALL_MIN_PROTOCOL;
+        use serverbee_common::protocol::ServerMessage;
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+        let (db, _tmp) = crate::test_utils::setup_test_db().await;
+        let (btx, _) = tokio::sync::broadcast::channel(16);
+        let svc = FirewallService::new(db, Arc::new(AppConfig::default()), btx.clone());
+        let mgr = crate::service::agent_manager::AgentManager::new(btx);
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 12345);
+
+        // Stalled agent: full 1-slot channel.
+        let (stalled_tx, _stalled_rx) = tokio::sync::mpsc::channel(1);
+        let (stalled_shutdown_tx, stalled_shutdown_rx) = tokio::sync::watch::channel(false);
+        stalled_tx.try_send(ServerMessage::Ping).unwrap();
+        mgr.add_connection_with_shutdown(
+            "srv-stalled".into(),
+            "Stalled".into(),
+            stalled_tx,
+            addr,
+            stalled_shutdown_tx,
+        );
+        mgr.update_agent_local_capabilities("srv-stalled", CAP_FIREWALL_BLOCK);
+        mgr.set_protocol_version("srv-stalled", FIREWALL_MIN_PROTOCOL);
+
+        // Healthy agent.
+        let (healthy_tx, mut healthy_rx) = tokio::sync::mpsc::channel(4);
+        mgr.add_connection("srv-healthy".into(), "Healthy".into(), healthy_tx, addr);
+        mgr.update_agent_local_capabilities("srv-healthy", CAP_FIREWALL_BLOCK);
+        mgr.set_protocol_version("srv-healthy", FIREWALL_MIN_PROTOCOL);
+
+        let now = Utc::now();
+        let row = block_list::Model {
+            id: "blk-hol-1".into(),
+            target: "198.51.100.77/32".into(),
+            family: 4,
+            cover_type: "all".into(),
+            server_ids_json: Some("[]".into()),
+            origin: "manual".into(),
+            comment: None,
+            origin_rule_id: None,
+            origin_event_id: None,
+            created_by: Some("admin".into()),
+            created_at: now,
+        };
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            svc.push_add_to_covered_agents(&row, &mgr),
+        )
+        .await
+        .expect("push_add_to_covered_agents must not hang on stalled agent");
+
+        assert!(
+            matches!(
+                healthy_rx.try_recv(),
+                Ok(ServerMessage::BlocklistAdd { ref entry }) if entry.id == "blk-hol-1"
+            ),
+            "healthy agent must receive BlocklistAdd"
+        );
+        assert!(
+            *stalled_shutdown_rx.borrow(),
+            "stalled agent must be cancelled after bounded send timeout"
+        );
     }
 }

@@ -21,6 +21,9 @@ use crate::error::AppError;
 
 const API_KEY_CACHE_TTL: Duration = Duration::from_secs(60);
 const API_KEY_CACHE_MAX_ENTRIES: usize = 1024;
+const AGENT_TOKEN_CACHE_POSITIVE_TTL: Duration = Duration::from_secs(3600);
+const AGENT_TOKEN_CACHE_NEGATIVE_TTL: Duration = Duration::from_secs(60);
+const AGENT_TOKEN_CACHE_MAX_ENTRIES: usize = 4096;
 const API_KEY_LAST_USED_DEBOUNCE_SECS: i64 = 60;
 const WEB_SESSION_EXTEND_MIN_ELAPSED_SECS: i64 = 300;
 const MOBILE_LAST_USED_DEBOUNCE_SECS: i64 = 60;
@@ -60,12 +63,29 @@ fn argon2_semaphore() -> &'static Arc<Semaphore> {
     })
 }
 
-pub(crate) async fn run_argon2_blocking<T, F>(f: F) -> Result<T, AppError>
+/// Separate Argon2 concurrency cap for cold-start agent token verification so
+/// an agent reconnect storm cannot queue behind or starve interactive admin
+/// logins on `argon2_semaphore()`.
+fn agent_argon2_semaphore() -> &'static Arc<Semaphore> {
+    static SEM: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    SEM.get_or_init(|| {
+        let permits = std::thread::available_parallelism()
+            .map(|n| n.get().saturating_sub(1))
+            .unwrap_or(1)
+            .clamp(1, 4);
+        Arc::new(Semaphore::new(permits))
+    })
+}
+
+async fn run_argon2_blocking_with_semaphore<T, F>(
+    semaphore: &'static Arc<Semaphore>,
+    f: F,
+) -> Result<T, AppError>
 where
     T: Send + 'static,
     F: FnOnce() -> Result<T, AppError> + Send + 'static,
 {
-    let permit = Arc::clone(argon2_semaphore())
+    let permit = Arc::clone(semaphore)
         .acquire_owned()
         .await
         .map_err(|e| AppError::Internal(format!("Argon2 semaphore closed: {e}")))?;
@@ -77,10 +97,61 @@ where
     .map_err(|e| AppError::Internal(format!("Argon2 worker failed: {e}")))?
 }
 
+pub(crate) async fn run_argon2_blocking<T, F>(f: F) -> Result<T, AppError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, AppError> + Send + 'static,
+{
+    run_argon2_blocking_with_semaphore(argon2_semaphore(), f).await
+}
+
+async fn run_agent_argon2_blocking<T, F>(f: F) -> Result<T, AppError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, AppError> + Send + 'static,
+{
+    run_argon2_blocking_with_semaphore(agent_argon2_semaphore(), f).await
+}
+
+/// SHA-256 digest wrapper compared in constant time so raw tokens are never
+/// stored in RAM and cache key equality never leaks timing information.
+#[derive(Clone, Copy)]
+struct ConstantTimeDigest([u8; 32]);
+
+impl ConstantTimeDigest {
+    fn of(secret: &str) -> Self {
+        Self(Sha256::digest(secret.as_bytes()).into())
+    }
+}
+
+impl std::hash::Hash for ConstantTimeDigest {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+    }
+}
+
+impl PartialEq for ConstantTimeDigest {
+    fn eq(&self, other: &Self) -> bool {
+        let mut diff = 0u8;
+        for (a, b) in self.0.iter().zip(other.0.iter()) {
+            diff |= a ^ b;
+        }
+        diff == 0
+    }
+}
+
+impl Eq for ConstantTimeDigest {}
+
 type ApiKeyCacheKey = (String, String, [u8; 32]);
+type AgentTokenCacheKey = (String, String, ConstantTimeDigest);
 
 fn api_key_verify_cache() -> &'static DashMap<ApiKeyCacheKey, (bool, Instant)> {
     static CACHE: OnceLock<DashMap<ApiKeyCacheKey, (bool, Instant)>> = OnceLock::new();
+    CACHE.get_or_init(DashMap::new)
+}
+
+fn agent_token_verify_cache() -> &'static DashMap<AgentTokenCacheKey, (bool, Instant)> {
+    static CACHE: OnceLock<DashMap<AgentTokenCacheKey, (bool, Instant)>> = OnceLock::new();
     CACHE.get_or_init(DashMap::new)
 }
 
@@ -471,6 +542,110 @@ impl AuthService {
         Ok(None)
     }
 
+    async fn verify_agent_token_argon2_async(
+        token: &str,
+        hash: &str,
+    ) -> Result<bool, AppError> {
+        let token = token.to_string();
+        let hash = hash.to_string();
+        run_agent_argon2_blocking(move || Self::verify_password(&token, &hash)).await
+    }
+
+    async fn verify_agent_token_cached(
+        server_id: &str,
+        token_hash: &str,
+        raw_token: &str,
+    ) -> Result<bool, AppError> {
+        let cache_key = (
+            server_id.to_string(),
+            token_hash.to_string(),
+            ConstantTimeDigest::of(raw_token),
+        );
+        let cache = agent_token_verify_cache();
+        let now = Instant::now();
+
+        if let Some(entry) = cache.get(&cache_key) {
+            let (verified, expires_at) = *entry.value();
+            if now < expires_at {
+                return Ok(verified);
+            }
+            drop(entry);
+            cache.remove(&cache_key);
+        }
+
+        let verified = Self::verify_agent_token_argon2_async(raw_token, token_hash).await?;
+        let now = Instant::now();
+        Self::evict_agent_token_cache_if_full(cache, now);
+        let ttl = if verified {
+            AGENT_TOKEN_CACHE_POSITIVE_TTL
+        } else {
+            AGENT_TOKEN_CACHE_NEGATIVE_TTL
+        };
+        cache.insert(cache_key, (verified, now + ttl));
+        Ok(verified)
+    }
+
+    fn evict_agent_token_cache_if_full(
+        cache: &DashMap<AgentTokenCacheKey, (bool, Instant)>,
+        now: Instant,
+    ) {
+        if cache.len() >= AGENT_TOKEN_CACHE_MAX_ENTRIES {
+            cache.retain(|_, (_, exp)| *exp > now);
+            if cache.len() >= AGENT_TOKEN_CACHE_MAX_ENTRIES {
+                cache.retain(|_, (ok, _)| *ok);
+            }
+            if cache.len() >= AGENT_TOKEN_CACHE_MAX_ENTRIES {
+                cache.clear();
+            }
+        }
+    }
+
+    /// Pre-warm the agent token verification cache immediately after a freshly
+    /// hashed run token commits so the agent's immediate WS connect avoids a
+    /// duplicate Argon2id run.
+    pub(crate) fn cache_verified_agent_token(
+        server_id: &str,
+        token_hash: &str,
+        raw_token: &str,
+    ) {
+        let cache = agent_token_verify_cache();
+        let now = Instant::now();
+        Self::evict_agent_token_cache_if_full(cache, now);
+        cache.insert(
+            (
+                server_id.to_string(),
+                token_hash.to_string(),
+                ConstantTimeDigest::of(raw_token),
+            ),
+            (true, now + AGENT_TOKEN_CACHE_POSITIVE_TTL),
+        );
+    }
+
+    /// Invalidate all cached agent token verifications for `server_id`.
+    /// Must be called whenever an agent token is rotated, re-enrolled,
+    /// revoked, or the server is deleted.
+    pub fn invalidate_agent_token_cache(server_id: &str) {
+        agent_token_verify_cache().retain(|(cached_id, _, _), _| cached_id != server_id);
+    }
+
+    /// Invalidate all cached agent token verifications for a batch of server IDs.
+    pub fn invalidate_agent_token_cache_many(server_ids: &[String]) {
+        if server_ids.is_empty() {
+            return;
+        }
+        let ids: std::collections::HashSet<&str> =
+            server_ids.iter().map(String::as_str).collect();
+        agent_token_verify_cache()
+            .retain(|(cached_id, _, _), _| !ids.contains(cached_id.as_str()));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn agent_token_cache_has_server(server_id: &str) -> bool {
+        agent_token_verify_cache()
+            .iter()
+            .any(|entry| entry.key().0 == server_id)
+    }
+
     pub async fn validate_agent_token(
         db: &DatabaseConnection,
         token: &str,
@@ -491,7 +666,7 @@ impl AuthService {
             let Some(hash) = candidate.token_hash.as_deref() else {
                 continue;
             };
-            if Self::verify_password_async(token, hash).await? {
+            if Self::verify_agent_token_cached(&candidate.id, hash, token).await? {
                 return Ok(Some(candidate));
             }
         }
@@ -1746,6 +1921,59 @@ mod tests {
             .await
             .expect("validate should not error");
         assert!(wrong.is_none(), "a wrong token body must not validate");
+    }
+
+    #[tokio::test]
+    async fn test_agent_token_cache_hit_and_invalidation() {
+        let (db, _tmp) = setup_test_db().await;
+        use serverbee_common::constants::CAP_DEFAULT;
+
+        let token = "cachehit-this-is-a-cached-agent-token-0123456789";
+        let token_hash = AuthService::hash_password(token).expect("hash token");
+        let now = Utc::now();
+        let sid = Uuid::new_v4().to_string();
+        server::ActiveModel {
+            id: Set(sid.clone()),
+            token_hash: Set(Some(token_hash)),
+            token_prefix: Set(Some(token[..8].to_string())),
+            name: Set("cached-srv".into()),
+            weight: Set(0),
+            hidden: Set(false),
+            capabilities: Set(CAP_DEFAULT as i32),
+            protocol_version: Set(1),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .expect("seed server");
+
+        assert!(!AuthService::agent_token_cache_has_server(&sid));
+
+        let first = AuthService::validate_agent_token(&db, token)
+            .await
+            .expect("first validate")
+            .expect("must match");
+        assert_eq!(first.id, sid);
+        assert!(
+            AuthService::agent_token_cache_has_server(&sid),
+            "successful verify must populate bounded cache"
+        );
+
+        // Second verification hits the cache and still returns the server model.
+        let second = AuthService::validate_agent_token(&db, token)
+            .await
+            .expect("second validate")
+            .expect("cached match");
+        assert_eq!(second.id, sid);
+
+        // Explicit invalidation evicts all cached entries for that server_id.
+        AuthService::invalidate_agent_token_cache(&sid);
+        assert!(
+            !AuthService::agent_token_cache_has_server(&sid),
+            "invalidation must immediately evict cached entries for server_id"
+        );
     }
 
     // ── 2FA enable / disable / has + not-found paths ──────────────────────────

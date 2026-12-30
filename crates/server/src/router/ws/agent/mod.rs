@@ -122,6 +122,15 @@ async fn agent_ws_handler(
         .on_upgrade(move |socket| handle_agent_ws(socket, state, pending, addr))
 }
 
+const AGENT_WS_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+const AGENT_WS_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+const AGENT_WS_PING_INTERVAL: Duration = Duration::from_secs(30);
+const AGENT_WS_READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+async fn wait_for_shutdown(rx: &mut tokio::sync::watch::Receiver<bool>) {
+    let _ = rx.wait_for(|&closed| closed).await;
+}
+
 async fn handle_agent_ws(
     socket: WebSocket,
     state: Arc<AppState>,
@@ -132,17 +141,25 @@ async fn handle_agent_ws(
 
     // Create mpsc channel for outgoing messages to this agent (buffer 64)
     let (tx, mut rx) = mpsc::channel::<ServerMessage>(64);
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
 
-    let admitted = match pending.admit(NewConnection { tx, remote_addr }).await {
+    let admitted = match pending
+        .admit(NewConnection {
+            tx,
+            remote_addr,
+            shutdown_tx: Some(shutdown_tx.clone()),
+        })
+        .await
+    {
         Ok(admitted) => admitted,
         Err(AdmissionError::Rejected) => {
             tracing::warn!("Agent WS admission became invalid before upgrade completed");
-            let _ = ws_sink.close().await;
+            let _ = tokio::time::timeout(AGENT_WS_CLOSE_TIMEOUT, ws_sink.close()).await;
             return;
         }
         Err(AdmissionError::Store(error)) => {
             tracing::error!("Failed to finalize Agent WS admission: {error}");
-            let _ = ws_sink.close().await;
+            let _ = tokio::time::timeout(AGENT_WS_CLOSE_TIMEOUT, ws_sink.close()).await;
             return;
         }
     };
@@ -182,18 +199,28 @@ async fn handle_agent_ws(
 
     // Spawn a task to forward mpsc messages to WebSocket + send periodic Pings
     let sid_write = server_id.clone();
+    let write_shutdown_tx = shutdown_tx.clone();
+    let mut write_shutdown_rx = shutdown_rx.clone();
     let write_task = tokio::spawn(async move {
-        let mut ping_interval = tokio::time::interval(Duration::from_secs(30));
+        let mut ping_interval = tokio::time::interval(AGENT_WS_PING_INTERVAL);
         // Skip the first immediate tick
         ping_interval.tick().await;
+        let mut clean_shutdown = true;
 
         loop {
             tokio::select! {
+                biased;
+                _ = wait_for_shutdown(&mut write_shutdown_rx) => {
+                    clean_shutdown = false;
+                    break;
+                }
                 msg = rx.recv() => {
                     match msg {
                         Some(server_msg) => {
                             if let Err(e) = send_server_message(&mut ws_sink, &server_msg).await {
                                 tracing::warn!("Failed to send message to agent {sid_write}: {e}");
+                                clean_shutdown = false;
+                                let _ = write_shutdown_tx.send(true);
                                 break;
                             }
                         }
@@ -204,22 +231,50 @@ async fn handle_agent_ws(
                     }
                 }
                 _ = ping_interval.tick() => {
-                    if let Err(e) = ws_sink.send(Message::Ping(vec![].into())).await {
+                    if let Err(e) = send_ws_frame(&mut ws_sink, Message::Ping(vec![].into())).await {
                         tracing::warn!("Failed to send ping to agent {sid_write}: {e}");
+                        clean_shutdown = false;
+                        let _ = write_shutdown_tx.send(true);
                         break;
                     }
                 }
             }
         }
 
-        // Try to close the WebSocket gracefully
-        let _ = ws_sink.close().await;
+        // Only attempt a bounded graceful close when the socket is not already
+        // stalled/cancelled; otherwise drop `ws_sink` immediately so the FD closes.
+        if clean_shutdown {
+            let _ = tokio::time::timeout(AGENT_WS_CLOSE_TIMEOUT, ws_sink.close()).await;
+        }
     });
 
-    // Read loop
+    // Read loop with shutdown cancellation and server-side liveness deadline
     let sid_read = server_id.clone();
     let state_read = state.clone();
-    while let Some(result) = ws_stream.next().await {
+    loop {
+        let read_deadline = tokio::time::sleep(AGENT_WS_READ_TIMEOUT);
+        tokio::pin!(read_deadline);
+        let result = tokio::select! {
+            biased;
+            _ = wait_for_shutdown(&mut shutdown_rx) => {
+                tracing::info!(
+                    "Agent {sid_read} socket cancelled (connection_id={connection_id})"
+                );
+                break;
+            }
+            _ = &mut read_deadline => {
+                tracing::warn!(
+                    "Agent {sid_read} read liveness timeout after {}s (connection_id={connection_id})",
+                    AGENT_WS_READ_TIMEOUT.as_secs()
+                );
+                break;
+            }
+            next = ws_stream.next() => match next {
+                Some(res) => res,
+                None => break,
+            },
+        };
+
         match result {
             Ok(Message::Text(text)) => match serde_json::from_str::<AgentMessage>(&text) {
                 Ok(agent_msg) => {
@@ -269,7 +324,8 @@ async fn handle_agent_ws(
         }
     }
 
-    // Cleanup: remove from AgentManager and abort write task
+    // Signal cancellation and ensure write_task drops ws_sink so the TCP FD closes immediately.
+    let _ = shutdown_tx.send(true);
     let server_lock = state.agent_manager.server_lifecycle_lock(&server_id);
     let _guard = server_lock.lock().await;
     if state
@@ -279,6 +335,7 @@ async fn handle_agent_ws(
         crate::service::agent_manager::cleanup_disconnected_docker_state(&state, &server_id).await;
     }
     write_task.abort();
+    let _ = write_task.await;
     tracing::info!("Agent {server_id} disconnected");
 }
 
@@ -660,12 +717,26 @@ async fn handle_agent_message(state: &Arc<AppState>, server_id: &str, msg: Agent
     true
 }
 
+async fn send_ws_frame(
+    sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    msg: Message,
+) -> Result<(), axum::Error> {
+    tokio::time::timeout(AGENT_WS_WRITE_TIMEOUT, sink.send(msg))
+        .await
+        .map_err(|_| {
+            axum::Error::new(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "agent ws send timeout",
+            ))
+        })?
+}
+
 async fn send_server_message(
     sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
     msg: &ServerMessage,
 ) -> Result<(), axum::Error> {
     let text = serde_json::to_string(msg).map_err(axum::Error::new)?;
-    sink.send(Message::Text(text.into())).await
+    send_ws_frame(sink, Message::Text(text.into())).await
 }
 
 #[cfg(test)]

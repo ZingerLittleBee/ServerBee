@@ -299,6 +299,7 @@ impl ServerService {
         }
         Self::delete_server_scoped_rows(&txn, &ids).await?;
         txn.commit().await?;
+        crate::service::auth::AuthService::invalidate_agent_token_cache(id);
         Ok(())
     }
 
@@ -314,6 +315,7 @@ impl ServerService {
             .await?;
         Self::delete_server_scoped_rows(&txn, ids).await?;
         txn.commit().await?;
+        crate::service::auth::AuthService::invalidate_agent_token_cache_many(ids);
         Ok(result.rows_affected)
     }
 

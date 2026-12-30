@@ -276,10 +276,33 @@ async fn test_docker_containers_unsolicited_updates_cache_and_broadcasts() {
     login_admin(&client, &base_url).await;
     let api_key = create_api_key(&client, &base_url, "d2-docker-containers-key").await;
 
-    let mut browser_ws = connect_browser_ws(&base_url, &api_key).await;
+    let mut subscribed_browser_ws = connect_browser_ws(&base_url, &api_key).await;
+    let mut unsubscribed_browser_ws = connect_browser_ws(&base_url, &api_key).await;
 
-    let (server_id, mut sink, _reader) =
+    let (server_id, mut sink, mut reader) =
         bring_up_docker_agent(&client, &base_url, CAP_DEFAULT | CAP_DOCKER).await;
+
+    // Subscribe ONLY `subscribed_browser_ws` to Docker updates for `server_id`.
+    subscribed_browser_ws
+        .send(tungstenite::Message::Text(
+            json!({ "type": "docker_subscribe", "server_id": server_id })
+                .to_string()
+                .into(),
+        ))
+        .await
+        .expect("send docker_subscribe");
+
+    // Wait until the agent sees docker_start_stats (confirming viewer registration).
+    let start_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    while tokio::time::Instant::now() < start_deadline {
+        if let Ok(Some(Ok(tungstenite::Message::Text(txt)))) =
+            tokio::time::timeout(std::time::Duration::from_millis(200), reader.next()).await
+            && let Ok(v) = serde_json::from_str::<Value>(&txt)
+            && v["type"] == "docker_start_stats"
+        {
+            break;
+        }
+    }
 
     send_agent_frame(
         &mut sink,
@@ -305,8 +328,8 @@ async fn test_docker_containers_unsolicited_updates_cache_and_broadcasts() {
     )
     .await;
 
-    // (a) The browser sees a docker_update carrying the new container.
-    let frame = wait_for_browser(&mut browser_ws, |m| {
+    // (a) The subscribed browser sees a docker_update carrying the new container.
+    let frame = wait_for_browser(&mut subscribed_browser_ws, |m| {
         m["type"] == "docker_update"
             && m["server_id"] == server_id
             && m["containers"]
@@ -316,8 +339,58 @@ async fn test_docker_containers_unsolicited_updates_cache_and_broadcasts() {
     .await;
     assert!(
         frame.is_some(),
-        "unsolicited docker_containers should broadcast a docker_update"
+        "subscribed docker viewer should receive docker_update on docker_containers"
     );
+
+    // Also emit docker_stats and verify subscribed receives it while unsubscribed receives 0.
+    send_agent_frame(
+        &mut sink,
+        json!({
+            "type": "docker_stats",
+            "stats": [{
+                "id": "c0ffee123456",
+                "name": "web",
+                "cpu_percent": 3.5,
+                "memory_usage": 1024,
+                "memory_limit": 2048,
+                "memory_percent": 50.0,
+                "network_rx": 10,
+                "network_tx": 20,
+                "block_read": 0,
+                "block_write": 0
+            }]
+        }),
+    )
+    .await;
+    let stats_frame = wait_for_browser(&mut subscribed_browser_ws, |m| {
+        m["type"] == "docker_update"
+            && m["server_id"] == server_id
+            && m["stats"]
+                .as_array()
+                .is_some_and(|s| s.iter().any(|x| x["id"] == "c0ffee123456"))
+    })
+    .await;
+    assert!(
+        stats_frame.is_some(),
+        "subscribed docker viewer should receive docker_update on docker_stats"
+    );
+
+    // Unsubscribed browser must receive ZERO docker_update frames.
+    let unsub_deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(400);
+    while tokio::time::Instant::now() < unsub_deadline {
+        let remaining = unsub_deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(remaining, unsubscribed_browser_ws.next()).await {
+            Ok(Some(Ok(tungstenite::Message::Text(txt)))) => {
+                if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                    assert_ne!(
+                        v["type"], "docker_update",
+                        "unsubscribed browser must not receive docker_update frames: {v}"
+                    );
+                }
+            }
+            _ => break,
+        }
+    }
 
     // (b) The cache read reflects the new container.
     let mut found = false;
@@ -341,7 +414,8 @@ async fn test_docker_containers_unsolicited_updates_cache_and_broadcasts() {
     assert!(found, "docker_containers cache should be queryable via GET");
 
     let _ = sink.close().await;
-    let _ = browser_ws.close(None).await;
+    let _ = subscribed_browser_ws.close(None).await;
+    let _ = unsubscribed_browser_ws.close(None).await;
 }
 
 // ===========================================================================
