@@ -73,9 +73,97 @@ pub(super) async fn adopt_legacy_occurrence(
     Ok(adopted)
 }
 
+/// Fast-path classification from a read-only server & alert-state snapshot so
+/// non-due servers with no active `renewal:%` state never take `admission_lock`
+/// or open a SQLite write transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PreFilterDecision {
+    /// Legacy server (`occurrence_id` absent) with no unresolved `renewal:%` state to recover.
+    LegacyFallback,
+    /// Server is outside the reminder window with no unresolved `renewal:%` state to resolve.
+    Silent,
+    /// Must take `admission_lock` and writer transaction to advance/admit/resolve.
+    NeedsLocked,
+}
+
+pub(super) fn prefilter_from_snapshot(
+    model: &crate::entity::server::Model,
+    items: &[AlertRuleItem],
+    other_conditions: bool,
+    has_unresolved_renewal_state: bool,
+    now: DateTime<Utc>,
+) -> PreFilterDecision {
+    let renewal = RenewalState::from_server(model);
+    if renewal.enabled
+        && (model.expired_at.is_none_or(|exp| exp < now)
+            || !matches!(
+                model.billing_cycle.as_deref(),
+                Some("monthly" | "quarterly" | "yearly")
+            ))
+    {
+        return PreFilterDecision::NeedsLocked;
+    }
+    if renewal.occurrence_id.is_none() {
+        if model.expired_at.is_none() && has_unresolved_renewal_state {
+            return PreFilterDecision::NeedsLocked;
+        }
+        return PreFilterDecision::LegacyFallback;
+    }
+    if has_unresolved_renewal_state {
+        return PreFilterDecision::NeedsLocked;
+    }
+    if !other_conditions {
+        return PreFilterDecision::Silent;
+    }
+    for item in items.iter().filter(|item| item.rule_type == "expiration") {
+        let today = renewal::selected_date(Some(now), &renewal.billing_timezone);
+        let exp_date = renewal::selected_date(model.expired_at, &renewal.billing_timezone);
+        if model.expired_at.is_some() && (today.is_none() || exp_date.is_none()) {
+            return PreFilterDecision::NeedsLocked;
+        }
+        let within_window = exp_date.zip(today).is_some_and(|(date, today)| {
+            (date - today).num_days() <= i64::from(item.duration.unwrap_or(7))
+        });
+        if !within_window {
+            return PreFilterDecision::Silent;
+        }
+    }
+    PreFilterDecision::NeedsLocked
+}
+
 /// Internal Server admission boundary; public visibility supports real-database integration checks.
 #[doc(hidden)]
 pub async fn evaluate(
+    db: &DatabaseConnection,
+    manager: &AlertStateManager,
+    rule: &alert_rule::Model,
+    server_id: &str,
+    items: &[AlertRuleItem],
+    other_conditions: bool,
+    now: DateTime<Utc>,
+) -> Result<Option<Outcome>, AppError> {
+    // Read-only pre-filter before taking admission_lock or opening a write txn.
+    let snapshot = crate::entity::server::Entity::find_by_id(server_id)
+        .one(db)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Server not found".into()))?;
+    let has_unresolved = alert_state::Entity::find()
+        .filter(alert_state::Column::RuleId.eq(&rule.id))
+        .filter(alert_state::Column::ServerId.eq(server_id))
+        .filter(alert_state::Column::EventKey.like("renewal:%"))
+        .filter(alert_state::Column::Resolved.eq(false))
+        .one(db)
+        .await?
+        .is_some();
+    match prefilter_from_snapshot(&snapshot, items, other_conditions, has_unresolved, now) {
+        PreFilterDecision::LegacyFallback => return Ok(None),
+        PreFilterDecision::Silent => return Ok(Some(Outcome::Silent)),
+        PreFilterDecision::NeedsLocked => {}
+    }
+    evaluate_locked(db, manager, rule, server_id, items, other_conditions, now).await
+}
+
+pub(super) async fn evaluate_locked(
     db: &DatabaseConnection,
     manager: &AlertStateManager,
     rule: &alert_rule::Model,

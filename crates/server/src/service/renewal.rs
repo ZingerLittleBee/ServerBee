@@ -4,7 +4,7 @@ use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
-    QueryFilter, Set, TransactionTrait,
+    QueryFilter, QuerySelect, Set, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 
@@ -411,40 +411,196 @@ pub(super) async fn advance_locked(
     Ok((active.update(tx).await?, true))
 }
 
+const ADVANCE_BATCH_SIZE: usize = 200;
+
 pub async fn advance_all(
     db: &DatabaseConnection,
     now: DateTime<Utc>,
 ) -> Result<Vec<String>, AppError> {
-    let servers = server::Entity::find().all(db).await?;
+    // Read-only pre-filter: only servers with renewal_state present can have
+    // automatic renewal enabled, and only those with expired_at < now (or a
+    // missing deadline on an enabled schedule) can advance or log validation.
+    let candidates: Vec<(String, Option<DateTime<Utc>>, Option<String>)> = server::Entity::find()
+        .select_only()
+        .column(server::Column::Id)
+        .column(server::Column::ExpiredAt)
+        .column(server::Column::RenewalState)
+        .filter(server::Column::RenewalState.is_not_null())
+        .into_tuple()
+        .all(db)
+        .await?;
+
+    let due_ids: Vec<String> = candidates
+        .into_iter()
+        .filter_map(|(id, expired_at, renewal_state)| {
+            let state: RenewalState = renewal_state
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok())?;
+            if !state.enabled {
+                return None;
+            }
+            if expired_at.is_some_and(|exp| exp >= now) {
+                return None;
+            }
+            Some(id)
+        })
+        .collect();
+
+    if due_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
     let mut changed = Vec::new();
-    for candidate in servers {
-        if !RenewalState::from_server(&candidate).enabled {
-            continue;
-        }
+    for chunk in due_ids.chunks(ADVANCE_BATCH_SIZE) {
         let tx = db.begin().await?;
-        let model = match load_for_update(&tx, &candidate.id).await {
-            Ok(model) => model,
-            Err(AppError::NotFound(_)) => {
-                tx.rollback().await?;
-                continue;
+        // Reserve the SQLite writer lock before reading fresh snapshots for the chunk.
+        server::Entity::update_many()
+            .col_expr(
+                server::Column::ExpiredAt,
+                sea_orm::prelude::Expr::col(server::Column::ExpiredAt).into(),
+            )
+            .filter(server::Column::Id.eq(&chunk[0]))
+            .exec(&tx)
+            .await?;
+
+        let models = server::Entity::find()
+            .filter(server::Column::Id.is_in(chunk.iter().cloned()))
+            .all(&tx)
+            .await?;
+
+        let mut chunk_changed = Vec::new();
+        for model in models {
+            let id = model.id.clone();
+            match advance_locked(&tx, model, now).await {
+                Ok((_, true)) => chunk_changed.push(id),
+                Ok((_, false)) => {}
+                Err(AppError::Validation(reason)) => {
+                    // A damaged calendar configuration fails before writing to `tx`,
+                    // so healthy schedules in the batch can still commit safely.
+                    tracing::error!(server_id = %id, %reason, "Skipping invalid renewal schedule");
+                }
+                Err(error) => {
+                    let _ = tx.rollback().await;
+                    return Err(error);
+                }
             }
-            Err(error) => return Err(error),
-        };
-        let advanced = match advance_locked(&tx, model, now).await {
-            Ok((_, advanced)) => advanced,
-            Err(AppError::Validation(reason)) => {
-                // A damaged calendar configuration cannot stop healthy schedules.
-                // Database/transaction errors still propagate to the caller.
-                tracing::error!(server_id = %candidate.id, %reason, "Skipping invalid renewal schedule");
-                tx.rollback().await?;
-                continue;
-            }
-            Err(error) => return Err(error),
-        };
-        tx.commit().await?;
-        if advanced {
-            changed.push(candidate.id);
         }
+        tx.commit().await?;
+        changed.extend(chunk_changed);
     }
     Ok(changed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_utils::setup_test_db;
+
+    async fn insert_renewal_server(
+        db: &DatabaseConnection,
+        id: &str,
+        enabled: bool,
+        billing_cycle: Option<&str>,
+        expired_at: Option<DateTime<Utc>>,
+        updated_at: DateTime<Utc>,
+    ) {
+        let state = RenewalState {
+            enabled,
+            deadline_origin: DeadlineOrigin::Confirmed,
+            anchor_day: Some(15),
+            occurrence_id: Some(format!("occ-{id}")),
+            billing_timezone: "UTC".into(),
+            confirmed_expired_at: expired_at,
+        };
+        server::ActiveModel {
+            id: Set(id.to_string()),
+            name: Set(format!("Server {id}")),
+            weight: Set(0),
+            hidden: Set(false),
+            capabilities: Set(0),
+            protocol_version: Set(1),
+            billing_cycle: Set(billing_cycle.map(str::to_string)),
+            expired_at: Set(expired_at),
+            renewal_state: Set(Some(serde_json::to_string(&state).unwrap())),
+            created_at: Set(updated_at),
+            updated_at: Set(updated_at),
+            ..Default::default()
+        }
+        .insert(db)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn advance_all_zero_due_fast_path_and_batched_due_advancement() {
+        let (db, _tmp) = setup_test_db().await;
+        let now = Utc::now();
+        let seed_ts = now - Duration::hours(2);
+
+        // 10 future servers (0 due)
+        for i in 0..10 {
+            insert_renewal_server(
+                &db,
+                &format!("future-{i}"),
+                true,
+                Some("monthly"),
+                Some(now + Duration::days(30)),
+                seed_ts,
+            )
+            .await;
+        }
+
+        let changed = advance_all(&db, now).await.unwrap();
+        assert!(changed.is_empty(), "no servers are due");
+        for i in 0..10 {
+            let row = server::Entity::find_by_id(format!("future-{i}"))
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                row.updated_at, seed_ts,
+                "unexpired rows must not be rewritten"
+            );
+        }
+
+        // Add 5 due servers + 1 damaged config (enabled with missing cycle)
+        for i in 0..5 {
+            insert_renewal_server(
+                &db,
+                &format!("due-{i}"),
+                true,
+                Some("monthly"),
+                Some(now - Duration::days(5)),
+                seed_ts,
+            )
+            .await;
+        }
+        insert_renewal_server(
+            &db,
+            "broken-cycle",
+            true,
+            None,
+            Some(now - Duration::days(5)),
+            seed_ts,
+        )
+        .await;
+
+        let mut changed = advance_all(&db, now).await.unwrap();
+        changed.sort();
+        assert_eq!(
+            changed,
+            vec!["due-0", "due-1", "due-2", "due-3", "due-4"],
+            "only valid due servers should advance; broken config must not abort batch"
+        );
+        for i in 0..5 {
+            let row = server::Entity::find_by_id(format!("due-{i}"))
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(row.expired_at.unwrap() >= now);
+            assert_eq!(row.updated_at, now);
+        }
+    }
 }

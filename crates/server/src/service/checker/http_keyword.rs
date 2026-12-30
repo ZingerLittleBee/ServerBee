@@ -211,12 +211,33 @@ pub async fn check(target: &str, config: &Value) -> CheckResult {
         Ok(c) => c,
         Err(e) => return fail(e),
     };
-    let req_timeout = Duration::from_secs(parsed.timeout_secs);
+    let total_timeout = Duration::from_secs(parsed.timeout_secs.clamp(1, 60));
+    let deadline = start + total_timeout;
 
     let mut current_url = target.to_string();
     let mut hop = 0usize;
 
     let (status_code, response_body) = loop {
+        let Some(hop_timeout) = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+        else {
+            let latency = start.elapsed().as_secs_f64() * 1000.0;
+            return CheckResult {
+                success: false,
+                latency: Some(latency),
+                detail: json!({
+                    "status_code": null,
+                    "keyword_found": null,
+                    "response_time_ms": latency,
+                }),
+                error: Some(format!(
+                    "HTTP request timed out after {}s",
+                    parsed.timeout_secs
+                )),
+            };
+        };
+
         let url = match ssrf::validate_monitor_url(&current_url) {
             Ok(u) => u,
             Err(e) => return fail(e.to_string()),
@@ -246,9 +267,9 @@ pub async fn check(target: &str, config: &Value) -> CheckResult {
                 }
                 other => return fail(format!("Unsupported HTTP method: {other}")),
             };
-            base.headers(custom_headers.clone()).timeout(req_timeout)
+            base.headers(custom_headers.clone()).timeout(hop_timeout)
         } else {
-            client.get(url.clone()).timeout(req_timeout)
+            client.get(url.clone()).timeout(hop_timeout)
         };
 
         let response = match request.send().await {
@@ -309,10 +330,30 @@ pub async fn check(target: &str, config: &Value) -> CheckResult {
 
         let status_code = status.as_u16();
 
-        // Read response body
-        let response_body = match response.text().await {
-            Ok(text) => text,
-            Err(e) => {
+        let Some(body_timeout) = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+        else {
+            let latency = start.elapsed().as_secs_f64() * 1000.0;
+            return CheckResult {
+                success: false,
+                latency: Some(latency),
+                detail: json!({
+                    "status_code": status_code,
+                    "keyword_found": null,
+                    "response_time_ms": latency,
+                }),
+                error: Some(format!(
+                    "HTTP response body timed out after {}s",
+                    parsed.timeout_secs
+                )),
+            };
+        };
+
+        // Read response body within remaining total check deadline
+        let response_body = match tokio::time::timeout(body_timeout, response.text()).await {
+            Ok(Ok(text)) => text,
+            Ok(Err(e)) => {
                 let latency = start.elapsed().as_secs_f64() * 1000.0;
                 return CheckResult {
                     success: false,
@@ -323,6 +364,22 @@ pub async fn check(target: &str, config: &Value) -> CheckResult {
                         "response_time_ms": latency,
                     }),
                     error: Some(format!("Failed to read response body: {}", e.without_url())),
+                };
+            }
+            Err(_) => {
+                let latency = start.elapsed().as_secs_f64() * 1000.0;
+                return CheckResult {
+                    success: false,
+                    latency: Some(latency),
+                    detail: json!({
+                        "status_code": status_code,
+                        "keyword_found": null,
+                        "response_time_ms": latency,
+                    }),
+                    error: Some(format!(
+                        "HTTP response body timed out after {}s",
+                        parsed.timeout_secs
+                    )),
                 };
             }
         };

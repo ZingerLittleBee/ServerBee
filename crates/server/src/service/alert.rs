@@ -779,7 +779,6 @@ impl AlertService {
                 .collect();
 
         let mut active_rules: Vec<(alert_rule::Model, Vec<AlertRuleItem>)> = Vec::new();
-        let mut needs_recent_records = false;
         for rule in rules {
             if pending_intent_rules.contains(&rule.id) {
                 continue;
@@ -793,13 +792,6 @@ impl AlertService {
             {
                 continue;
             }
-            if !needs_recent_records
-                && items
-                    .iter()
-                    .any(|item| is_threshold_rule_type(&item.rule_type))
-            {
-                needs_recent_records = true;
-            }
             active_rules.push((rule, items));
         }
 
@@ -812,33 +804,37 @@ impl AlertService {
             return Ok(Vec::new());
         }
 
-        let active_firing: HashSet<(String, String)> = alert_state::Entity::find()
+        let unresolved_states = alert_state::Entity::find()
             .filter(alert_state::Column::Resolved.eq(false))
-            .filter(alert_state::Column::EventKey.eq(""))
             .all(db)
-            .await?
-            .into_iter()
-            .map(|state| (state.rule_id, state.server_id))
-            .collect();
+            .await?;
+        let mut active_firing: HashSet<(String, String)> = HashSet::new();
+        let mut active_renewal_states: HashSet<(String, String)> = HashSet::new();
+        for state in unresolved_states {
+            if state.event_key.is_empty() {
+                active_firing.insert((state.rule_id, state.server_id));
+            } else if state.event_key.starts_with("renewal:") {
+                active_renewal_states.insert((state.rule_id, state.server_id));
+            }
+        }
 
-        let recent_records = if needs_recent_records {
-            Some(RecordService::query_recent_all(db, Duration::minutes(10)).await?)
-        } else {
-            None
-        };
+        let prefetch =
+            EvaluationPrefetch::build(db, agent_manager, &active_rules, &all_servers, now).await?;
 
         let mut changed = Vec::new();
+        let mut pending_notifications: Vec<(String, NotifyContext)> = Vec::new();
         for (rule, items) in &active_rules {
             match Self::evaluate_rule_with_context(
                 db,
-                config,
                 agent_manager,
                 state_manager,
                 rule,
                 items,
                 &all_servers,
                 &active_firing,
-                recent_records.as_ref(),
+                &active_renewal_states,
+                &prefetch,
+                &mut pending_notifications,
                 now,
             )
             .await
@@ -847,6 +843,11 @@ impl AlertService {
                 Err(e) => tracing::error!("Error evaluating alert rule '{}': {e}", rule.name),
             }
         }
+
+        if !pending_notifications.is_empty() {
+            NotificationService::send_group_batch(db, config, pending_notifications).await;
+        }
+
         Ok(changed)
     }
 
@@ -863,50 +864,57 @@ impl AlertService {
             return Ok(());
         }
         let all_servers = server::Entity::find().all(db).await?;
-        let active_firing: HashSet<(String, String)> = alert_state::Entity::find()
+        let unresolved_states = alert_state::Entity::find()
             .filter(alert_state::Column::RuleId.eq(&rule.id))
             .filter(alert_state::Column::Resolved.eq(false))
-            .filter(alert_state::Column::EventKey.eq(""))
             .all(db)
-            .await?
-            .into_iter()
-            .map(|state| (state.rule_id, state.server_id))
-            .collect();
-        let recent_records = if items
-            .iter()
-            .any(|item| is_threshold_rule_type(&item.rule_type))
-        {
-            Some(RecordService::query_recent_all(db, Duration::minutes(10)).await?)
-        } else {
-            None
-        };
+            .await?;
+        let mut active_firing: HashSet<(String, String)> = HashSet::new();
+        let mut active_renewal_states: HashSet<(String, String)> = HashSet::new();
+        for state in unresolved_states {
+            if state.event_key.is_empty() {
+                active_firing.insert((state.rule_id, state.server_id));
+            } else if state.event_key.starts_with("renewal:") {
+                active_renewal_states.insert((state.rule_id, state.server_id));
+            }
+        }
+        let now = Utc::now();
+        let active_rules = vec![(rule.clone(), items.clone())];
+        let prefetch =
+            EvaluationPrefetch::build(db, agent_manager, &active_rules, &all_servers, now).await?;
+        let mut pending_notifications = Vec::new();
         Self::evaluate_rule_with_context(
             db,
-            config,
             agent_manager,
             state_manager,
             rule,
             &items,
             &all_servers,
             &active_firing,
-            recent_records.as_ref(),
-            Utc::now(),
+            &active_renewal_states,
+            &prefetch,
+            &mut pending_notifications,
+            now,
         )
-        .await
-        .map(|_| ())
+        .await?;
+        if !pending_notifications.is_empty() {
+            NotificationService::send_group_batch(db, config, pending_notifications).await;
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
     async fn evaluate_rule_with_context(
         db: &DatabaseConnection,
-        config: &crate::config::AppConfig,
         agent_manager: &AgentManager,
         state_manager: &AlertStateManager,
         rule: &alert_rule::Model,
         items: &[AlertRuleItem],
         all_servers: &[server::Model],
         active_firing: &HashSet<(String, String)>,
-        recent_records: Option<&HashMap<String, Vec<record::Model>>>,
+        active_renewal_states: &HashSet<(String, String)>,
+        prefetch: &EvaluationPrefetch<'_>,
+        pending_notifications: &mut Vec<(String, NotifyContext)>,
         now: chrono::DateTime<Utc>,
     ) -> Result<Vec<String>, AppError> {
         if items.is_empty() {
@@ -915,41 +923,79 @@ impl AlertService {
 
         let servers = filter_covered_servers(all_servers, &rule.cover_type, &rule.server_ids_json);
 
+        let has_expiration_branch = items.iter().any(|item| item.rule_type == "expiration")
+            && !items
+                .iter()
+                .any(|item| EVENT_DRIVEN_RULE_TYPES.contains(&item.rule_type.as_str()));
+        let other_items: Vec<AlertRuleItem> = if has_expiration_branch {
+            items
+                .iter()
+                .filter(|item| item.rule_type != "expiration")
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         let mut changed = Vec::new();
         for srv in servers {
-            if items.iter().any(|item| item.rule_type == "expiration")
-                && !items
-                    .iter()
-                    .any(|item| EVENT_DRIVEN_RULE_TYPES.contains(&item.rule_type.as_str()))
-            {
-                let other: Vec<_> = items
-                    .iter()
-                    .filter(|item| item.rule_type != "expiration")
-                    .cloned()
-                    .collect();
-                let matched =
-                    Self::check_server_at(db, agent_manager, &other, &srv.id, recent_records, now)
-                        .await;
-                if let Some(outcome) = crate::service::renewal_reminders::evaluate(
+            if has_expiration_branch {
+                let matched = Self::check_server_with_prefetch(
                     db,
-                    state_manager,
-                    rule,
+                    agent_manager,
+                    &other_items,
                     &srv.id,
-                    items,
-                    matched,
+                    Some(prefetch),
                     now,
                 )
-                .await?
-                {
+                .await;
+                let has_unresolved_renewal =
+                    active_renewal_states.contains(&(rule.id.clone(), srv.id.clone()));
+                let outcome_opt = match crate::service::renewal_reminders::prefilter_from_snapshot(
+                    srv,
+                    items,
+                    matched,
+                    has_unresolved_renewal,
+                    now,
+                ) {
+                    crate::service::renewal_reminders::PreFilterDecision::LegacyFallback => None,
+                    crate::service::renewal_reminders::PreFilterDecision::Silent => {
+                        Some(crate::service::renewal_reminders::Outcome::Silent)
+                    }
+                    crate::service::renewal_reminders::PreFilterDecision::NeedsLocked => {
+                        crate::service::renewal_reminders::evaluate_locked(
+                            db,
+                            state_manager,
+                            rule,
+                            &srv.id,
+                            items,
+                            matched,
+                            now,
+                        )
+                        .await?
+                    }
+                };
+                if let Some(outcome) = outcome_opt {
                     if !matches!(outcome, crate::service::renewal_reminders::Outcome::Silent) {
                         changed.push(srv.id.clone());
                     }
                     match outcome {
                         crate::service::renewal_reminders::Outcome::Triggered => {
-                            Self::notify_triggered(db, config, rule, &srv.id, &srv.name, now).await
+                            Self::queue_triggered_notification(
+                                pending_notifications,
+                                rule,
+                                &srv.id,
+                                &srv.name,
+                                now,
+                            );
                         }
                         crate::service::renewal_reminders::Outcome::Resolved => {
-                            Self::handle_resolved(db, config, rule, &srv.id, &srv.name).await
+                            Self::queue_resolved_notification(
+                                pending_notifications,
+                                rule,
+                                &srv.id,
+                                &srv.name,
+                            );
                         }
                         crate::service::renewal_reminders::Outcome::Silent
                         | crate::service::renewal_reminders::Outcome::Superseded => {}
@@ -957,14 +1003,18 @@ impl AlertService {
                     continue;
                 }
             }
-            let triggered =
-                Self::check_server_at(db, agent_manager, items, &srv.id, recent_records, now).await;
+            let triggered = Self::check_server_with_prefetch(
+                db,
+                agent_manager,
+                items,
+                &srv.id,
+                Some(prefetch),
+                now,
+            )
+            .await;
 
             if triggered {
-                if MaintenanceService::is_in_maintenance(db, &srv.id)
-                    .await
-                    .unwrap_or(false)
-                {
+                if prefetch.in_maintenance.contains(&srv.id) {
                     tracing::debug!(
                         "Skipping alert '{}' for server '{}': in maintenance",
                         rule.name,
@@ -972,7 +1022,18 @@ impl AlertService {
                     );
                     continue;
                 }
-                Self::handle_triggered(db, config, state_manager, rule, &srv.id, &srv.name).await?;
+                let should_notify = state_manager
+                    .admit_alert_transition(db, rule, &srv.id, &srv.name, false)
+                    .await?;
+                if should_notify {
+                    Self::queue_triggered_notification(
+                        pending_notifications,
+                        rule,
+                        &srv.id,
+                        &srv.name,
+                        Utc::now(),
+                    );
+                }
             } else if (state_manager.is_triggered(&rule.id, &srv.id, "")
                 || active_firing.contains(&(rule.id.clone(), srv.id.clone())))
                 && state_manager
@@ -980,13 +1041,14 @@ impl AlertService {
                     .await?
             {
                 tracing::info!("Alert '{}' resolved for server '{}'", rule.name, srv.name);
-                Self::handle_resolved(db, config, rule, &srv.id, &srv.name).await;
+                Self::queue_resolved_notification(pending_notifications, rule, &srv.id, &srv.name);
             }
         }
 
         Ok(changed)
     }
 
+    #[cfg(test)]
     async fn check_server_at(
         db: &DatabaseConnection,
         agent_manager: &AgentManager,
@@ -995,16 +1057,43 @@ impl AlertService {
         recent_records: Option<&HashMap<String, Vec<record::Model>>>,
         now: chrono::DateTime<Utc>,
     ) -> bool {
+        if let Some(recs) = recent_records {
+            let mut prefetch = EvaluationPrefetch::empty();
+            prefetch.recent_records = Some(recs.clone());
+            return Self::check_server_with_prefetch(
+                db,
+                agent_manager,
+                items,
+                server_id,
+                Some(&prefetch),
+                now,
+            )
+            .await;
+        }
+        Self::check_server_with_prefetch(db, agent_manager, items, server_id, None, now).await
+    }
+
+    async fn check_server_with_prefetch(
+        db: &DatabaseConnection,
+        agent_manager: &AgentManager,
+        items: &[AlertRuleItem],
+        server_id: &str,
+        prefetch: Option<&EvaluationPrefetch<'_>>,
+        now: chrono::DateTime<Utc>,
+    ) -> bool {
         for item in items {
             let matched = match item.rule_type.as_str() {
                 "offline" => {
                     let duration = item.duration.unwrap_or(60) as u64;
                     !agent_manager.is_online(server_id) && {
-                        match RecordService::latest_record_time(db, server_id)
-                            .await
-                            .ok()
-                            .flatten()
-                        {
+                        let latest = match prefetch.and_then(|p| p.latest_record_times.as_ref()) {
+                            Some(map) => map.get(server_id).copied(),
+                            None => RecordService::latest_record_time(db, server_id)
+                                .await
+                                .ok()
+                                .flatten(),
+                        };
+                        match latest {
                             Some(last) => {
                                 let elapsed = (Utc::now() - last).num_seconds().max(0) as u64;
                                 elapsed >= duration
@@ -1014,12 +1103,44 @@ impl AlertService {
                     }
                 }
                 "transfer_in_cycle" | "transfer_out_cycle" | "transfer_all_cycle" => {
-                    check_transfer_cycle(db, server_id, item).await
+                    if let Some(pref) = prefetch
+                        && let Some(matched) = pref.evaluate_transfer_cycle(server_id, item)
+                    {
+                        matched
+                    } else {
+                        check_transfer_cycle(db, server_id, item).await
+                    }
                 }
-                "expiration" => check_expiration_at(db, server_id, item, now).await,
-                "network_latency" => check_network_latency(db, server_id, item).await,
-                "network_packet_loss" => check_network_packet_loss(db, server_id, item).await,
-                _ => match recent_records {
+                "expiration" => {
+                    if let Some(pref) = prefetch
+                        && let Some(cached_srv) = pref.servers_by_id.get(server_id)
+                    {
+                        evaluate_expiration_model(cached_srv, item, now)
+                    } else {
+                        check_expiration_at(db, server_id, item, now).await
+                    }
+                }
+                "network_latency" => {
+                    if let Some(map) = prefetch.and_then(|p| p.network_probe_max.as_ref()) {
+                        match map.get(server_id).and_then(|(lat, _)| *lat) {
+                            Some(worst) => matches_range(worst, item.min, item.max),
+                            None => false,
+                        }
+                    } else {
+                        check_network_latency(db, server_id, item).await
+                    }
+                }
+                "network_packet_loss" => {
+                    if let Some(map) = prefetch.and_then(|p| p.network_probe_max.as_ref()) {
+                        match map.get(server_id) {
+                            Some((_, loss)) => matches_range(*loss * 100.0, item.min, item.max),
+                            None => false,
+                        }
+                    } else {
+                        check_network_packet_loss(db, server_id, item).await
+                    }
+                }
+                _ => match prefetch.and_then(|p| p.recent_records.as_ref()) {
                     Some(map) => map
                         .get(server_id)
                         .is_some_and(|recs| evaluate_threshold_records(recs, item)),
@@ -1034,72 +1155,37 @@ impl AlertService {
         true
     }
 
-    async fn handle_triggered(
-        db: &DatabaseConnection,
-        config: &crate::config::AppConfig,
-        state_manager: &AlertStateManager,
-        rule: &alert_rule::Model,
-        server_id: &str,
-        server_name: &str,
-    ) -> Result<(), AppError> {
-        let should_notify = state_manager
-            .admit_alert_transition(db, rule, server_id, server_name, false)
-            .await?;
-        if should_notify {
-            Self::notify_triggered(db, config, rule, server_id, server_name, Utc::now()).await;
-        }
-        Ok(())
-    }
-
-    pub(super) async fn notify_triggered(
-        db: &DatabaseConnection,
-        config: &crate::config::AppConfig,
+    fn build_triggered_context(
         rule: &alert_rule::Model,
         server_id: &str,
         server_name: &str,
         occurred_at: chrono::DateTime<Utc>,
-    ) {
-        if let Some(ref group_id) = rule.notification_group_id {
-            let ctx = NotifyContext {
-                server_name: server_name.to_string(),
-                server_id: server_id.to_string(),
-                rule_name: rule.name.clone(),
-                rule_id: rule.id.clone(),
-                event: "triggered".to_string(),
-                message: {
-                    let cond = describe_rule_items(&rule.rules_json);
-                    if cond.is_empty() {
-                        format!("Alert rule '{}' triggered", rule.name)
-                    } else {
-                        format!("Alert rule '{}' triggered ({cond})", rule.name)
-                    }
-                },
-                time: occurred_at.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
-                ..Default::default()
-            };
-            if let Err(e) = NotificationService::send_group(db, config, group_id, &ctx).await {
-                tracing::error!("Failed to send alert notification: {e}");
-            }
+    ) -> NotifyContext {
+        NotifyContext {
+            server_name: server_name.to_string(),
+            server_id: server_id.to_string(),
+            rule_name: rule.name.clone(),
+            rule_id: rule.id.clone(),
+            event: "triggered".to_string(),
+            message: {
+                let cond = describe_rule_items(&rule.rules_json);
+                if cond.is_empty() {
+                    format!("Alert rule '{}' triggered", rule.name)
+                } else {
+                    format!("Alert rule '{}' triggered ({cond})", rule.name)
+                }
+            },
+            time: occurred_at.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+            ..Default::default()
         }
     }
 
-    /// Send a recovery notification when an alert transitions back to normal.
-    ///
-    /// This branch is edge-triggered: `evaluate_rule` only reaches it on the
-    /// committed triggered→recovered transition (atomic admission clears the state),
-    /// so no debounce is needed. Notification failures are logged, never
-    /// propagated, so a flaky channel cannot block alert-state bookkeeping.
-    async fn handle_resolved(
-        db: &DatabaseConnection,
-        config: &crate::config::AppConfig,
+    fn build_resolved_context(
         rule: &alert_rule::Model,
         server_id: &str,
         server_name: &str,
-    ) {
-        let Some(ref group_id) = rule.notification_group_id else {
-            return;
-        };
-        let ctx = NotifyContext {
+    ) -> NotifyContext {
+        NotifyContext {
             server_name: server_name.to_string(),
             server_id: server_id.to_string(),
             rule_name: rule.name.clone(),
@@ -1115,9 +1201,51 @@ impl AlertService {
             },
             time: Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string(),
             ..Default::default()
-        };
-        if let Err(e) = NotificationService::send_group(db, config, group_id, &ctx).await {
-            tracing::error!("Failed to send alert recovery notification: {e}");
+        }
+    }
+
+    fn queue_triggered_notification(
+        pending: &mut Vec<(String, NotifyContext)>,
+        rule: &alert_rule::Model,
+        server_id: &str,
+        server_name: &str,
+        occurred_at: chrono::DateTime<Utc>,
+    ) {
+        if let Some(ref group_id) = rule.notification_group_id {
+            pending.push((
+                group_id.clone(),
+                Self::build_triggered_context(rule, server_id, server_name, occurred_at),
+            ));
+        }
+    }
+
+    fn queue_resolved_notification(
+        pending: &mut Vec<(String, NotifyContext)>,
+        rule: &alert_rule::Model,
+        server_id: &str,
+        server_name: &str,
+    ) {
+        if let Some(ref group_id) = rule.notification_group_id {
+            pending.push((
+                group_id.clone(),
+                Self::build_resolved_context(rule, server_id, server_name),
+            ));
+        }
+    }
+
+    pub(super) async fn notify_triggered(
+        db: &DatabaseConnection,
+        config: &crate::config::AppConfig,
+        rule: &alert_rule::Model,
+        server_id: &str,
+        server_name: &str,
+        occurred_at: chrono::DateTime<Utc>,
+    ) {
+        if let Some(ref group_id) = rule.notification_group_id {
+            let ctx = Self::build_triggered_context(rule, server_id, server_name, occurred_at);
+            if let Err(e) = NotificationService::send_group(db, config, group_id, &ctx).await {
+                tracing::error!("Failed to send alert notification: {e}");
+            }
         }
     }
 
@@ -1167,6 +1295,353 @@ pub fn alert_detail_key(state: &alert_state::Model) -> String {
     ])
     .to_string();
     format!("v1.{}", URL_SAFE_NO_PAD.encode(canonical.as_bytes()))
+}
+
+// ── Evaluation Prefetch ──
+
+struct EvaluationPrefetch<'a> {
+    servers_by_id: HashMap<&'a str, &'a server::Model>,
+    in_maintenance: HashSet<String>,
+    recent_records: Option<HashMap<String, Vec<record::Model>>>,
+    latest_record_times: Option<HashMap<String, chrono::DateTime<Utc>>>,
+    network_probe_max: Option<HashMap<String, (Option<f64>, f64)>>,
+    transfer_window_totals: HashMap<&'static str, HashMap<String, (i64, i64)>>,
+    transfer_billing_totals: Option<HashMap<String, (i64, i64)>>,
+}
+
+impl<'a> EvaluationPrefetch<'a> {
+    #[cfg(test)]
+    fn empty() -> Self {
+        Self {
+            servers_by_id: HashMap::new(),
+            in_maintenance: HashSet::new(),
+            recent_records: None,
+            latest_record_times: None,
+            network_probe_max: None,
+            transfer_window_totals: HashMap::new(),
+            transfer_billing_totals: None,
+        }
+    }
+
+    async fn build(
+        db: &DatabaseConnection,
+        agent_manager: &AgentManager,
+        active_rules: &[(alert_rule::Model, Vec<AlertRuleItem>)],
+        all_servers: &'a [server::Model],
+        now: chrono::DateTime<Utc>,
+    ) -> Result<Self, AppError> {
+        let mut needs_recent_records = false;
+        let mut needs_offline = false;
+        let mut needs_network_probes = false;
+        let mut needs_transfer_billing = false;
+        let mut transfer_windows: HashSet<&'static str> = HashSet::new();
+
+        for (_, items) in active_rules {
+            for item in items {
+                match item.rule_type.as_str() {
+                    "offline" => needs_offline = true,
+                    "network_latency" | "network_packet_loss" => needs_network_probes = true,
+                    "transfer_in_cycle" | "transfer_out_cycle" | "transfer_all_cycle" => {
+                        let interval = item.cycle_interval.as_deref().unwrap_or("month");
+                        if interval == "billing" {
+                            needs_transfer_billing = true;
+                        } else {
+                            transfer_windows.insert(canonical_transfer_window(interval));
+                        }
+                    }
+                    other if is_threshold_rule_type(other) => needs_recent_records = true,
+                    _ => {}
+                }
+            }
+        }
+
+        let servers_by_id: HashMap<&'a str, &'a server::Model> =
+            all_servers.iter().map(|s| (s.id.as_str(), s)).collect();
+
+        // Pre-fetch active maintenance windows once per tick (single lightweight
+        // query covering both general rules and legacy-fallback expiration rows,
+        // including rows with `renewal_state: Some(...)` and `occurrence_id: None`).
+        let all_server_ids: Vec<String> = all_servers.iter().map(|s| s.id.clone()).collect();
+        let in_maintenance = MaintenanceService::get_in_maintenance_set(db, &all_server_ids, now)
+            .await
+            .unwrap_or_default();
+
+        let recent_records = if needs_recent_records {
+            Some(RecordService::query_recent_all(db, Duration::minutes(10)).await?)
+        } else {
+            None
+        };
+
+        let latest_record_times =
+            if needs_offline && all_servers.iter().any(|s| !agent_manager.is_online(&s.id)) {
+                let rows: Vec<(String, Option<chrono::DateTime<Utc>>)> = record::Entity::find()
+                    .select_only()
+                    .column(record::Column::ServerId)
+                    .column_as(record::Column::Time.max(), "max_time")
+                    .group_by(record::Column::ServerId)
+                    .into_tuple()
+                    .all(db)
+                    .await?;
+                let map = rows
+                    .into_iter()
+                    .filter_map(|(sid, ts)| ts.map(|t| (sid, t)))
+                    .collect();
+                Some(map)
+            } else {
+                None
+            };
+
+        let network_probe_max = if needs_network_probes {
+            let ten_min_ago = Utc::now() - Duration::minutes(10);
+            let rows: Vec<(String, Option<f64>, Option<f64>)> =
+                network_probe_record::Entity::find()
+                    .select_only()
+                    .column(network_probe_record::Column::ServerId)
+                    .column_as(
+                        network_probe_record::Column::AvgLatency.max(),
+                        "max_latency",
+                    )
+                    .column_as(network_probe_record::Column::PacketLoss.max(), "max_loss")
+                    .filter(network_probe_record::Column::Timestamp.gte(ten_min_ago))
+                    .group_by(network_probe_record::Column::ServerId)
+                    .into_tuple()
+                    .all(db)
+                    .await?;
+            let map = rows
+                .into_iter()
+                .map(|(sid, lat, loss)| (sid, (lat, loss.unwrap_or(0.0))))
+                .collect();
+            Some(map)
+        } else {
+            None
+        };
+
+        let mut transfer_window_totals = HashMap::new();
+        if !transfer_windows.is_empty() {
+            let wall_now = Utc::now();
+            for window in transfer_windows {
+                let cycle_start = match window {
+                    "hour" => wall_now - Duration::hours(1),
+                    "day" => wall_now - Duration::days(1),
+                    "week" => wall_now - Duration::weeks(1),
+                    "year" => wall_now - Duration::days(365),
+                    _ => wall_now - Duration::days(30),
+                };
+                let start_str = cycle_start.format("%Y-%m-%d %H:%M:%S").to_string();
+                let rows = db
+                    .query_all(Statement::from_sql_and_values(
+                        db.get_database_backend(),
+                        "SELECT server_id, COALESCE(SUM(bytes_in), 0), COALESCE(SUM(bytes_out), 0) \
+                         FROM traffic_hourly \
+                         WHERE hour >= $1 \
+                         GROUP BY server_id",
+                        [start_str.into()],
+                    ))
+                    .await?;
+                let mut totals = HashMap::with_capacity(rows.len());
+                for row in rows {
+                    let sid: String = row.try_get_by_index(0).unwrap_or_default();
+                    let b_in: i64 = row.try_get_by_index(1).unwrap_or(0);
+                    let b_out: i64 = row.try_get_by_index(2).unwrap_or(0);
+                    totals.insert(sid, (b_in, b_out));
+                }
+                transfer_window_totals.insert(window, totals);
+            }
+        }
+
+        let transfer_billing_totals = if needs_transfer_billing {
+            Some(prefetch_billing_cycle_totals(db, all_servers, Utc::now()).await?)
+        } else {
+            None
+        };
+
+        Ok(Self {
+            servers_by_id,
+            in_maintenance,
+            recent_records,
+            latest_record_times,
+            network_probe_max,
+            transfer_window_totals,
+            transfer_billing_totals,
+        })
+    }
+
+    fn evaluate_transfer_cycle(&self, server_id: &str, item: &AlertRuleItem) -> Option<bool> {
+        let Some(cycle_limit) = item.cycle_limit else {
+            return Some(false);
+        };
+        let cycle_interval = item.cycle_interval.as_deref().unwrap_or("month");
+        let (bytes_in, bytes_out) = if cycle_interval == "billing" {
+            let map = self.transfer_billing_totals.as_ref()?;
+            if !self.servers_by_id.contains_key(server_id) {
+                return Some(false);
+            }
+            map.get(server_id).copied().unwrap_or((0, 0))
+        } else {
+            let key = canonical_transfer_window(cycle_interval);
+            let map = self.transfer_window_totals.get(key)?;
+            map.get(server_id).copied().unwrap_or((0, 0))
+        };
+        let transfer = match item.rule_type.as_str() {
+            "transfer_in_cycle" => bytes_in,
+            "transfer_out_cycle" => bytes_out,
+            "transfer_all_cycle" => bytes_in + bytes_out,
+            _ => 0,
+        };
+        Some(transfer >= cycle_limit)
+    }
+}
+
+fn canonical_transfer_window(cycle_interval: &str) -> &'static str {
+    match cycle_interval {
+        "hour" => "hour",
+        "day" => "day",
+        "week" => "week",
+        "year" => "year",
+        _ => "month",
+    }
+}
+
+async fn prefetch_billing_cycle_totals(
+    db: &DatabaseConnection,
+    all_servers: &[server::Model],
+    wall_now: chrono::DateTime<Utc>,
+) -> Result<HashMap<String, (i64, i64)>, AppError> {
+    use crate::service::traffic::get_cycle_range;
+    use chrono::NaiveDate;
+
+    let today = wall_now.date_naive();
+    let mut ranges_by_server: HashMap<&str, (NaiveDate, NaiveDate)> =
+        HashMap::with_capacity(all_servers.len());
+    let mut servers_by_range: HashMap<(NaiveDate, NaiveDate), Vec<&str>> = HashMap::new();
+    let mut any_includes_today = false;
+    let mut min_start: Option<NaiveDate> = None;
+    let mut max_end: Option<NaiveDate> = None;
+
+    for srv in all_servers {
+        let billing_cycle = srv.billing_cycle.as_deref().unwrap_or("monthly");
+        let range = get_cycle_range(billing_cycle, srv.billing_start_day, today);
+        if range.0 <= today && today <= range.1 {
+            any_includes_today = true;
+        }
+        min_start = Some(min_start.map_or(range.0, |m| m.min(range.0)));
+        max_end = Some(max_end.map_or(range.1, |m| m.max(range.1)));
+        ranges_by_server.insert(srv.id.as_str(), range);
+        servers_by_range
+            .entry(range)
+            .or_default()
+            .push(srv.id.as_str());
+    }
+
+    let mut totals: HashMap<String, (i64, i64)> = HashMap::new();
+
+    if servers_by_range.len() <= 4 {
+        for ((start, end), sids) in &servers_by_range {
+            let start_str = start.format("%Y-%m-%d").to_string();
+            let end_str = end.format("%Y-%m-%d").to_string();
+            let rows = db
+                .query_all(Statement::from_sql_and_values(
+                    db.get_database_backend(),
+                    "SELECT server_id, COALESCE(SUM(bytes_in), 0), COALESCE(SUM(bytes_out), 0) \
+                     FROM traffic_daily \
+                     WHERE date >= $1 AND date <= $2 \
+                     GROUP BY server_id",
+                    [start_str.into(), end_str.into()],
+                ))
+                .await?;
+            let sid_set: HashSet<&str> = sids.iter().copied().collect();
+            for row in rows {
+                let sid: String = row.try_get_by_index(0).unwrap_or_default();
+                if sid_set.contains(sid.as_str()) {
+                    let b_in: i64 = row.try_get_by_index(1).unwrap_or(0);
+                    let b_out: i64 = row.try_get_by_index(2).unwrap_or(0);
+                    totals.insert(sid, (b_in, b_out));
+                }
+            }
+        }
+    } else if let (Some(min_s), Some(max_e)) = (min_start, max_end) {
+        let start_str = min_s.format("%Y-%m-%d").to_string();
+        let end_str = max_e.format("%Y-%m-%d").to_string();
+        let rows = db
+            .query_all(Statement::from_sql_and_values(
+                db.get_database_backend(),
+                "SELECT server_id, date, bytes_in, bytes_out \
+                 FROM traffic_daily \
+                 WHERE date >= $1 AND date <= $2",
+                [start_str.into(), end_str.into()],
+            ))
+            .await?;
+        for row in rows {
+            let sid: String = row.try_get_by_index(0).unwrap_or_default();
+            let date_str: String = row.try_get_by_index(1).unwrap_or_default();
+            let Ok(date) = NaiveDate::parse_from_str(&date_str, "%Y-%m-%d") else {
+                continue;
+            };
+            if let Some(&(s, e)) = ranges_by_server.get(sid.as_str())
+                && date >= s
+                && date <= e
+            {
+                let b_in: i64 = row.try_get_by_index(2).unwrap_or(0);
+                let b_out: i64 = row.try_get_by_index(3).unwrap_or(0);
+                let entry = totals.entry(sid).or_insert((0, 0));
+                entry.0 += b_in;
+                entry.1 += b_out;
+            }
+        }
+    }
+
+    if any_includes_today {
+        let today_str = today.format("%Y-%m-%d").to_string();
+        let tomorrow_str = (today + Duration::days(1)).format("%Y-%m-%d").to_string();
+        let rows = db
+            .query_all(Statement::from_sql_and_values(
+                db.get_database_backend(),
+                "SELECT h.server_id, COALESCE(SUM(h.bytes_in), 0), COALESCE(SUM(h.bytes_out), 0) \
+                 FROM traffic_hourly h \
+                 WHERE h.hour >= $1 AND h.hour < $2 \
+                   AND NOT EXISTS (SELECT 1 FROM traffic_daily d WHERE d.server_id = h.server_id AND d.date = $1) \
+                 GROUP BY h.server_id",
+                [today_str.into(), tomorrow_str.into()],
+            ))
+            .await?;
+        for row in rows {
+            let sid: String = row.try_get_by_index(0).unwrap_or_default();
+            if let Some(&(s, e)) = ranges_by_server.get(sid.as_str())
+                && s <= today
+                && today <= e
+            {
+                let b_in: i64 = row.try_get_by_index(1).unwrap_or(0);
+                let b_out: i64 = row.try_get_by_index(2).unwrap_or(0);
+                let entry = totals.entry(sid).or_insert((0, 0));
+                entry.0 += b_in;
+                entry.1 += b_out;
+            }
+        }
+    }
+
+    Ok(totals)
+}
+
+fn matches_range(value: f64, min: Option<f64>, max: Option<f64>) -> bool {
+    match (min, max) {
+        (Some(min), Some(max)) => value >= min && value <= max,
+        (Some(min), None) => value >= min,
+        (None, Some(max)) => value >= max,
+        (None, None) => false,
+    }
+}
+
+fn evaluate_expiration_model(
+    srv: &server::Model,
+    item: &AlertRuleItem,
+    now: chrono::DateTime<Utc>,
+) -> bool {
+    let Some(expired_at) = srv.expired_at else {
+        return false;
+    };
+    let days_threshold = item.duration.unwrap_or(7) as i64;
+    let deadline = now + Duration::days(days_threshold);
+    expired_at <= deadline
 }
 
 // ── Helpers ──
@@ -2754,4 +3229,395 @@ mod tests {
         assert!(!state_manager.is_triggered("rule-ip", "srv-1", ""));
     }
 
+    #[tokio::test]
+    async fn test_batched_prefetch_parity_across_all_metric_types() {
+        use crate::entity::maintenance;
+
+        let (db, _tmp) = setup_test_db().await;
+        let now = Utc::now();
+
+        // Seed 4 servers with distinct states:
+        // - srv-fire: triggers offline (stale record), latency, packet_loss, monthly transfer, billing transfer, legacy expiration
+        // - srv-ok: healthy across all metrics (recent record, low latency/loss, low traffic, far expiry)
+        // - srv-maint: would trigger all metrics, but suppressed by active maintenance window
+        // - srv-null-lat: only NULL avg_latency probe rows -> latency must NOT fire, packet_loss fires if >= threshold
+        for (id, name, exp_days) in [
+            ("srv-fire", "Fire", 2i64),
+            ("srv-ok", "Ok", 60i64),
+            ("srv-maint", "Maint", 2i64),
+            ("srv-null-lat", "NullLat", 60i64),
+        ] {
+            server::ActiveModel {
+                id: Set(id.to_string()),
+                token_hash: Set(Some("hash".to_string())),
+                token_prefix: Set(Some("pfx".to_string())),
+                name: Set(name.to_string()),
+                weight: Set(0),
+                hidden: Set(false),
+                capabilities: Set(0),
+                protocol_version: Set(1),
+                billing_cycle: Set(Some("monthly".to_string())),
+                expired_at: Set(Some(now + Duration::days(exp_days))),
+                created_at: Set(now),
+                updated_at: Set(now),
+                ..Default::default()
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+
+        // Active maintenance window covering srv-maint only
+        maintenance::ActiveModel {
+            id: Set("m-1".into()),
+            title: Set("Maint".into()),
+            description: Set(None),
+            start_at: Set(now - Duration::hours(1)),
+            end_at: Set(now + Duration::hours(1)),
+            server_ids_json: Set(Some(r#"["srv-maint"]"#.into())),
+            is_public: Set(false),
+            active: Set(true),
+            created_at: Set(now),
+            updated_at: Set(now),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        // Records: srv-fire and srv-maint stale (10m ago), srv-ok and srv-null-lat fresh (10s ago)
+        for (sid, ts) in [
+            ("srv-fire", now - Duration::minutes(10)),
+            ("srv-maint", now - Duration::minutes(10)),
+            ("srv-ok", now - Duration::seconds(10)),
+            ("srv-null-lat", now - Duration::seconds(10)),
+        ] {
+            record::ActiveModel {
+                server_id: Set(sid.into()),
+                time: Set(ts),
+                cpu: Set(10.0),
+                mem_used: Set(100),
+                swap_used: Set(0),
+                disk_used: Set(100),
+                net_in_speed: Set(0),
+                net_out_speed: Set(0),
+                net_in_transfer: Set(0),
+                net_out_transfer: Set(0),
+                load1: Set(0.1),
+                load5: Set(0.1),
+                load15: Set(0.1),
+                tcp_conn: Set(1),
+                udp_conn: Set(1),
+                process_count: Set(10),
+                ..Default::default()
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+
+        // Network probes within last 10m
+        for (sid, avg_lat, loss) in [
+            ("srv-fire", Some(250.0), 0.25),
+            ("srv-maint", Some(250.0), 0.25),
+            ("srv-ok", Some(20.0), 0.0),
+            ("srv-null-lat", None, 0.30),
+        ] {
+            network_probe_record::ActiveModel {
+                server_id: Set(sid.into()),
+                target_id: Set("tgt-1".into()),
+                avg_latency: Set(avg_lat),
+                min_latency: Set(avg_lat),
+                max_latency: Set(avg_lat),
+                packet_loss: Set(loss),
+                packet_sent: Set(10),
+                packet_received: Set(10),
+                timestamp: Set(now - Duration::minutes(1)),
+                ..Default::default()
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+
+        // Traffic: today hourly + yesterday daily
+        let hour_str = now.format("%Y-%m-%d %H:00:00").to_string();
+        for (sid, bytes) in [
+            ("srv-fire", 600_000i64),
+            ("srv-maint", 600_000i64),
+            ("srv-ok", 10_000i64),
+        ] {
+            db.execute(Statement::from_sql_and_values(
+                DatabaseBackend::Sqlite,
+                "INSERT INTO traffic_hourly (server_id, hour, bytes_in, bytes_out) VALUES (?, ?, ?, ?)",
+                [sid.into(), hour_str.clone().into(), bytes.into(), bytes.into()],
+            ))
+            .await
+            .unwrap();
+        }
+
+        for (id, rules_json) in [
+            ("r-off", r#"[{"rule_type":"offline","duration":300}]"#),
+            ("r-lat", r#"[{"rule_type":"network_latency","min":200.0}]"#),
+            (
+                "r-loss",
+                r#"[{"rule_type":"network_packet_loss","min":20.0}]"#,
+            ),
+            (
+                "r-tx-month",
+                r#"[{"rule_type":"transfer_all_cycle","cycle_interval":"month","cycle_limit":1000000}]"#,
+            ),
+            (
+                "r-tx-bill",
+                r#"[{"rule_type":"transfer_all_cycle","cycle_interval":"billing","cycle_limit":1000000}]"#,
+            ),
+            ("r-exp", r#"[{"rule_type":"expiration","duration":7}]"#),
+        ] {
+            alert_rule::ActiveModel {
+                id: Set(id.into()),
+                name: Set(id.into()),
+                enabled: Set(true),
+                rules_json: Set(rules_json.into()),
+                trigger_mode: Set("once".into()),
+                notification_group_id: Set(None),
+                fail_trigger_tasks: Set(None),
+                recover_trigger_tasks: Set(None),
+                cover_type: Set("all".into()),
+                server_ids_json: Set(None),
+                actions_json: Set(None),
+                created_at: Set(now),
+                updated_at: Set(now),
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+
+        let (browser_tx, _) = tokio::sync::broadcast::channel(16);
+        let agent_manager = AgentManager::new(browser_tx);
+        let state_manager = AlertStateManager::new();
+        let config = crate::config::AppConfig::default();
+
+        AlertService::evaluate_all_at(&db, &config, &agent_manager, &state_manager, now)
+            .await
+            .expect("evaluate_all_at");
+
+        // srv-fire triggers all 6 rules
+        for r in [
+            "r-off",
+            "r-lat",
+            "r-loss",
+            "r-tx-month",
+            "r-tx-bill",
+            "r-exp",
+        ] {
+            assert!(
+                state_manager.is_triggered(r, "srv-fire", ""),
+                "expected {r} to trigger for srv-fire"
+            );
+            assert!(
+                !state_manager.is_triggered(r, "srv-ok", ""),
+                "expected {r} NOT to trigger for srv-ok"
+            );
+            assert!(
+                !state_manager.is_triggered(r, "srv-maint", ""),
+                "expected {r} suppressed by maintenance for srv-maint"
+            );
+        }
+        // srv-null-lat has NULL avg_latency (must not fire r-lat) and 30% packet_loss (must fire r-loss)
+        assert!(!state_manager.is_triggered("r-lat", "srv-null-lat", ""));
+        assert!(state_manager.is_triggered("r-loss", "srv-null-lat", ""));
+    }
+
+    #[tokio::test]
+    async fn test_batched_alert_notifications_dispatch_concurrently() {
+        use axum::{Router, routing::post};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (db, _tmp) = setup_test_db().await;
+        let now = Utc::now();
+
+        let delivered = Arc::new(AtomicUsize::new(0));
+        let delivered_c = Arc::clone(&delivered);
+        let app = Router::new().route(
+            "/hook",
+            post(move |_body: String| {
+                let c = Arc::clone(&delivered_c);
+                async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                    c.fetch_add(1, Ordering::Relaxed);
+                    "ok"
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let _guard = NotificationService::allow_test_loopback_port(port);
+        let srv_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        for i in 0..2 {
+            crate::entity::notification::ActiveModel {
+                id: Set(format!("n-{i}")),
+                name: Set(format!("Hook {i}")),
+                notify_type: Set("webhook".into()),
+                config_json: Set(format!(
+                    r#"{{"url":"http://127.0.0.1:{port}/hook","method":"POST"}}"#
+                )),
+                enabled: Set(true),
+                created_at: Set(now),
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+        crate::entity::notification_group::ActiveModel {
+            id: Set("grp-conc".into()),
+            name: Set("Conc Group".into()),
+            notification_ids_json: Set(r#"["n-0","n-1"]"#.into()),
+            created_at: Set(now),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        for i in 0..8 {
+            insert_test_server(&db, &format!("srv-{i}"), &format!("S{i}")).await;
+        }
+        alert_rule::ActiveModel {
+            id: Set("rule-conc".into()),
+            name: Set("Offline".into()),
+            enabled: Set(true),
+            rules_json: Set(r#"[{"rule_type":"offline","duration":60}]"#.into()),
+            trigger_mode: Set("once".into()),
+            notification_group_id: Set(Some("grp-conc".into())),
+            fail_trigger_tasks: Set(None),
+            recover_trigger_tasks: Set(None),
+            cover_type: Set("all".into()),
+            server_ids_json: Set(None),
+            actions_json: Set(None),
+            created_at: Set(now),
+            updated_at: Set(now),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        let (browser_tx, _) = tokio::sync::broadcast::channel(16);
+        let agent_manager = AgentManager::new(browser_tx);
+        let state_manager = AlertStateManager::new();
+        let config = crate::config::AppConfig::default();
+
+        let t0 = std::time::Instant::now();
+        AlertService::evaluate_all_at(&db, &config, &agent_manager, &state_manager, now)
+            .await
+            .expect("evaluate_all_at");
+        let elapsed = t0.elapsed();
+
+        srv_handle.abort();
+        assert_eq!(delivered.load(Ordering::Relaxed), 16);
+        // Sequential would take >= 16 * 150ms = 2400ms; concurrent batch finishes in ~150-300ms.
+        assert!(
+            elapsed < std::time::Duration::from_millis(1200),
+            "expected concurrent notification fan-out, took {elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_expiration_only_rule_with_some_renewal_state_no_occurrence_respects_maintenance()
+    {
+        use crate::entity::maintenance;
+
+        let (db, _tmp) = setup_test_db().await;
+        let now = Utc::now();
+
+        // Server initialized via renewal::apply_initial (renewal_state: Some(...), occurrence_id: None)
+        // takes the LegacyFallback path even though renewal_state is Some.
+        let legacy_renewal_json = serde_json::json!({
+            "enabled": false,
+            "deadline_origin": "confirmed",
+            "anchor_day": null,
+            "occurrence_id": null,
+            "billing_timezone": "UTC",
+            "confirmed_expired_at": (now + Duration::days(2)).to_rfc3339(),
+        })
+        .to_string();
+
+        for (id, name) in [("srv-maint-exp", "MaintExp"), ("srv-fire-exp", "FireExp")] {
+            server::ActiveModel {
+                id: Set(id.to_string()),
+                token_hash: Set(Some("hash".to_string())),
+                token_prefix: Set(Some("pfx".to_string())),
+                name: Set(name.to_string()),
+                weight: Set(0),
+                hidden: Set(false),
+                capabilities: Set(0),
+                protocol_version: Set(1),
+                expired_at: Set(Some(now + Duration::days(2))),
+                renewal_state: Set(Some(legacy_renewal_json.clone())),
+                created_at: Set(now),
+                updated_at: Set(now),
+                ..Default::default()
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+
+        // Active maintenance window covering srv-maint-exp only.
+        maintenance::ActiveModel {
+            id: Set("m-exp".into()),
+            title: Set("Exp Maint".into()),
+            description: Set(None),
+            start_at: Set(now - Duration::hours(1)),
+            end_at: Set(now + Duration::hours(1)),
+            server_ids_json: Set(Some(r#"["srv-maint-exp"]"#.into())),
+            is_public: Set(false),
+            active: Set(true),
+            created_at: Set(now),
+            updated_at: Set(now),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        // ONLY an expiration rule is enabled.
+        alert_rule::ActiveModel {
+            id: Set("r-exp-only".into()),
+            name: Set("Exp Only".into()),
+            enabled: Set(true),
+            rules_json: Set(r#"[{"rule_type":"expiration","duration":7}]"#.into()),
+            trigger_mode: Set("once".into()),
+            notification_group_id: Set(None),
+            fail_trigger_tasks: Set(None),
+            recover_trigger_tasks: Set(None),
+            cover_type: Set("all".into()),
+            server_ids_json: Set(None),
+            actions_json: Set(None),
+            created_at: Set(now),
+            updated_at: Set(now),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        let (browser_tx, _) = tokio::sync::broadcast::channel(16);
+        let agent_manager = AgentManager::new(browser_tx);
+        let state_manager = AlertStateManager::new();
+        let config = crate::config::AppConfig::default();
+
+        AlertService::evaluate_all_at(&db, &config, &agent_manager, &state_manager, now)
+            .await
+            .expect("evaluate_all_at");
+
+        assert!(
+            !state_manager.is_triggered("r-exp-only", "srv-maint-exp", ""),
+            "legacy-fallback expiration server in maintenance must be suppressed even when renewal_state is Some with occurrence_id=None"
+        );
+        assert!(
+            state_manager.is_triggered("r-exp-only", "srv-fire-exp", ""),
+            "non-maintenance legacy-fallback expiration server must still trigger"
+        );
+    }
 }

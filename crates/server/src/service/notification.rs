@@ -1,10 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use chrono::Utc;
+use futures_util::stream::{self, StreamExt};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{HeaderName, HeaderValue};
 use sea_orm::*;
@@ -14,6 +15,9 @@ use uuid::Uuid;
 
 use crate::entity::{notification, notification_group};
 use crate::error::AppError;
+
+const MAX_CONCURRENT_GROUP_CHANNELS: usize = 16;
+const MAX_CONCURRENT_BATCH_DELIVERIES: usize = 32;
 
 pub struct NotificationService;
 
@@ -522,22 +526,120 @@ impl NotificationService {
         let group = Self::get_group(db, group_id).await?;
         let ids: Vec<String> =
             serde_json::from_str(&group.notification_ids_json).unwrap_or_default();
+        if ids.is_empty() {
+            return Ok(());
+        }
 
-        for nid in ids {
-            match Self::get(db, &nid).await {
-                Ok(n) if n.enabled => {
-                    if let Err(e) = Self::dispatch(db, config, &n, ctx).await {
-                        tracing::error!(
-                            "Failed to send notification {} ({}): {e}",
-                            n.name,
-                            n.notify_type
-                        );
-                    }
+        let unique_ids: HashSet<String> = ids.iter().cloned().collect();
+        let channels_by_id: HashMap<String, notification::Model> = notification::Entity::find()
+            .filter(notification::Column::Id.is_in(unique_ids))
+            .filter(notification::Column::Enabled.eq(true))
+            .all(db)
+            .await?
+            .into_iter()
+            .map(|n| (n.id.clone(), n))
+            .collect();
+
+        let targets: Vec<notification::Model> = ids
+            .into_iter()
+            .filter_map(|nid| channels_by_id.get(&nid).cloned())
+            .collect();
+
+        stream::iter(targets)
+            .for_each_concurrent(MAX_CONCURRENT_GROUP_CHANNELS, |n| async move {
+                if let Err(e) = Self::dispatch(db, config, &n, ctx).await {
+                    tracing::error!(
+                        "Failed to send notification {} ({}): {e}",
+                        n.name,
+                        n.notify_type
+                    );
                 }
-                _ => {}
+            })
+            .await;
+        Ok(())
+    }
+
+    /// Batch-resolve notification groups and fan out all channel deliveries with
+    /// bounded concurrency. Errors are logged per group/channel so one flaky
+    /// endpoint cannot block or fail unrelated alerts.
+    pub(crate) async fn send_group_batch(
+        db: &DatabaseConnection,
+        config: &crate::config::AppConfig,
+        items: Vec<(String, NotifyContext)>,
+    ) {
+        if items.is_empty() {
+            return;
+        }
+
+        let unique_group_ids: HashSet<String> = items.iter().map(|(gid, _)| gid.clone()).collect();
+        let groups: HashMap<String, Vec<String>> = match notification_group::Entity::find()
+            .filter(notification_group::Column::Id.is_in(unique_group_ids))
+            .all(db)
+            .await
+        {
+            Ok(rows) => rows
+                .into_iter()
+                .map(|g| {
+                    let ids: Vec<String> =
+                        serde_json::from_str(&g.notification_ids_json).unwrap_or_default();
+                    (g.id, ids)
+                })
+                .collect(),
+            Err(e) => {
+                tracing::error!("Failed to batch-load notification groups: {e}");
+                return;
+            }
+        };
+
+        let unique_channel_ids: HashSet<String> = groups
+            .values()
+            .flat_map(|ids| ids.iter().cloned())
+            .collect();
+        if unique_channel_ids.is_empty() {
+            return;
+        }
+
+        let channels_by_id: HashMap<String, notification::Model> =
+            match notification::Entity::find()
+                .filter(notification::Column::Id.is_in(unique_channel_ids))
+                .filter(notification::Column::Enabled.eq(true))
+                .all(db)
+                .await
+            {
+                Ok(rows) => rows.into_iter().map(|n| (n.id.clone(), n)).collect(),
+                Err(e) => {
+                    tracing::error!("Failed to batch-load notification channels: {e}");
+                    return;
+                }
+            };
+
+        let mut deliveries: Vec<(notification::Model, Arc<NotifyContext>)> = Vec::new();
+        for (group_id, ctx) in items {
+            let Some(ids) = groups.get(&group_id) else {
+                tracing::error!(
+                    "Failed to send alert notification: Notification group {group_id} not found"
+                );
+                continue;
+            };
+            let shared_ctx = Arc::new(ctx);
+            for nid in ids {
+                if let Some(channel) = channels_by_id.get(nid) {
+                    deliveries.push((channel.clone(), Arc::clone(&shared_ctx)));
+                }
             }
         }
-        Ok(())
+
+        stream::iter(deliveries)
+            .for_each_concurrent(MAX_CONCURRENT_BATCH_DELIVERIES, |(n, ctx)| async move {
+                if let Err(e) = Self::dispatch(db, config, &n, &ctx).await {
+                    tracing::error!(
+                        "Failed to send notification {} ({}): {e}",
+                        n.name,
+                        n.notify_type
+                    );
+                }
+            })
+            .await;
     }
 
     /// Send a single notification (used for testing).

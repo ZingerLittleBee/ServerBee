@@ -33,8 +33,11 @@ pub(crate) async fn cleanup_once(db: &DatabaseConnection, now: chrono::DateTime<
 }
 
 /// Periodically deletes expired sessions and cleans up in-memory caches (every 3600 seconds).
+/// Deferred by 15s after boot to avoid tick-0 SQLite write contention during startup.
 pub async fn run(state: Arc<AppState>) {
-    let mut interval = tokio::time::interval(Duration::from_secs(3600));
+    let start = tokio::time::Instant::now() + Duration::from_secs(15);
+    let mut interval = tokio::time::interval_at(start, Duration::from_secs(3600));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
         interval.tick().await;

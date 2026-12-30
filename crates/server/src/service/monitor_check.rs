@@ -7,9 +7,12 @@
 //! write, maintenance gating, and failure/recovery notifications. Callers
 //! only choose *when* a check happens; *what a check means* lives here.
 
+use std::sync::Arc;
+
 use chrono::Utc;
 use dashmap::DashMap;
 use sea_orm::{DatabaseConnection, TransactionTrait};
+use tokio::sync::Semaphore;
 
 use crate::config::AppConfig;
 use crate::entity::{service_monitor, service_monitor_record};
@@ -18,6 +21,8 @@ use crate::service::checker::{self, CheckResult};
 use crate::service::maintenance::MaintenanceService;
 use crate::service::notification::{NotificationService, NotifyContext};
 use crate::service::service_monitor::ServiceMonitorService;
+
+const MAX_CONCURRENT_MONITOR_NOTIFICATIONS: usize = 32;
 
 /// Outcome of a check request.
 pub enum CheckOutcome {
@@ -31,6 +36,7 @@ pub enum CheckOutcome {
 /// in-flight check per monitor.
 pub struct MonitorCheckRunner {
     in_flight: DashMap<String, ()>,
+    notify_semaphore: Arc<Semaphore>,
 }
 
 impl Default for MonitorCheckRunner {
@@ -43,22 +49,30 @@ impl MonitorCheckRunner {
     pub fn new() -> Self {
         Self {
             in_flight: DashMap::new(),
+            notify_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_MONITOR_NOTIFICATIONS)),
         }
+    }
+
+    /// Returns true if a check for `monitor_id` is currently running.
+    pub fn is_in_flight(&self, monitor_id: &str) -> bool {
+        self.in_flight.contains_key(monitor_id)
     }
 
     /// Run one complete check transition for the monitor with `monitor_id`.
     ///
     /// Returns [`CheckOutcome::AlreadyRunning`] without touching the database
     /// when a check for the same monitor has not finished yet, so slow checks
-    /// can never interleave their record/state writes. Notification failures
-    /// are logged, not returned: the check itself succeeded.
+    /// can never interleave their record/state writes. External notification
+    /// delivery is spawned asynchronously with bounded concurrency after the
+    /// database transaction commits and the in-flight slot is released, so slow
+    /// webhooks never hold check concurrency permits or stall other monitors.
     pub async fn run_check(
         &self,
         db: &DatabaseConnection,
         config: &AppConfig,
         monitor_id: &str,
     ) -> Result<CheckOutcome, AppError> {
-        let Some(_guard) = self.try_acquire(monitor_id) else {
+        let Some(guard) = self.try_acquire(monitor_id) else {
             return Ok(CheckOutcome::AlreadyRunning);
         };
 
@@ -69,7 +83,8 @@ impl MonitorCheckRunner {
 
         let checker_config: serde_json::Value =
             serde_json::from_str(&monitor.config_json).unwrap_or_default();
-        let result = checker::run_check(&monitor.monitor_type, &monitor.target, &checker_config).await;
+        let result =
+            checker::run_check(&monitor.monitor_type, &monitor.target, &checker_config).await;
 
         let consecutive_failures = if result.success {
             0
@@ -98,10 +113,39 @@ impl MonitorCheckRunner {
         .await?;
         txn.commit().await?;
 
-        self.notify(db, config, &monitor, &result, consecutive_failures)
-            .await;
+        // Release the per-monitor in-flight slot before external notification I/O.
+        drop(guard);
+
+        if Self::should_attempt_notify(&monitor, &result, consecutive_failures) {
+            let db = db.clone();
+            let config = config.clone();
+            let semaphore = Arc::clone(&self.notify_semaphore);
+            tokio::spawn(async move {
+                let Ok(_permit) = semaphore.acquire_owned().await else {
+                    return;
+                };
+                Self::deliver_notification(&db, &config, &monitor, &result, consecutive_failures)
+                    .await;
+            });
+        }
 
         Ok(CheckOutcome::Completed(record))
+    }
+
+    fn should_attempt_notify(
+        monitor: &service_monitor::Model,
+        result: &CheckResult,
+        consecutive_failures: i32,
+    ) -> bool {
+        if monitor.notification_group_id.is_none() {
+            return false;
+        }
+        let threshold = monitor.retry_count.max(0).saturating_add(1);
+        let failure_crossed_threshold = !result.success && consecutive_failures == threshold;
+        let recovered = result.success
+            && monitor.last_status == Some(false)
+            && monitor.consecutive_failures >= threshold;
+        failure_crossed_threshold || recovered
     }
 
     /// Reserve the in-flight slot for `monitor_id`, or return `None` if a
@@ -125,8 +169,19 @@ impl MonitorCheckRunner {
     /// `monitor` carries the *pre-check* state (`last_status`,
     /// `consecutive_failures`), which decides whether this transition is a
     /// new failure past the retry threshold or a recovery.
+    #[cfg(test)]
     async fn notify(
         &self,
+        db: &DatabaseConnection,
+        config: &AppConfig,
+        monitor: &service_monitor::Model,
+        result: &CheckResult,
+        consecutive_failures: i32,
+    ) {
+        Self::deliver_notification(db, config, monitor, result, consecutive_failures).await;
+    }
+
+    async fn deliver_notification(
         db: &DatabaseConnection,
         config: &AppConfig,
         monitor: &service_monitor::Model,
@@ -146,7 +201,7 @@ impl MonitorCheckRunner {
             return;
         }
 
-        if self.any_server_in_maintenance(db, monitor).await {
+        if Self::any_server_in_maintenance(db, monitor).await {
             tracing::debug!(
                 "Skipping notification for service monitor '{}': associated server in maintenance",
                 monitor.name
@@ -193,7 +248,6 @@ impl MonitorCheckRunner {
     }
 
     async fn any_server_in_maintenance(
-        &self,
         db: &DatabaseConnection,
         monitor: &service_monitor::Model,
     ) -> bool {
@@ -201,15 +255,13 @@ impl MonitorCheckRunner {
             return false;
         };
         let server_ids: Vec<String> = serde_json::from_str(server_ids_json).unwrap_or_default();
-        for sid in &server_ids {
-            if MaintenanceService::is_in_maintenance(db, sid)
-                .await
-                .unwrap_or(false)
-            {
-                return true;
-            }
+        if server_ids.is_empty() {
+            return false;
         }
-        false
+        MaintenanceService::get_in_maintenance_set(db, &server_ids, Utc::now())
+            .await
+            .map(|set| !set.is_empty())
+            .unwrap_or(false)
     }
 }
 
@@ -561,5 +613,122 @@ mod tests {
         assert_eq!(*events.lock().await, vec!["triggered", "recovered"]);
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn run_check_releases_permit_before_slow_webhook_preventing_fast_monitor_starvation() {
+        use axum::{Router, routing::post};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (db, _tmp) = setup_test_db().await;
+        let delivered = Arc::new(AtomicUsize::new(0));
+        let delivered_c = Arc::clone(&delivered);
+        let app = Router::new().route(
+            "/hook",
+            post(move |_body: String| {
+                let d = Arc::clone(&delivered_c);
+                async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+                    d.fetch_add(1, Ordering::Relaxed);
+                    "ok"
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let _guard = NotificationService::allow_test_loopback_port(port);
+        let srv_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let now = Utc::now();
+        crate::entity::notification::ActiveModel {
+            id: Set("mon-slow-wh".into()),
+            name: Set("Slow Hook".into()),
+            notify_type: Set("webhook".into()),
+            config_json: Set(format!(
+                r#"{{"url":"http://127.0.0.1:{port}/hook","method":"POST"}}"#
+            )),
+            enabled: Set(true),
+            created_at: Set(now),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        crate::entity::notification_group::ActiveModel {
+            id: Set("mon-slow-grp".into()),
+            name: Set("Slow Group".into()),
+            notification_ids_json: Set(r#"["mon-slow-wh"]"#.into()),
+            created_at: Set(now),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        // 4 monitors that trigger the 450ms webhook on first failure (retry_count = 0)
+        for i in 0..4 {
+            service_monitor::ActiveModel {
+                id: Set(format!("slow-{i}")),
+                name: Set(format!("Slow {i}")),
+                monitor_type: Set("tcp".into()),
+                target: Set("no-port".into()),
+                interval: Set(60),
+                config_json: Set("{}".into()),
+                notification_group_id: Set(Some("mon-slow-grp".into())),
+                retry_count: Set(0),
+                server_ids_json: Set(None),
+                enabled: Set(true),
+                last_status: Set(None),
+                consecutive_failures: Set(0),
+                last_checked_at: Set(None),
+                created_at: Set(now),
+                updated_at: Set(now),
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+        // 16 fast monitors without webhooks
+        for i in 0..16 {
+            insert_monitor(&db, &format!("fast-{i}"), "tcp", "no-port", 1, None, 0).await;
+        }
+
+        let runner = Arc::new(MonitorCheckRunner::new());
+        let cfg = Arc::new(AppConfig::default());
+        let sem = Arc::new(Semaphore::new(4));
+
+        let t0 = std::time::Instant::now();
+        let mut js = tokio::task::JoinSet::new();
+        for id in (0..4)
+            .map(|i| format!("slow-{i}"))
+            .chain((0..16).map(|i| format!("fast-{i}")))
+        {
+            let db = db.clone();
+            let cfg = Arc::clone(&cfg);
+            let runner = Arc::clone(&runner);
+            let sem = Arc::clone(&sem);
+            js.spawn(async move {
+                let _permit = sem.acquire().await.unwrap();
+                runner.run_check(&db, &cfg, &id).await.unwrap();
+            });
+        }
+        while js.join_next().await.is_some() {}
+        let all_checks_elapsed = t0.elapsed();
+
+        // Checks must complete well before the 450ms webhooks finish.
+        assert!(
+            all_checks_elapsed < std::time::Duration::from_millis(350),
+            "fast monitors were starved by slow webhooks: {all_checks_elapsed:?}"
+        );
+
+        // Webhooks still deliver asynchronously.
+        for _ in 0..40 {
+            if delivered.load(Ordering::Relaxed) == 4 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        srv_handle.abort();
+        assert_eq!(delivered.load(Ordering::Relaxed), 4);
     }
 }
