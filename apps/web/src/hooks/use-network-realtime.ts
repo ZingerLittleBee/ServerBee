@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { subscribeBrowserMessage } from '@/hooks/use-servers-ws'
+import { subscribeServerBrowserMessage } from '@/hooks/use-servers-ws'
 import type { NetworkProbeResultData } from '@/lib/network-types'
 
 const MAX_POINTS = 200
@@ -60,7 +60,10 @@ export function useNetworkRealtime(serverId: string) {
     [serverId]
   )
 
-  useEffect(() => subscribeBrowserMessage('network_probe_update', handleUpdate), [handleUpdate])
+  useEffect(
+    () => (serverId ? subscribeServerBrowserMessage('network_probe_update', serverId, handleUpdate) : undefined),
+    [handleUpdate, serverId]
+  )
 
   const reset = useCallback(() => {
     const empty = { data: EMPTY_DATA, serverId: serverIdRef.current }

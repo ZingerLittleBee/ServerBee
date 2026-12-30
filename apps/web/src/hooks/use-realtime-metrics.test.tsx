@@ -233,4 +233,63 @@ describe('useRealtimeMetrics', () => {
     expect(result.current).toHaveLength(1)
     expect(result.current[0].cpu).toBe(20)
   })
+
+  it('evicts least-recently-used servers beyond the 16-server LRU cache cap', () => {
+    const { queryClient, Wrapper } = createTestEnv()
+    const servers = Array.from({ length: 20 }, (_, i) =>
+      makeMetrics({ id: `s-${i}`, cpu: i + 1, last_active: 1000 + i })
+    )
+    setLiveServers(queryClient, servers)
+
+    // Visit s-0 and record a second point so we can detect cache retention vs fresh re-seed
+    const first = renderHook(() => useRealtimeMetrics('s-0'), { wrapper: Wrapper })
+    act(() => {
+      servers[0] = makeMetrics({ id: 's-0', cpu: 99, last_active: 2000 })
+      setLiveServers(queryClient, [...servers])
+    })
+    expect(first.result.current).toHaveLength(2)
+    first.unmount()
+
+    // Visit 16 other servers (s-1..s-16) to push s-0 out of the 16-entry LRU cache
+    for (let i = 1; i <= 16; i += 1) {
+      const h = renderHook(() => useRealtimeMetrics(`s-${i}`), { wrapper: Wrapper })
+      h.unmount()
+    }
+
+    // Re-mounting s-0 should re-seed with just 1 current point (cached 2-point history evicted)
+    const revisited = renderHook(() => useRealtimeMetrics('s-0'), { wrapper: Wrapper })
+    expect(revisited.result.current).toHaveLength(1)
+    expect(revisited.result.current[0].cpu).toBe(99)
+    revisited.unmount()
+  })
+
+  it('drops cached buffers for removed servers', () => {
+    const { queryClient, Wrapper } = createTestEnv()
+    setLiveServers(queryClient, [
+      makeMetrics({ id: 's1', cpu: 10, last_active: 1000 }),
+      makeMetrics({ id: 's2', cpu: 20, last_active: 1000 })
+    ])
+
+    const h1 = renderHook(() => useRealtimeMetrics('s1'), { wrapper: Wrapper })
+    act(() => {
+      setLiveServers(queryClient, [
+        makeMetrics({ id: 's1', cpu: 30, last_active: 1005 }),
+        makeMetrics({ id: 's2', cpu: 20, last_active: 1000 })
+      ])
+    })
+    expect(h1.result.current).toHaveLength(2)
+    h1.unmount()
+
+    // Remove s1 from the catalog, then visit s2 (which prunes removed entries)
+    setLiveServers(queryClient, [makeMetrics({ id: 's2', cpu: 20, last_active: 1000 })])
+    const h2 = renderHook(() => useRealtimeMetrics('s2'), { wrapper: Wrapper })
+    h2.unmount()
+
+    // Re-add s1 later — should seed fresh with 1 point instead of stale pre-removal history
+    setLiveServers(queryClient, [makeMetrics({ id: 's1', cpu: 55, last_active: 2000 })])
+    const h1Again = renderHook(() => useRealtimeMetrics('s1'), { wrapper: Wrapper })
+    expect(h1Again.result.current).toHaveLength(1)
+    expect(h1Again.result.current[0].cpu).toBe(55)
+    h1Again.unmount()
+  })
 })

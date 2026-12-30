@@ -1,7 +1,7 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Activity, BarChart3, ShieldAlert, ShieldCheck } from 'lucide-react'
 import type * as React from 'react'
-import { useMemo } from 'react'
+import { memo, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { IpQualityTab } from '@/components/ip-quality/ip-quality-tab'
 import { ServerSecurityTab } from '@/components/security/server-security-tab'
@@ -117,9 +117,47 @@ function useAdminGpuRecords(
   })
 }
 
+const LiveNetworkBar = memo(function LiveNetworkBar({
+  isAdminVariant,
+  isMetricsTabActive,
+  publicMetricsSnapshot,
+  serverId
+}: {
+  isAdminVariant: boolean
+  isMetricsTabActive: boolean
+  publicMetricsSnapshot: PublicServerDetail['metrics'] | null
+  serverId: string
+}) {
+  const { t } = useTranslation('servers')
+  // Pulls the live-traffic strip data from the WS-driven server catalog.
+  // Isolated in this leaf component so 1Hz WS updates never re-render the
+  // static historical charts or uptime card in ServerDetailContent.
+  const { data: liveData } = useLiveServer(serverId, { enabled: isAdminVariant && isMetricsTabActive })
+  const { netInLabel, netOutLabel, netTotalLabel } = deriveNetworkLabels(
+    isAdminVariant,
+    liveData,
+    publicMetricsSnapshot
+  )
+
+  return (
+    <div className="mb-6 flex flex-wrap gap-6 rounded-xl bg-card p-3 text-sm ring-1 ring-foreground/10">
+      <span className="text-muted-foreground">
+        {t('detail_network_in')} <span className="font-medium text-foreground">{netInLabel}</span>
+      </span>
+      <span className="text-muted-foreground">
+        {t('detail_network_out')} <span className="font-medium text-foreground">{netOutLabel}</span>
+      </span>
+      {netTotalLabel !== null && (
+        <span className="text-muted-foreground">
+          {t('detail_network_total')} <span className="font-medium text-foreground">{netTotalLabel}</span>
+        </span>
+      )}
+    </div>
+  )
+})
+
 export function ServerDetailContent(props: ServerDetailContentProps) {
   const { activeTab, networkTab, rangeKey, server, serverId, onRangeChange, onTabChange, variant } = props
-  const { t } = useTranslation('servers')
   const isPublic = variant === 'public'
   const isAdminVariant = !isPublic
   const ranges = rangesForVariant(variant)
@@ -136,10 +174,6 @@ export function ServerDetailContent(props: ServerDetailContentProps) {
   )
   const realtimeData = useRealtimeMetrics(serverId, isAdminVariant && isRealtime && isMetricsTabActive)
   const { data: gpuRecords } = useAdminGpuRecords(serverId, range, isAdminVariant, isRealtime, isMetricsTabActive)
-  // Pulls the live-traffic strip data from the WS-driven server catalog.
-  // Public variant intentionally does not subscribe; the strip falls back to
-  // the snapshot in `PublicServerDetail.metrics`.
-  const { data: liveData } = useLiveServer(serverId, { enabled: isAdminVariant && isMetricsTabActive })
 
   const memTotal = server.mem_total ?? 0
   const diskTotal = server.disk_total ?? 0
@@ -173,18 +207,20 @@ export function ServerDetailContent(props: ServerDetailContentProps) {
     [isAdminVariant, isRealtime, adminRecords]
   )
 
-  const hasTemperature =
-    !isRealtime && chartData.some((d) => 'temperature' in d && d.temperature != null && (d.temperature as number) > 0)
+  const hasTemperature = useMemo(
+    () =>
+      !isRealtime &&
+      chartData.some((d) => 'temperature' in d && d.temperature != null && (d.temperature as number) > 0),
+    [chartData, isRealtime]
+  )
   const hasDiskIo = isAdminVariant && !isRealtime && diskIoPerDiskData.length > 0
   const hasGpu = !isRealtime && gpuChartData.length > 0
-  const availableMetrics: AvailableMetrics = { diskIo: hasDiskIo, gpu: hasGpu, temperature: hasTemperature }
+  const availableMetrics = useMemo<AvailableMetrics>(
+    () => ({ diskIo: hasDiskIo, gpu: hasGpu, temperature: hasTemperature }),
+    [hasDiskIo, hasGpu, hasTemperature]
+  )
 
   const publicMetricsSnapshot = isAdminVariant || isAdminServer(server) ? null : server.metrics
-  const { netInLabel, netOutLabel, netTotalLabel } = deriveNetworkLabels(
-    isAdminVariant,
-    liveData,
-    publicMetricsSnapshot
-  )
 
   const adminServer = isAdminServer(server) ? server : null
   const embeddedPublicUptimeDays = isAdminServer(server) ? undefined : server.uptime_daily
@@ -203,19 +239,12 @@ export function ServerDetailContent(props: ServerDetailContentProps) {
       {/* Network bar — admin: WS-driven live data. Public: snapshot from
           PublicServerDetail.metrics. In both cases we render placeholders
           before data is available so the content below does not shift down. */}
-      <div className="mb-6 flex flex-wrap gap-6 rounded-xl bg-card p-3 text-sm ring-1 ring-foreground/10">
-        <span className="text-muted-foreground">
-          {t('detail_network_in')} <span className="font-medium text-foreground">{netInLabel}</span>
-        </span>
-        <span className="text-muted-foreground">
-          {t('detail_network_out')} <span className="font-medium text-foreground">{netOutLabel}</span>
-        </span>
-        {netTotalLabel !== null && (
-          <span className="text-muted-foreground">
-            {t('detail_network_total')} <span className="font-medium text-foreground">{netTotalLabel}</span>
-          </span>
-        )}
-      </div>
+      <LiveNetworkBar
+        isAdminVariant={isAdminVariant}
+        isMetricsTabActive={isMetricsTabActive}
+        publicMetricsSnapshot={publicMetricsSnapshot}
+        serverId={serverId}
+      />
 
       <UptimeCard initialPublicDays={embeddedPublicUptimeDays} isPublic={isPublic} serverId={serverId} />
     </div>
@@ -238,6 +267,7 @@ export function ServerDetailContent(props: ServerDetailContentProps) {
             formatTime={chartFormatTime}
             formatTooltipLabel={tooltipFormatTime}
             gpuChartData={gpuChartData}
+            isRealtime={isRealtime}
             onRangeChange={onRangeChange}
             rangeIndex={rangeIndex}
             ranges={ranges}
@@ -361,12 +391,13 @@ interface AvailableMetrics {
   temperature: boolean
 }
 
-function MetricsTabContent({
+const MetricsTabContent = memo(function MetricsTabContent({
   availableMetrics,
   chartData,
   diskIoMergedData,
   diskIoPerDiskData,
   gpuChartData,
+  isRealtime,
   onRangeChange,
   rangeIndex,
   ranges,
@@ -383,6 +414,7 @@ function MetricsTabContent({
     name: string
   }[]
   gpuChartData: Record<string, unknown>[]
+  isRealtime: boolean
   onRangeChange?: (rangeKey: RangeKey) => void
   rangeIndex: number
   ranges: TimeRange[]
@@ -423,6 +455,7 @@ function MetricsTabContent({
       <div className="grid gap-4 lg:grid-cols-2">
         {METRIC_CHART_SPECS.filter((spec) => !spec.gate || gates[spec.gate]).map((spec) => (
           <MetricsChart
+            animateDataTransitions={!isRealtime}
             color={spec.color}
             data={spec.source === 'gpu' ? gpuChartData : chartData}
             dataKey={spec.dataKey}
@@ -447,9 +480,9 @@ function MetricsTabContent({
       {!isPublic && <TrafficCard serverId={serverId} />}
     </div>
   )
-}
+})
 
-function UptimeCard({
+const UptimeCard = memo(function UptimeCard({
   initialPublicDays,
   isPublic,
   serverId
@@ -500,4 +533,4 @@ function UptimeCard({
       <UptimeTimeline appearance="status-history" days={uptimeDays} height={34} rangeDays={90} showLabels showLegend />
     </div>
   )
-}
+})

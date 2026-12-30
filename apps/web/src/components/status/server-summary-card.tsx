@@ -1,6 +1,6 @@
 import { Link } from '@tanstack/react-router'
 import { Wrench } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { memo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { CountryFlag } from '@/components/country-flag'
 import { CompactMetric } from '@/components/server/compact-metric'
@@ -52,7 +52,7 @@ interface Props {
   server: PublicServerSummary
 }
 
-export function ServerSummaryCard({ server, clickable }: Props) {
+export const ServerSummaryCard = memo(function ServerSummaryCard({ server, clickable }: Props) {
   const { t } = useTranslation(['status', 'servers'])
   const m = server.metrics
   const memPct = m ? metricPercent(m.mem_used, m.mem_total) : 0
@@ -231,4 +231,4 @@ export function ServerSummaryCard({ server, clickable }: Props) {
     )
   }
   return body
-}
+})

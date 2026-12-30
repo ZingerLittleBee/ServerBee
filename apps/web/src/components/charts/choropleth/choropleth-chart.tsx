@@ -1,9 +1,9 @@
 'use client'
 
-import { Mercator } from '@visx/geo'
 import { ParentSize } from '@visx/responsive'
 import type { TransformMatrix } from '@visx/zoom'
 import { Zoom } from '@visx/zoom'
+import { geoMercator, geoPath } from 'd3-geo'
 import type { FeatureCollection, Geometry } from 'geojson'
 import type { Transition } from 'motion/react'
 import React, { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -55,6 +55,7 @@ export interface ChoroplethChartProps {
 }
 
 const DEFAULT_MARGIN: Margin = { top: 0, right: 0, bottom: 0, left: 0 }
+const DEFAULT_CENTER: [number, number] = [0, 20]
 
 // Known SVG component displayNames
 const SVG_COMPONENT_NAMES = new Set(['ChoroplethFeature', 'ChoroplethTooltip'])
@@ -340,8 +341,16 @@ function ChoroplethChartInner({
   const innerHeight = height - margin.top - margin.bottom
 
   const scale = scaleProp ?? (innerWidth / 630) * 100
+  const centerLon = center[0]
+  const centerLat = center[1]
+  const translateX = translateProp ? translateProp[0] : innerWidth / 2 + margin.left
+  const translateY = translateProp ? translateProp[1] : innerHeight / 2 + margin.top + 50
 
-  const translate = translateProp ?? [innerWidth / 2 + margin.left, innerHeight / 2 + margin.top + 50]
+  const mercator = useMemo<MercatorRenderProps>(() => {
+    const projection = geoMercator().scale(scale).translate([translateX, translateY]).center([centerLon, centerLat])
+    const path = geoPath().projection(projection)
+    return { path, projection }
+  }, [centerLon, centerLat, scale, translateX, translateY])
 
   const { svgChildren, overlayChildren } = useMemo(() => separateChildren(children), [children])
 
@@ -369,43 +378,34 @@ function ChoroplethChartInner({
     innerWidth,
     isLoaded,
     margin,
+    mercator,
     overlayChildren,
     revealEpoch,
     svgChildren,
     width
   }
 
-  return (
-    <Mercator center={center} data={data.features} scale={scale} translate={translate as [number, number]}>
-      {(mercator) => {
-        const content = (zoom?: ZoomInstance<SVGSVGElement>) => (
-          <ChoroplethMercatorContent {...mercatorContentProps} mercator={mercator} zoom={zoom} />
-        )
+  if (zoomEnabled) {
+    return (
+      <Zoom<SVGSVGElement>
+        height={height}
+        initialTransformMatrix={initialZoom}
+        scaleXMax={zoomMax}
+        scaleXMin={zoomMin}
+        scaleYMax={zoomMax}
+        scaleYMin={zoomMin}
+        wheelDelta={(event) => {
+          const zoomScale = event.deltaY > 0 ? 0.95 : 1.05
+          return { scaleX: zoomScale, scaleY: zoomScale }
+        }}
+        width={width}
+      >
+        {(zoom) => <ChoroplethMercatorContent {...mercatorContentProps} zoom={zoom} />}
+      </Zoom>
+    )
+  }
 
-        if (zoomEnabled) {
-          return (
-            <Zoom<SVGSVGElement>
-              height={height}
-              initialTransformMatrix={initialZoom}
-              scaleXMax={zoomMax}
-              scaleXMin={zoomMin}
-              scaleYMax={zoomMax}
-              scaleYMin={zoomMin}
-              wheelDelta={(event) => {
-                const zoomScale = event.deltaY > 0 ? 0.95 : 1.05
-                return { scaleX: zoomScale, scaleY: zoomScale }
-              }}
-              width={width}
-            >
-              {(zoom) => content(zoom)}
-            </Zoom>
-          )
-        }
-
-        return content()
-      }}
-    </Mercator>
-  )
+  return <ChoroplethMercatorContent {...mercatorContentProps} />
 }
 
 export function ChoroplethChart({
@@ -416,7 +416,7 @@ export function ChoroplethChart({
   revealSignature,
   aspectRatio = '16 / 9',
   scale,
-  center = [0, 20],
+  center = DEFAULT_CENTER,
   translate,
   zoomEnabled = false,
   zoomMin = 0.5,

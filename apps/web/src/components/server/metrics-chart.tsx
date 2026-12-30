@@ -1,7 +1,9 @@
+import { memo, useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { MetricAreaPlot } from '@/components/charts/metric-area-plot'
 
 interface MetricsChartProps {
+  animateDataTransitions?: boolean
   color?: string
   data: Record<string, unknown>[]
   dataKey: string
@@ -23,7 +25,8 @@ function defaultFormatValue(value: number): string {
   return value.toFixed(1)
 }
 
-export function MetricsChart({
+export const MetricsChart = memo(function MetricsChart({
+  animateDataTransitions = true,
   title,
   data,
   dataKey,
@@ -37,27 +40,35 @@ export function MetricsChart({
 }: MetricsChartProps) {
   const { t } = useTranslation('servers')
 
+  const series = useMemo(() => [{ dataKey, label: title, color }], [color, dataKey, title])
+  const formatChartValue = useCallback((value: number) => `${formatValue(value)}${unit}`, [formatValue, unit])
+  const formatYAxisValue = useCallback(
+    (value: number) => {
+      if (value === 0) {
+        return ''
+      }
+      return formatTick ? formatTick(value) : String(value)
+    },
+    [formatTick]
+  )
+
   return (
     <div className="min-w-0 rounded-lg border bg-card p-4">
       <h3 className="mb-3 font-semibold text-sm">{title}</h3>
       <MetricAreaPlot
+        animateDataTransitions={animateDataTransitions}
         ariaLabel={title}
         className="h-[260px] w-full"
         data={data}
         formatTime={formatTime}
         formatTooltipLabel={formatTooltipLabel}
-        formatValue={(value) => `${formatValue(value)}${unit}`}
-        formatYAxisValue={(value) => {
-          if (value === 0) {
-            return ''
-          }
-          return formatTick ? formatTick(value) : String(value)
-        }}
-        series={[{ dataKey, label: title, color }]}
+        formatValue={formatChartValue}
+        formatYAxisValue={formatYAxisValue}
+        series={series}
         timeLabel={t('chart_time')}
         yDomain={domain}
         yMarginLeft={formatTick ? 68 : 52}
       />
     </div>
   )
-}
+})

@@ -1,5 +1,83 @@
 import i18next from 'i18next'
 
+const MAX_FORMATTER_CACHE_ENTRIES = 64
+const formatterCache = new Map<string, Intl.DateTimeFormat>()
+
+const DEFAULT_DATE_TIME_FIELDS: Intl.DateTimeFormatOptions = {
+  year: 'numeric',
+  month: 'numeric',
+  day: 'numeric',
+  hour: 'numeric',
+  minute: 'numeric',
+  second: 'numeric'
+}
+
+const DEFAULT_DATE_ONLY_FIELDS: Intl.DateTimeFormatOptions = {
+  year: 'numeric',
+  month: 'numeric',
+  day: 'numeric'
+}
+
+function hasAnyDateTimeComponent(opts: Intl.DateTimeFormatOptions): boolean {
+  return (
+    opts.dateStyle !== undefined ||
+    opts.timeStyle !== undefined ||
+    opts.weekday !== undefined ||
+    opts.year !== undefined ||
+    opts.month !== undefined ||
+    opts.day !== undefined ||
+    opts.dayPeriod !== undefined ||
+    opts.hour !== undefined ||
+    opts.minute !== undefined ||
+    opts.second !== undefined ||
+    opts.fractionalSecondDigits !== undefined
+  )
+}
+
+function hasAnyDateComponent(opts: Intl.DateTimeFormatOptions): boolean {
+  return (
+    opts.dateStyle !== undefined ||
+    opts.timeStyle !== undefined ||
+    opts.weekday !== undefined ||
+    opts.year !== undefined ||
+    opts.month !== undefined ||
+    opts.day !== undefined
+  )
+}
+
+function buildOptionsKey(locale: string, opts: Intl.DateTimeFormatOptions): string {
+  const keys = Object.keys(opts)
+  if (keys.length === 0) {
+    return `${locale}|`
+  }
+  keys.sort()
+  let key = locale
+  for (const k of keys) {
+    const val = (opts as Record<string, unknown>)[k]
+    if (val !== undefined) {
+      key += `|${k}=${String(val)}`
+    }
+  }
+  return key
+}
+
+function getDateTimeFormatter(locale: string, opts: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const key = buildOptionsKey(locale, opts)
+  const cached = formatterCache.get(key)
+  if (cached) {
+    return cached
+  }
+  const formatter = new Intl.DateTimeFormat(locale, opts)
+  if (formatterCache.size >= MAX_FORMATTER_CACHE_ENTRIES) {
+    const oldestKey = formatterCache.keys().next().value
+    if (oldestKey !== undefined) {
+      formatterCache.delete(oldestKey)
+    }
+  }
+  formatterCache.set(key, formatter)
+  return formatter
+}
+
 /**
  * Map the active app language (from the i18n language switcher) to a BCP-47
  * locale for Intl / toLocale* date formatting. Without this, dates fall back to
@@ -19,12 +97,13 @@ export function formatDate(date: Date | string | number | undefined, opts: Intl.
   }
 
   try {
-    return new Intl.DateTimeFormat(activeLocale(), {
+    const resolvedOpts: Intl.DateTimeFormatOptions = {
       month: opts.month ?? 'long',
       day: opts.day ?? 'numeric',
       year: opts.year ?? 'numeric',
       ...opts
-    }).format(new Date(date))
+    }
+    return getDateTimeFormatter(activeLocale(), resolvedOpts).format(new Date(date))
   } catch (_err) {
     return ''
   }
@@ -40,7 +119,12 @@ export function formatDateShort(
   }
 
   try {
-    return new Date(date).toLocaleDateString(activeLocale(), opts)
+    const parsed = date instanceof Date ? date : new Date(date)
+    if (Number.isNaN(parsed.getTime())) {
+      return 'Invalid Date'
+    }
+    const resolvedOpts = hasAnyDateComponent(opts) ? opts : { ...DEFAULT_DATE_ONLY_FIELDS, ...opts }
+    return getDateTimeFormatter(activeLocale(), resolvedOpts).format(parsed)
   } catch (_err) {
     return ''
   }
@@ -53,7 +137,12 @@ export function formatDateTime(date: Date | string | number | null | undefined, 
   }
 
   try {
-    return new Date(date).toLocaleString(activeLocale(), opts)
+    const parsed = date instanceof Date ? date : new Date(date)
+    if (Number.isNaN(parsed.getTime())) {
+      return 'Invalid Date'
+    }
+    const resolvedOpts = hasAnyDateTimeComponent(opts) ? opts : { ...DEFAULT_DATE_TIME_FIELDS, ...opts }
+    return getDateTimeFormatter(activeLocale(), resolvedOpts).format(parsed)
   } catch (_err) {
     return ''
   }

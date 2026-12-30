@@ -17,9 +17,9 @@ import { useCostOverview } from '@/hooks/use-cost'
 import { useDataTable } from '@/hooks/use-data-table'
 import { useNetworkOverview, useNetworkSetting } from '@/hooks/use-network-api'
 import { useScrollViewportHeight } from '@/hooks/use-scroll-viewport-height'
-import { useTrafficOverview } from '@/hooks/use-traffic-overview'
+import { type TrafficOverviewItem, useTrafficOverview } from '@/hooks/use-traffic-overview'
 import { api } from '@/lib/api-client'
-import type { ServerGroup } from '@/lib/api-schema'
+import type { ServerCostOverview, ServerGroup } from '@/lib/api-schema'
 import { withMockServers } from '@/lib/dev-mock-servers'
 import { countCleanupCandidates } from '@/lib/orphan-server-utils'
 import { projectServerCatalog, refreshServerCatalog, type ServerMetrics, useLiveServers } from '@/lib/server-catalog'
@@ -70,6 +70,164 @@ function useIncrementalReveal(total: number, enabled: boolean, step = GRID_REVEA
   return { visibleCount, hasMore, sentinelRef }
 }
 
+interface ServersTableViewProps {
+  cleanupPending: boolean
+  costByServerId: Map<string, ServerCostOverview>
+  filtered: ServerMetrics[]
+  groupMap: Map<string, string>
+  groups: ServerGroup[] | undefined
+  hasNoMatches: boolean
+  hasResults: boolean
+  isAdmin: boolean
+  isEmpty: boolean
+  onAddServer: () => void
+  onCleanup: () => void
+  onEdit: (id: string) => void
+  onOpenDiscoveries: () => void
+  onSearchChange: (value: string) => void
+  onViewModeChange: (value: 'grid' | 'table') => void
+  orphanCount: number
+  pendingDiscoveriesCount: number
+  search: string
+  trafficByServerId: Map<string, TrafficOverviewItem>
+}
+
+/**
+ * Mounted ONLY while viewMode === 'table' so Grid view skips the entire
+ * TanStack Table sorting/filtering/faceting pipeline on 1Hz WS updates.
+ */
+function ServersTableView({
+  cleanupPending,
+  costByServerId,
+  filtered,
+  groupMap,
+  groups,
+  hasNoMatches,
+  hasResults,
+  isAdmin,
+  isEmpty,
+  onAddServer,
+  onCleanup,
+  onEdit,
+  onOpenDiscoveries,
+  onSearchChange,
+  onViewModeChange,
+  orphanCount,
+  pendingDiscoveriesCount,
+  search,
+  trafficByServerId
+}: ServersTableViewProps) {
+  const { t } = useTranslation(['servers', 'common'])
+  const queryClient = useQueryClient()
+  const [selectMode, setSelectMode] = useState(false)
+
+  const groupOptions = useMemo(
+    () =>
+      (groups ?? []).map((g) => ({
+        label: g.name,
+        value: g.id
+      })),
+    [groups]
+  )
+
+  const statusOptions = useMemo(
+    () => [
+      { label: t('servers:status_online'), value: 'online' },
+      { label: t('servers:status_offline'), value: 'offline' }
+    ],
+    [t]
+  )
+
+  const columns = useMemo<ColumnDef<ServerMetrics>[]>(
+    () =>
+      buildServerColumns({
+        t,
+        costByServerId,
+        groupMap,
+        groupOptions,
+        statusOptions,
+        selectMode,
+        onEdit,
+        trafficByServerId
+      }),
+    [t, costByServerId, groupMap, groupOptions, statusOptions, trafficByServerId, selectMode, onEdit]
+  )
+
+  const { table } = useDataTable({
+    data: filtered,
+    columns,
+    pageCount: -1,
+    initialState: {
+      sorting: [{ id: 'name', desc: false }],
+      pagination: { pageIndex: 0, pageSize: 20 },
+      columnVisibility: { group: false, 'status-dot': false }
+    },
+    getRowId: (row) => row.id
+  })
+
+  const selectedIds = table.getSelectedRowModel().rows.map((r) => r.original.id)
+  const selectedCount = selectedIds.length
+
+  const batchDeleteMutation = useMutation({
+    mutationFn: (ids: string[]) => api.post<{ deleted: number }>('/api/servers/batch-delete', { ids }),
+    onSuccess: (_data, ids) => {
+      table.toggleAllRowsSelected(false)
+      projectServerCatalog(queryClient, { kind: 'servers_removed', serverIds: ids })
+    }
+  })
+
+  const handleBatchDelete = () => {
+    if (selectedCount === 0) {
+      return
+    }
+    const count = selectedCount
+    batchDeleteMutation.mutate(selectedIds, {
+      onSuccess: () => {
+        toast.success(t('toast_deleted', { count }))
+      },
+      onError: () => {
+        toast.error(t('toast_batch_delete_failed'))
+      }
+    })
+  }
+
+  const toggleSelectMode = () => {
+    setSelectMode((prev) => {
+      if (prev) {
+        table.toggleAllRowsSelected(false)
+      }
+      return !prev
+    })
+  }
+
+  return (
+    <>
+      <ServersPageToolbar
+        batchDeletePending={batchDeleteMutation.isPending}
+        cleanupPending={cleanupPending}
+        isAdmin={isAdmin}
+        onAddServer={onAddServer}
+        onBatchDelete={handleBatchDelete}
+        onCleanup={onCleanup}
+        onOpenDiscoveries={onOpenDiscoveries}
+        onSearchChange={onSearchChange}
+        onToggleSelectMode={toggleSelectMode}
+        onViewModeChange={onViewModeChange}
+        orphanCount={orphanCount}
+        pendingDiscoveriesCount={pendingDiscoveriesCount}
+        search={search}
+        selectedCount={selectedCount}
+        selectMode={selectMode}
+        table={table}
+        viewMode="table"
+      />
+      {isEmpty && <ServersEmptyState />}
+      {hasNoMatches && <ServersNoResults onClear={() => onSearchChange('')} query={search} />}
+      {hasResults && <DataTable fillHeight rowClassName={(row) => !row.original.online && 'grayscale'} table={table} />}
+    </>
+  )
+}
+
 function ServersListPage() {
   const { t } = useTranslation(['servers', 'common'])
   const queryClient = useQueryClient()
@@ -77,7 +235,6 @@ function ServersListPage() {
   const isAdmin = user?.role === 'admin'
   const [addOpen, setAddOpen] = useState(false)
   const [addInitialTab, setAddInitialTab] = useState<'manual' | 'tailscale' | undefined>(undefined)
-  const [selectMode, setSelectMode] = useState(false)
   const pendingDiscoveriesCount = useTailscaleDiscoveryStore((s) => s.pendingCount)
   const navigate = Route.useNavigate()
   const { q: search, view: viewParam } = Route.useSearch()
@@ -154,54 +311,8 @@ function ServersListPage() {
     [isGridView, filtered, visibleCount]
   )
 
-  const groupOptions = useMemo(
-    () =>
-      (groups ?? []).map((g) => ({
-        label: g.name,
-        value: g.id
-      })),
-    [groups]
-  )
-
-  const statusOptions = useMemo(
-    () => [
-      { label: t('servers:status_online'), value: 'online' },
-      { label: t('servers:status_offline'), value: 'offline' }
-    ],
-    [t]
-  )
-
-  const columns = useMemo<ColumnDef<ServerMetrics>[]>(
-    () =>
-      buildServerColumns({
-        t,
-        costByServerId,
-        groupMap,
-        groupOptions,
-        statusOptions,
-        selectMode,
-        onEdit: setEditingId,
-        trafficOverview
-      }),
-    [t, costByServerId, groupMap, groupOptions, statusOptions, trafficOverview, selectMode]
-  )
-
-  const { table } = useDataTable({
-    data: filtered,
-    columns,
-    pageCount: -1,
-    initialState: {
-      sorting: [{ id: 'name', desc: false }],
-      pagination: { pageIndex: 0, pageSize: 20 },
-      columnVisibility: { group: false, 'status-dot': false }
-    },
-    getRowId: (row) => row.id
-  })
-
-  const selectedIds = table.getSelectedRowModel().rows.map((r) => r.original.id)
-  const selectedCount = selectedIds.length
-
   const orphanCount = countCleanupCandidates(servers)
+  const isEmpty = servers.length === 0
   const hasNoMatches = servers.length > 0 && filtered.length === 0
   const hasResults = filtered.length > 0
 
@@ -220,36 +331,14 @@ function ServersListPage() {
     }
   })
 
-  const batchDeleteMutation = useMutation({
-    mutationFn: (ids: string[]) => api.post<{ deleted: number }>('/api/servers/batch-delete', { ids }),
-    onSuccess: (_data, ids) => {
-      table.toggleAllRowsSelected(false)
-      projectServerCatalog(queryClient, { kind: 'servers_removed', serverIds: ids })
-    }
-  })
-
-  const handleBatchDelete = () => {
-    if (selectedCount === 0) {
-      return
-    }
-    const count = selectedCount
-    batchDeleteMutation.mutate(selectedIds, {
-      onSuccess: () => {
-        toast.success(t('toast_deleted', { count }))
-      },
-      onError: () => {
-        toast.error(t('toast_batch_delete_failed'))
-      }
-    })
+  const handleOpenAddServer = () => {
+    setAddInitialTab(undefined)
+    setAddOpen(true)
   }
 
-  const toggleSelectMode = () => {
-    setSelectMode((prev) => {
-      if (prev) {
-        table.toggleAllRowsSelected(false)
-      }
-      return !prev
-    })
+  const handleOpenDiscoveries = () => {
+    setAddInitialTab('tailscale')
+    setAddOpen(true)
   }
 
   return (
@@ -269,66 +358,82 @@ function ServersListPage() {
         {/* The toolbar carries no visible title; without it the heading outline
           starts at the card/table headings. */}
         <h1 className="sr-only">{t('servers:title')}</h1>
-        <ServersPageToolbar
-          batchDeletePending={batchDeleteMutation.isPending}
-          cleanupPending={cleanupMutation.isPending}
-          isAdmin={isAdmin}
-          onAddServer={() => {
-            setAddInitialTab(undefined)
-            setAddOpen(true)
-          }}
-          onBatchDelete={handleBatchDelete}
-          onCleanup={() => cleanupMutation.mutate()}
-          onOpenDiscoveries={() => {
-            setAddInitialTab('tailscale')
-            setAddOpen(true)
-          }}
-          onSearchChange={setSearch}
-          onToggleSelectMode={toggleSelectMode}
-          onViewModeChange={setViewMode}
-          orphanCount={orphanCount}
-          pendingDiscoveriesCount={pendingDiscoveriesCount}
-          search={search}
-          selectedCount={selectedCount}
-          selectMode={selectMode}
-          table={table}
-          viewMode={viewMode}
-        />
 
-        {servers.length === 0 && <ServersEmptyState />}
-        {hasNoMatches && <ServersNoResults onClear={() => setSearch('')} query={search} />}
-        {hasResults && viewMode === 'table' && (
-          <DataTable fillHeight rowClassName={(row) => !row.original.online && 'grayscale'} table={table} />
-        )}
-        {hasResults && viewMode === 'grid' && (
+        {viewMode === 'table' ? (
+          <ServersTableView
+            cleanupPending={cleanupMutation.isPending}
+            costByServerId={costByServerId}
+            filtered={filtered}
+            groupMap={groupMap}
+            groups={groups}
+            hasNoMatches={hasNoMatches}
+            hasResults={hasResults}
+            isAdmin={isAdmin}
+            isEmpty={isEmpty}
+            onAddServer={handleOpenAddServer}
+            onCleanup={() => cleanupMutation.mutate()}
+            onEdit={setEditingId}
+            onOpenDiscoveries={handleOpenDiscoveries}
+            onSearchChange={setSearch}
+            onViewModeChange={setViewMode}
+            orphanCount={orphanCount}
+            pendingDiscoveriesCount={pendingDiscoveriesCount}
+            search={search}
+            trafficByServerId={trafficByServerId}
+          />
+        ) : (
           <>
-            <div
-              className="grid gap-4"
-              style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(min(320px, 100%), 1fr))' }}
-            >
-              {visibleGridServers.map((server) => (
+            <ServersPageToolbar
+              batchDeletePending={false}
+              cleanupPending={cleanupMutation.isPending}
+              isAdmin={isAdmin}
+              onAddServer={handleOpenAddServer}
+              onBatchDelete={() => undefined}
+              onCleanup={() => cleanupMutation.mutate()}
+              onOpenDiscoveries={handleOpenDiscoveries}
+              onSearchChange={setSearch}
+              onToggleSelectMode={() => undefined}
+              onViewModeChange={setViewMode}
+              orphanCount={orphanCount}
+              pendingDiscoveriesCount={pendingDiscoveriesCount}
+              search={search}
+              selectedCount={0}
+              selectMode={false}
+              viewMode="grid"
+            />
+            {isEmpty && <ServersEmptyState />}
+            {hasNoMatches && <ServersNoResults onClear={() => setSearch('')} query={search} />}
+            {hasResults && (
+              <>
                 <div
-                  className="-m-1 flex p-1 [contain-intrinsic-size:auto_280px] [content-visibility:auto]"
-                  key={server.id}
+                  className="grid gap-4"
+                  style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(min(320px, 100%), 1fr))' }}
                 >
-                  <ServerCard
-                    costEntry={costByServerId.get(server.id)}
-                    networkBucketSeconds={networkBucketSeconds}
-                    networkSummary={networkSummaryByServerId.get(server.id)}
-                    server={server}
-                    trafficEntry={trafficByServerId.get(server.id)}
-                  />
+                  {visibleGridServers.map((server) => (
+                    <div
+                      className="-m-1 flex p-1 [contain-intrinsic-size:auto_280px] [content-visibility:auto]"
+                      key={server.id}
+                    >
+                      <ServerCard
+                        costEntry={costByServerId.get(server.id)}
+                        networkBucketSeconds={networkBucketSeconds}
+                        networkSummary={networkSummaryByServerId.get(server.id)}
+                        server={server}
+                        trafficEntry={trafficByServerId.get(server.id)}
+                      />
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-            {hasMore && (
-              <div
-                className="flex items-center justify-center gap-2 py-4 text-muted-foreground text-sm"
-                ref={sentinelRef}
-              >
-                <Loader2 aria-hidden="true" className="size-4 animate-spin" />
-                {t('common:loading')}
-              </div>
+                {hasMore && (
+                  <div
+                    className="flex items-center justify-center gap-2 py-4 text-muted-foreground text-sm"
+                    ref={sentinelRef}
+                  >
+                    <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+                    {t('common:loading')}
+                  </div>
+                )}
+              </>
             )}
           </>
         )}

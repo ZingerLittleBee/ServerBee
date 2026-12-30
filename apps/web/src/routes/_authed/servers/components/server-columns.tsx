@@ -27,7 +27,8 @@ interface ServerColumnsOptions {
   selectMode: boolean
   statusOptions: { label: string; value: string }[]
   t: (key: string) => string
-  trafficOverview: TrafficOverviewItem[]
+  trafficByServerId?: Map<string, TrafficOverviewItem>
+  trafficOverview?: TrafficOverviewItem[]
 }
 
 // Shared column definitions for the servers table. Used by both the dedicated
@@ -41,8 +42,11 @@ export function buildServerColumns({
   statusOptions,
   selectMode,
   onEdit,
+  trafficByServerId,
   trafficOverview
 }: ServerColumnsOptions): ColumnDef<ServerMetrics>[] {
+  const trafficMap = trafficByServerId ?? new Map((trafficOverview ?? []).map((entry) => [entry.server_id, entry]))
+
   return [
     {
       id: 'select',
@@ -121,7 +125,7 @@ export function buildServerColumns({
       enableSorting: false,
       header: ({ column }) => <DataTableColumnHeader column={column} label={t('col_network')} />,
       cell: ({ row }) => {
-        const entry = trafficOverview.find((e) => e.server_id === row.original.id)
+        const entry = trafficMap.get(row.original.id)
         return <NetworkCell entry={entry} server={row.original} />
       },
       size: 184,

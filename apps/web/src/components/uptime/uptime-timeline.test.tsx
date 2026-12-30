@@ -1,5 +1,4 @@
-import { render, screen } from '@testing-library/react'
-import type { ReactNode } from 'react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { UptimeDailyEntry } from '@/lib/api-schema'
 import { computeAggregateUptime } from '@/lib/widget-helpers'
@@ -31,37 +30,8 @@ vi.mock('react-i18next', () => ({
   })
 }))
 
-vi.mock('@/components/charts/bar-chart', () => ({
-  BarChart: ({
-    barGap,
-    children,
-    data,
-    valueDomain
-  }: {
-    barGap?: number
-    children: ReactNode
-    data: Record<string, unknown>[]
-    valueDomain?: [number, number]
-  }) => (
-    <div
-      data-bar-gap={barGap}
-      data-count={data.length}
-      data-testid="bar-chart"
-      data-value-domain={JSON.stringify(valueDomain)}
-    >
-      {children}
-    </div>
-  )
-}))
-vi.mock('@/components/charts/bar', () => ({
-  Bar: ({ dataKey, fill, lineCap }: { dataKey: string; fill: string; lineCap: number }) => (
-    <div data-fill={fill} data-key={dataKey} data-line-cap={lineCap} data-testid="bar-series" />
-  )
-}))
-vi.mock('@/components/charts/tooltip/chart-tooltip', () => ({ ChartTooltip: () => null }))
-vi.mock('@/components/charts/tooltip/tooltip-content', () => ({ TooltipContent: () => null }))
-
 const { UptimeTimeline } = await import('./uptime-timeline')
+const SUMMARY_90_OPERATIONAL_RE = /90 days ago - Today: Operational 90/
 
 function makeEntry(overrides: Partial<UptimeDailyEntry> = {}): UptimeDailyEntry {
   return {
@@ -82,34 +52,40 @@ function makeEntries(count: number, overrides: Partial<UptimeDailyEntry> = {}): 
   )
 }
 
-/** Status cells of the screen-reader table, one row per rendered day. */
-function statusCells(): string[] {
-  return screen
-    .getAllByRole('row')
-    .slice(1)
-    .map((row) => row.querySelectorAll('td')[1]?.textContent ?? '')
+function dayStatuses(): string[] {
+  const strip = screen.getByTestId('bklit-uptime-timeline')
+  return Array.from(strip.querySelectorAll<HTMLElement>('[data-day-index]')).map((el) => el.dataset.status ?? '')
 }
 
 describe('UptimeTimeline', () => {
-  it('renders one full-height column per day across the four status series', () => {
+  it('renders one full-height column per day with default segment colors', () => {
     render(<UptimeTimeline days={makeEntries(30)} rangeDays={30} />)
 
-    expect(screen.getByTestId('bar-chart')).toHaveAttribute('data-count', '30')
-    // Bars must span the whole plot height, so the domain skips the auto headroom.
-    expect(screen.getByTestId('bar-chart')).toHaveAttribute('data-value-domain', '[0,1]')
+    const strip = screen.getByTestId('bklit-uptime-timeline')
+    expect(strip).toHaveAttribute('data-count', '30')
+    expect(strip).toHaveAttribute('data-appearance', 'default')
+    expect(strip).toHaveAttribute('data-rounded', 'false')
 
-    const series = screen.getAllByTestId('bar-series')
-    expect(series.map((s) => s.getAttribute('data-key'))).toEqual(['green', 'yellow', 'red', 'gray'])
-    // Square segment ends, matching the previous painted track.
-    expect(series[0]).toHaveAttribute('data-line-cap', '0')
-    expect(series[0]).toHaveAttribute('data-fill', 'var(--uptime-operational)')
+    const bars = strip.querySelectorAll<HTMLElement>('[data-day-index]')
+    expect(bars).toHaveLength(30)
+    expect(bars[0].style.backgroundColor).toBe('var(--uptime-operational)')
   })
 
   it('uses the spaced status-history appearance when requested', () => {
-    render(<UptimeTimeline appearance="status-history" days={makeEntries(90)} rangeDays={90} />)
+    const days = [
+      makeEntry({ date: '2026-03-01', online_minutes: 1440, total_minutes: 1440 }),
+      makeEntry({ date: '2026-03-02', online_minutes: 1400, total_minutes: 1440 }),
+      makeEntry({ date: '2026-03-03', online_minutes: 1000, total_minutes: 1440 }),
+      makeEntry({ date: '2026-03-04', online_minutes: 0, total_minutes: 0 })
+    ]
+    render(<UptimeTimeline appearance="status-history" days={days} rangeDays={4} />)
 
-    expect(screen.getByTestId('bar-chart')).toHaveAttribute('data-bar-gap', '0.3')
-    expect(screen.getAllByTestId('bar-series').map((series) => series.getAttribute('data-fill'))).toEqual([
+    const strip = screen.getByTestId('bklit-uptime-timeline')
+    expect(strip).toHaveAttribute('data-appearance', 'status-history')
+    expect(strip.style.gap).toBe('2px')
+
+    const bars = Array.from(strip.querySelectorAll<HTMLElement>('[data-day-index]'))
+    expect(bars.map((bar) => bar.style.backgroundColor)).toEqual([
       'var(--network-grid-healthy)',
       'var(--network-grid-warning)',
       'var(--network-grid-failed)',
@@ -117,7 +93,7 @@ describe('UptimeTimeline', () => {
     ])
   })
 
-  it('classifies each day into a status series', () => {
+  it('classifies each day into a status', () => {
     const days = [
       makeEntry({ date: '2026-03-01', online_minutes: 1440, total_minutes: 1440 }),
       makeEntry({ date: '2026-03-02', online_minutes: 1400, total_minutes: 1440 }),
@@ -126,7 +102,7 @@ describe('UptimeTimeline', () => {
     ]
     render(<UptimeTimeline days={days} rangeDays={4} />)
 
-    expect(statusCells()).toEqual(['Operational', 'Degraded', 'Down', 'No data'])
+    expect(dayStatuses()).toEqual(['green', 'yellow', 'red', 'gray'])
   })
 
   it('respects custom thresholds', () => {
@@ -140,22 +116,47 @@ describe('UptimeTimeline', () => {
       />
     )
 
-    expect(statusCells()).toEqual(['Operational', 'Operational', 'Operational'])
+    expect(dayStatuses()).toEqual(['green', 'green', 'green'])
   })
 
   it('pads missing days with no-data columns', () => {
     render(<UptimeTimeline days={makeEntries(5)} rangeDays={10} />)
 
-    expect(screen.getByTestId('bar-chart')).toHaveAttribute('data-count', '10')
-    expect(statusCells().filter((status) => status === 'No data')).toHaveLength(5)
+    expect(screen.getByTestId('bklit-uptime-timeline')).toHaveAttribute('data-count', '10')
+    expect(dayStatuses().filter((status) => status === 'gray')).toHaveLength(5)
   })
 
-  it('exposes the timeline as a labelled figure with a screen-reader table', () => {
+  it('exposes the timeline as a labelled figure with an accessible summary', () => {
     render(<UptimeTimeline days={makeEntries(90)} rangeDays={90} />)
 
     expect(screen.getByRole('figure', { name: '90 days ago - Today' })).toBeInTheDocument()
-    // 50-row accessibility sample plus the header row.
-    expect(screen.getAllByRole('row')).toHaveLength(51)
+    expect(screen.getByRole('slider', { name: SUMMARY_90_OPERATIONAL_RE })).toBeInTheDocument()
+  })
+
+  it('shows a delegated tooltip on pointer hover and hides on pointer leave', () => {
+    const days = [makeEntry({ date: '2026-03-15', online_minutes: 1425, total_minutes: 1440, downtime_incidents: 1 })]
+    render(<UptimeTimeline days={days} rangeDays={2} />)
+
+    const strip = screen.getByTestId('bklit-uptime-timeline')
+    const bars = strip.querySelectorAll<HTMLElement>('[data-day-index]')
+
+    // No tooltip mounted while idle
+    expect(document.querySelector('[data-slot="uptime-timeline-tooltip"]')).toBeNull()
+
+    // Hover padded no-data bar
+    fireEvent.pointerMove(bars[0])
+    expect(document.querySelector('[data-slot="uptime-timeline-tooltip"]')).toHaveTextContent('No data')
+
+    // Hover populated day bar
+    fireEvent.pointerMove(bars[1])
+    const tooltip = document.querySelector('[data-slot="uptime-timeline-tooltip"]')
+    expect(tooltip).toHaveTextContent('2026-03-15')
+    expect(tooltip).toHaveTextContent('Degraded')
+    expect(tooltip).toHaveTextContent('98.96%')
+
+    // Leave clears tooltip
+    fireEvent.pointerLeave(strip)
+    expect(document.querySelector('[data-slot="uptime-timeline-tooltip"]')).toBeNull()
   })
 
   it('shows labels when showLabels is true', () => {
@@ -168,7 +169,6 @@ describe('UptimeTimeline', () => {
   it('shows legend when showLegend is true', () => {
     render(<UptimeTimeline days={makeEntries(30)} rangeDays={30} showLegend />)
 
-    // Each label also appears in the screen-reader table, so match the swatch row.
     const legend = screen.getByText('Down').closest('div')
     expect(legend).toHaveTextContent('Operational')
     expect(legend).toHaveTextContent('Degraded')

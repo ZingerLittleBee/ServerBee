@@ -2,7 +2,7 @@
 
 import { geoCentroid } from 'd3-geo'
 import { motion, useTransform } from 'motion/react'
-import { memo, useCallback, useMemo } from 'react'
+import { type MouseEvent, memo, useCallback, useMemo } from 'react'
 import { useEnterComplete } from '../use-enter-complete'
 import { useMountProgress } from '../use-mount-progress'
 import {
@@ -50,81 +50,83 @@ function resolveFeatureFill(
   return defaultChoroplethColors[index % defaultChoroplethColors.length] ?? 'var(--chart-1)'
 }
 
+const BaseFeaturePaths = memo(function BaseFeaturePaths({
+  records,
+  stroke,
+  strokeWidth,
+  onPathEnter,
+  onPathLeave
+}: {
+  records: FeatureRecord[]
+  stroke: string
+  strokeWidth: number
+  onPathEnter: (event: MouseEvent<SVGPathElement>) => void
+  onPathLeave: () => void
+}) {
+  return (
+    <>
+      {records.map((record) => (
+        // biome-ignore lint/a11y/noStaticElementInteractions: SVG path used as hover hitbox
+        <path
+          className="cursor-pointer"
+          d={record.path}
+          data-feature-index={record.index}
+          fill={record.fill}
+          key={`base-${record.index}`}
+          onMouseEnter={onPathEnter}
+          onMouseLeave={onPathLeave}
+          stroke={stroke}
+          strokeWidth={strokeWidth}
+        />
+      ))}
+    </>
+  )
+})
+
 const StaticFeatureLayer = memo(function StaticFeatureLayer({
   records,
+  recordsByIndex,
   stroke,
   strokeWidth,
   baseOpacity,
   dimOpacity,
   hoveredIndex,
-  onFeatureEnter,
-  onFeatureLeave
+  onPathEnter,
+  onPathLeave
 }: {
   records: FeatureRecord[]
+  recordsByIndex: Map<number, FeatureRecord>
   stroke: string
   strokeWidth: number
   baseOpacity: number
   dimOpacity: number
   hoveredIndex: number | null
-  onFeatureEnter: (record: FeatureRecord) => void
-  onFeatureLeave: () => void
+  onPathEnter: (event: MouseEvent<SVGPathElement>) => void
+  onPathLeave: () => void
 }) {
   const isDimmed = hoveredIndex !== null
-
-  if (!isDimmed) {
-    return (
-      <g opacity={baseOpacity}>
-        {records.map((record) => (
-          // biome-ignore lint/a11y/noStaticElementInteractions: SVG path used as hover hitbox
-          <path
-            className="cursor-pointer"
-            d={record.path}
-            fill={record.fill}
-            key={`base-${record.index}`}
-            onMouseEnter={() => onFeatureEnter(record)}
-            onMouseLeave={onFeatureLeave}
-            stroke={stroke}
-            strokeWidth={strokeWidth}
-          />
-        ))}
-      </g>
-    )
-  }
-
-  const highlighted = records.find((record) => record.index === hoveredIndex)
+  const highlighted = isDimmed ? recordsByIndex.get(hoveredIndex) : undefined
 
   return (
     <>
-      <g opacity={dimOpacity} style={{ transition: 'opacity 0.18s ease-out' }}>
-        {records
-          .filter((record) => record.index !== hoveredIndex)
-          .map((record) => (
-            // biome-ignore lint/a11y/noStaticElementInteractions: SVG path used as hover hitbox
-            <path
-              className="cursor-pointer"
-              d={record.path}
-              fill={record.fill}
-              key={`base-${record.index}`}
-              onMouseEnter={() => onFeatureEnter(record)}
-              onMouseLeave={onFeatureLeave}
-              stroke={stroke}
-              strokeWidth={strokeWidth}
-            />
-          ))}
+      <g opacity={isDimmed ? dimOpacity : baseOpacity} style={{ transition: 'opacity 0.18s ease-out' }}>
+        <BaseFeaturePaths
+          onPathEnter={onPathEnter}
+          onPathLeave={onPathLeave}
+          records={records}
+          stroke={stroke}
+          strokeWidth={strokeWidth}
+        />
       </g>
       {highlighted ? (
-        // biome-ignore lint/a11y/noStaticElementInteractions: SVG path used as hover hitbox
         <path
-          className="cursor-pointer"
           d={highlighted.path}
           fill={highlighted.fill}
           key={`highlight-${highlighted.index}`}
-          onMouseEnter={() => onFeatureEnter(highlighted)}
-          onMouseLeave={onFeatureLeave}
           opacity={1}
+          pointerEvents="none"
           stroke={stroke}
           strokeWidth={strokeWidth}
-          style={{ transition: 'opacity 0.18s ease-out' }}
         />
       ) : null}
     </>
@@ -133,23 +135,25 @@ const StaticFeatureLayer = memo(function StaticFeatureLayer({
 
 const EnterFeatureLayer = memo(function EnterFeatureLayer({
   records,
+  recordsByIndex,
   stroke,
   strokeWidth,
   baseOpacity,
   dimOpacity,
   hoveredIndex,
-  onFeatureEnter,
-  onFeatureLeave,
+  onPathEnter,
+  onPathLeave,
   revealEpoch
 }: {
   records: FeatureRecord[]
+  recordsByIndex: Map<number, FeatureRecord>
   stroke: string
   strokeWidth: number
   baseOpacity: number
   dimOpacity: number
   hoveredIndex: number | null
-  onFeatureEnter: (record: FeatureRecord) => void
-  onFeatureLeave: () => void
+  onPathEnter: (event: MouseEvent<SVGPathElement>) => void
+  onPathLeave: () => void
   revealEpoch: number
 }) {
   const { enterTransition, animationDuration } = useChoroplethStable()
@@ -163,9 +167,10 @@ const EnterFeatureLayer = memo(function EnterFeatureLayer({
         baseOpacity={baseOpacity}
         dimOpacity={dimOpacity}
         hoveredIndex={hoveredIndex}
-        onFeatureEnter={onFeatureEnter}
-        onFeatureLeave={onFeatureLeave}
+        onPathEnter={onPathEnter}
+        onPathLeave={onPathLeave}
         records={records}
+        recordsByIndex={recordsByIndex}
         stroke={stroke}
         strokeWidth={strokeWidth}
       />
@@ -181,19 +186,13 @@ const EnterFeatureLayer = memo(function EnterFeatureLayer({
         ease: 'easeOut'
       }}
     >
-      {records.map((record) => (
-        // biome-ignore lint/a11y/noStaticElementInteractions: SVG path used as hover hitbox
-        <path
-          className="cursor-pointer"
-          d={record.path}
-          fill={record.fill}
-          key={`enter-${record.index}`}
-          onMouseEnter={() => onFeatureEnter(record)}
-          onMouseLeave={onFeatureLeave}
-          stroke={stroke}
-          strokeWidth={strokeWidth}
-        />
-      ))}
+      <BaseFeaturePaths
+        onPathEnter={onPathEnter}
+        onPathLeave={onPathLeave}
+        records={records}
+        stroke={stroke}
+        strokeWidth={strokeWidth}
+      />
     </motion.g>
   )
 })
@@ -211,29 +210,41 @@ export const ChoroplethFeature = memo(function ChoroplethFeature({
     useChoroplethStable()
   const { hoveredFeatureIndex, setHoveredFeatureIndex, setTooltipData } = useChoroplethInteraction()
 
-  const featureCentroids = useMemo(() => {
+  // Compute geographic centroids once per GeoJSON features reference (independent of viewport size).
+  const rawCentroids = useMemo<([number, number] | null)[]>(() => {
     return features.map((feature) => {
       try {
         const centroid = geoCentroid(feature)
         if (centroid && !Number.isNaN(centroid[0]) && !Number.isNaN(centroid[1])) {
-          const projected = projectPoint(centroid as [number, number])
-          if (projected) {
-            const padding = 60
-            return {
-              x: Math.max(padding, Math.min(width - padding, projected[0])),
-              y: Math.max(padding, Math.min(height - padding, projected[1]))
-            }
-          }
+          return centroid as [number, number]
         }
       } catch {
         // Some geometries may not have valid centroids
       }
       return null
     })
-  }, [features, projectPoint, width, height])
+  }, [features])
 
-  const records = useMemo(() => {
+  const featureCentroids = useMemo(() => {
+    const padding = 60
+    return rawCentroids.map((centroid) => {
+      if (!centroid) {
+        return null
+      }
+      const projected = projectPoint(centroid)
+      if (!projected) {
+        return null
+      }
+      return {
+        x: Math.max(padding, Math.min(width - padding, projected[0])),
+        y: Math.max(padding, Math.min(height - padding, projected[1]))
+      }
+    })
+  }, [rawCentroids, projectPoint, width, height])
+
+  const { records, recordsByIndex } = useMemo(() => {
     const items: FeatureRecord[] = []
+    const byIndex = new Map<number, FeatureRecord>()
     for (let index = 0; index < features.length; index++) {
       const feature = features[index]
       if (!feature) {
@@ -245,19 +256,29 @@ export const ChoroplethFeature = memo(function ChoroplethFeature({
         continue
       }
 
-      items.push({
+      const record: FeatureRecord = {
         index,
         path,
         fill: resolveFeatureFill(feature, index, fill, getFeatureColor, getFeaturePattern),
         feature,
         centroid: featureCentroids[index] ?? null
-      })
+      }
+      items.push(record)
+      byIndex.set(index, record)
     }
-    return items
+    return { records: items, recordsByIndex: byIndex }
   }, [featureCentroids, featurePaths, features, fill, getFeatureColor, getFeaturePattern, pathGenerator])
 
-  const handleFeatureEnter = useCallback(
-    (record: FeatureRecord) => {
+  const handlePathEnter = useCallback(
+    (event: MouseEvent<SVGPathElement>) => {
+      const index = Number(event.currentTarget.dataset.featureIndex)
+      if (Number.isNaN(index)) {
+        return
+      }
+      const record = recordsByIndex.get(index)
+      if (!record) {
+        return
+      }
       setHoveredFeatureIndex(record.index)
       setTooltipData({
         featureIndex: record.index,
@@ -266,10 +287,10 @@ export const ChoroplethFeature = memo(function ChoroplethFeature({
         feature: record.feature
       })
     },
-    [height, setHoveredFeatureIndex, setTooltipData, width]
+    [height, recordsByIndex, setHoveredFeatureIndex, setTooltipData, width]
   )
 
-  const handleFeatureLeave = useCallback(() => {
+  const handlePathLeave = useCallback(() => {
     setHoveredFeatureIndex(null)
     setTooltipData(null)
   }, [setHoveredFeatureIndex, setTooltipData])
@@ -278,9 +299,10 @@ export const ChoroplethFeature = memo(function ChoroplethFeature({
     baseOpacity: 0.85,
     dimOpacity: fadedOpacity,
     hoveredIndex: hoveredFeatureIndex,
-    onFeatureEnter: handleFeatureEnter,
-    onFeatureLeave: handleFeatureLeave,
+    onPathEnter: handlePathEnter,
+    onPathLeave: handlePathLeave,
     records,
+    recordsByIndex,
     stroke,
     strokeWidth
   }

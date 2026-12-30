@@ -4,7 +4,7 @@ import { QueryClient } from '@tanstack/react-query'
 import { describe, expect, it } from 'vitest'
 import type { SecurityEventDto, SecurityEventList } from '@/lib/api-schema'
 import { useUpgradeJobsStore } from '@/stores/upgrade-jobs-store'
-import { handleWsMessage, subscribeBrowserMessage } from './use-servers-ws'
+import { handleWsMessage, subscribeBrowserMessage, subscribeServerBrowserMessage } from './use-servers-ws'
 
 describe('handleWsMessage upgrade messages', () => {
   it('hydrates upgrade jobs from full_sync', () => {
@@ -126,6 +126,51 @@ describe('handleWsMessage network probe updates', () => {
 
     unsubscribe()
     expect(received).toHaveLength(0)
+  })
+
+  it('dispatches server-scoped subscribers only for matching server_id', () => {
+    const queryClient = new QueryClient()
+    const s1Received: Record<string, unknown>[] = []
+    const s2Received: Record<string, unknown>[] = []
+    const unsub1 = subscribeServerBrowserMessage('network_probe_update', 's1', (msg) => s1Received.push(msg))
+    const unsub2 = subscribeServerBrowserMessage('network_probe_update', 's2', (msg) => s2Received.push(msg))
+
+    handleWsMessage(
+      {
+        type: 'network_probe_update',
+        server_id: 's1',
+        results: [{ latency_ms: 12, target_id: 't1' }]
+      },
+      queryClient
+    )
+
+    unsub1()
+    unsub2()
+    expect(s1Received).toHaveLength(1)
+    expect(s2Received).toHaveLength(0)
+  })
+
+  it('keeps newer server-scoped subscribers intact when an earlier cleanup is invoked twice', () => {
+    const queryClient = new QueryClient()
+    const secondReceived: Record<string, unknown>[] = []
+    const unsubFirst = subscribeServerBrowserMessage('network_probe_update', 's1', () => undefined)
+    unsubFirst()
+
+    const unsubSecond = subscribeServerBrowserMessage('network_probe_update', 's1', (msg) => secondReceived.push(msg))
+    // Re-calling the first unsubscribe must be a no-op
+    unsubFirst()
+
+    handleWsMessage(
+      {
+        type: 'network_probe_update',
+        server_id: 's1',
+        results: [{ latency_ms: 15, target_id: 't1' }]
+      },
+      queryClient
+    )
+
+    unsubSecond()
+    expect(secondReceived).toHaveLength(1)
   })
 })
 

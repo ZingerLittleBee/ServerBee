@@ -53,7 +53,7 @@ export function ServersPageToolbar({
   search: string
   selectedCount: number
   selectMode: boolean
-  table: Table<ServerMetrics>
+  table?: Table<ServerMetrics>
   viewMode: 'grid' | 'table'
 }) {
   const { t } = useTranslation(['servers', 'common'])
@@ -171,7 +171,7 @@ export function ServersPageToolbar({
             value={search}
           />
         </div>
-        {viewMode === 'table' && (
+        {viewMode === 'table' && table && (
           <DataTableToolbar
             className="hidden min-w-0 shrink p-0 md:flex md:w-auto"
             table={table}
