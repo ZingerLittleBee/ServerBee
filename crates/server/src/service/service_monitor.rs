@@ -302,10 +302,13 @@ impl ServiceMonitorService {
             )));
         }
 
-        service_monitor_record::Entity::delete_many()
-            .filter(service_monitor_record::Column::MonitorId.eq(id))
-            .exec(db)
-            .await?;
+        super::chunked_delete::delete_in_chunks(
+            db,
+            "service_monitor_record",
+            "monitor_id = ?",
+            vec![id.into()],
+        )
+        .await?;
 
         Ok(())
     }
@@ -418,11 +421,13 @@ impl ServiceMonitorService {
     /// Delete records older than the specified number of days.
     pub async fn cleanup_records(db: &DatabaseConnection, days: u32) -> Result<u64, AppError> {
         let cutoff = Utc::now() - chrono::Duration::days(days as i64);
-        let deleted = service_monitor_record::Entity::delete_many()
-            .filter(service_monitor_record::Column::Time.lt(cutoff))
-            .exec(db)
-            .await?
-            .rows_affected;
+        let deleted = super::chunked_delete::delete_in_chunks(
+            db,
+            "service_monitor_record",
+            "time < ?",
+            vec![cutoff.into()],
+        )
+        .await?;
         Ok(deleted)
     }
 }

@@ -404,19 +404,29 @@ async fn delete_block(
 async fn stats(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ApiResponse<StatsResp>>, AppError> {
-    // TODO(perf): collapse these 3 COUNT queries into a single grouped query
-    // once the dashboard widget for firewall stats lands in Phase 4.
-    let total = block_list::Entity::find().count(&state.db).await? as i64;
-    let auto = block_list::Entity::find()
-        .filter(block_list::Column::Origin.eq(ORIGIN_AUTO))
-        .count(&state.db)
-        .await? as i64;
+    let row = state
+        .db
+        .query_one(sea_orm::Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Sqlite,
+            "SELECT \
+                COUNT(*) AS total, \
+                COALESCE(SUM(CASE WHEN origin = ? THEN 1 ELSE 0 END), 0) AS auto_count, \
+                COALESCE(SUM(CASE WHEN family = 6 THEN 1 ELSE 0 END), 0) AS v6_count \
+             FROM block_list",
+            [ORIGIN_AUTO.into()],
+        ))
+        .await?;
+
+    let (total, auto, v6) = match row {
+        Some(row) => (
+            row.try_get_by_index::<i64>(0)?,
+            row.try_get_by_index::<i64>(1)?,
+            row.try_get_by_index::<i64>(2)?,
+        ),
+        None => (0, 0, 0),
+    };
     // `manual` is derived as `total - auto`; ORIGIN_MANUAL is used at the
     // create-block site to populate `block_list.origin`.
-    let v6 = block_list::Entity::find()
-        .filter(block_list::Column::Family.eq(6))
-        .count(&state.db)
-        .await? as i64;
     ok(StatsResp {
         total,
         auto,

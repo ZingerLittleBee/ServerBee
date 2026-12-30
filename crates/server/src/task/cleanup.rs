@@ -5,10 +5,6 @@ use chrono::{Duration as ChronoDuration, Utc};
 use sea_orm::*;
 
 use crate::config::RetentionConfig;
-use crate::entity::{
-    agent_authority_event, audit_log, enrollment_offer, mobile_push_outbox, ping_record,
-    security_event, task_run, traceroute_record,
-};
 use crate::service::file_transfer::FileTransferManager;
 use crate::service::network_probe::NetworkProbeService;
 use crate::service::record::RecordService;
@@ -150,13 +146,16 @@ pub(crate) async fn run_cleanup_tick(
 
 async fn cleanup_ping_records(db: &DatabaseConnection, retention_days: u32) {
     let cutoff = Utc::now() - ChronoDuration::days(retention_days as i64);
-    match ping_record::Entity::delete_many()
-        .filter(ping_record::Column::Time.lt(cutoff))
-        .exec(db)
-        .await
+    match crate::service::chunked_delete::delete_in_chunks(
+        db,
+        "ping_records",
+        "time < ?",
+        vec![cutoff.into()],
+    )
+    .await
     {
-        Ok(result) if result.rows_affected > 0 => {
-            tracing::info!("Cleaned up {} expired ping records", result.rows_affected);
+        Ok(deleted) if deleted > 0 => {
+            tracing::info!("Cleaned up {deleted} expired ping records");
         }
         Err(e) => tracing::error!("Failed to clean up ping records: {e}"),
         _ => {}
@@ -165,18 +164,16 @@ async fn cleanup_ping_records(db: &DatabaseConnection, retention_days: u32) {
 
 async fn cleanup_security_events(db: &DatabaseConnection, retention_days: u32) {
     let cutoff = Utc::now() - ChronoDuration::days(retention_days as i64);
-    match security_event::Entity::delete_many()
-        .filter(security_event::Column::CreatedAt.lt(cutoff))
-        .filter(security_event::Column::AdmissionPayload.is_null())
-        .filter(security_event::Column::PushIntent.is_null())
-        .exec(db)
-        .await
+    match crate::service::chunked_delete::delete_in_chunks(
+        db,
+        "security_event",
+        "created_at < ? AND admission_payload IS NULL AND push_intent IS NULL",
+        vec![cutoff.into()],
+    )
+    .await
     {
-        Ok(result) if result.rows_affected > 0 => {
-            tracing::info!(
-                "Cleaned up {} expired security events",
-                result.rows_affected
-            );
+        Ok(deleted) if deleted > 0 => {
+            tracing::info!("Cleaned up {deleted} expired security events");
         }
         Err(e) => tracing::error!("Failed to clean up security events: {e}"),
         _ => {}
@@ -185,13 +182,16 @@ async fn cleanup_security_events(db: &DatabaseConnection, retention_days: u32) {
 
 async fn cleanup_audit_logs(db: &DatabaseConnection, retention_days: u32) {
     let cutoff = Utc::now() - ChronoDuration::days(retention_days as i64);
-    match audit_log::Entity::delete_many()
-        .filter(audit_log::Column::CreatedAt.lt(cutoff))
-        .exec(db)
-        .await
+    match crate::service::chunked_delete::delete_in_chunks(
+        db,
+        "audit_logs",
+        "created_at < ?",
+        vec![cutoff.into()],
+    )
+    .await
     {
-        Ok(result) if result.rows_affected > 0 => {
-            tracing::info!("Cleaned up {} expired audit logs", result.rows_affected);
+        Ok(deleted) if deleted > 0 => {
+            tracing::info!("Cleaned up {deleted} expired audit logs");
         }
         Err(e) => tracing::error!("Failed to clean up audit logs: {e}"),
         _ => {}
@@ -203,11 +203,13 @@ pub async fn cleanup_ip_quality_events(
     retention_days: u32,
 ) -> Result<u64, sea_orm::DbErr> {
     let cutoff = Utc::now() - ChronoDuration::days(retention_days as i64);
-    let result = crate::entity::unlock_event::Entity::delete_many()
-        .filter(crate::entity::unlock_event::Column::ChangedAt.lt(cutoff))
-        .exec(db)
-        .await?;
-    Ok(result.rows_affected)
+    crate::service::chunked_delete::delete_in_chunks(
+        db,
+        "unlock_event",
+        "changed_at < ?",
+        vec![cutoff.into()],
+    )
+    .await
 }
 
 pub async fn cleanup_ip_risk_cache(
@@ -215,26 +217,27 @@ pub async fn cleanup_ip_risk_cache(
     retention_days: u32,
 ) -> Result<u64, sea_orm::DbErr> {
     let cutoff = Utc::now() - ChronoDuration::days(retention_days as i64);
-    let result = crate::entity::ip_risk_cache::Entity::delete_many()
-        .filter(crate::entity::ip_risk_cache::Column::CheckedAt.lt(cutoff))
-        .exec(db)
-        .await?;
-    Ok(result.rows_affected)
+    crate::service::chunked_delete::delete_in_chunks(
+        db,
+        "ip_risk_cache",
+        "checked_at < ?",
+        vec![cutoff.into()],
+    )
+    .await
 }
 
 async fn cleanup_mobile_push_outbox(db: &DatabaseConnection, retention_days: u32) {
     let cutoff = (Utc::now() - ChronoDuration::days(retention_days as i64)).timestamp();
-    match mobile_push_outbox::Entity::delete_many()
-        .filter(mobile_push_outbox::Column::Outcome.is_in(["accepted", "permanent", "expired"]))
-        .filter(mobile_push_outbox::Column::ExpiresAt.lt(cutoff))
-        .exec(db)
-        .await
+    match crate::service::chunked_delete::delete_in_chunks(
+        db,
+        "mobile_push_outbox",
+        "outcome IN ('accepted', 'permanent', 'expired') AND expires_at < ?",
+        vec![cutoff.into()],
+    )
+    .await
     {
-        Ok(result) if result.rows_affected > 0 => {
-            tracing::info!(
-                "Cleaned up {} expired mobile push outbox rows",
-                result.rows_affected
-            );
+        Ok(deleted) if deleted > 0 => {
+            tracing::info!("Cleaned up {deleted} expired mobile push outbox rows");
         }
         Err(e) => tracing::error!("Failed to clean up mobile push outbox: {e}"),
         _ => {}
@@ -243,14 +246,16 @@ async fn cleanup_mobile_push_outbox(db: &DatabaseConnection, retention_days: u32
 
 async fn cleanup_task_runs(db: &DatabaseConnection, retention_days: u32) {
     let cutoff = (Utc::now() - ChronoDuration::days(retention_days as i64)).timestamp();
-    match task_run::Entity::delete_many()
-        .filter(task_run::Column::Status.is_in(["completed", "incomplete"]))
-        .filter(task_run::Column::CompletedAt.lt(cutoff))
-        .exec(db)
-        .await
+    match crate::service::chunked_delete::delete_in_chunks(
+        db,
+        "task_runs",
+        "status IN ('completed', 'incomplete') AND completed_at < ?",
+        vec![cutoff.into()],
+    )
+    .await
     {
-        Ok(result) if result.rows_affected > 0 => {
-            tracing::info!("Cleaned up {} expired task runs", result.rows_affected);
+        Ok(deleted) if deleted > 0 => {
+            tracing::info!("Cleaned up {deleted} expired task runs");
         }
         Err(e) => tracing::error!("Failed to clean up task runs: {e}"),
         _ => {}
@@ -259,16 +264,16 @@ async fn cleanup_task_runs(db: &DatabaseConnection, retention_days: u32) {
 
 async fn cleanup_traceroute_records(db: &DatabaseConnection, retention_days: u32) {
     let cutoff = (Utc::now() - ChronoDuration::days(retention_days as i64)).timestamp();
-    match traceroute_record::Entity::delete_many()
-        .filter(traceroute_record::Column::StartedAt.lt(cutoff))
-        .exec(db)
-        .await
+    match crate::service::chunked_delete::delete_in_chunks(
+        db,
+        "traceroute_record",
+        "started_at < ?",
+        vec![cutoff.into()],
+    )
+    .await
     {
-        Ok(result) if result.rows_affected > 0 => {
-            tracing::info!(
-                "Cleaned up {} expired traceroute records",
-                result.rows_affected
-            );
+        Ok(deleted) if deleted > 0 => {
+            tracing::info!("Cleaned up {deleted} expired traceroute records");
         }
         Err(e) => tracing::error!("Failed to clean up traceroute records: {e}"),
         _ => {}
@@ -277,16 +282,16 @@ async fn cleanup_traceroute_records(db: &DatabaseConnection, retention_days: u32
 
 async fn cleanup_agent_authority_events(db: &DatabaseConnection, retention_days: u32) {
     let cutoff = Utc::now() - ChronoDuration::days(retention_days as i64);
-    match agent_authority_event::Entity::delete_many()
-        .filter(agent_authority_event::Column::CreatedAt.lt(cutoff))
-        .exec(db)
-        .await
+    match crate::service::chunked_delete::delete_in_chunks(
+        db,
+        "agent_authority_events",
+        "created_at < ?",
+        vec![cutoff.into()],
+    )
+    .await
     {
-        Ok(result) if result.rows_affected > 0 => {
-            tracing::info!(
-                "Cleaned up {} expired agent authority events",
-                result.rows_affected
-            );
+        Ok(deleted) if deleted > 0 => {
+            tracing::info!("Cleaned up {deleted} expired agent authority events");
         }
         Err(e) => tracing::error!("Failed to clean up agent authority events: {e}"),
         _ => {}
@@ -295,28 +300,16 @@ async fn cleanup_agent_authority_events(db: &DatabaseConnection, retention_days:
 
 async fn cleanup_enrollment_offers(db: &DatabaseConnection, retention_days: u32) {
     let cutoff = Utc::now() - ChronoDuration::days(retention_days as i64);
-    match enrollment_offer::Entity::delete_many()
-        .filter(
-            Condition::any()
-                .add(
-                    Condition::all()
-                        .add(enrollment_offer::Column::Outcome.is_not_null())
-                        .add(enrollment_offer::Column::TerminalAt.lt(cutoff)),
-                )
-                .add(
-                    Condition::all()
-                        .add(enrollment_offer::Column::Outcome.is_null())
-                        .add(enrollment_offer::Column::ExpiresAt.lt(cutoff)),
-                ),
-        )
-        .exec(db)
-        .await
+    match crate::service::chunked_delete::delete_in_chunks(
+        db,
+        "enrollment_offers",
+        "(outcome IS NOT NULL AND terminal_at < ?) OR (outcome IS NULL AND expires_at < ?)",
+        vec![cutoff.into(), cutoff.into()],
+    )
+    .await
     {
-        Ok(result) if result.rows_affected > 0 => {
-            tracing::info!(
-                "Cleaned up {} expired enrollment offers",
-                result.rows_affected
-            );
+        Ok(deleted) if deleted > 0 => {
+            tracing::info!("Cleaned up {deleted} expired enrollment offers");
         }
         Err(e) => tracing::error!("Failed to clean up enrollment offers: {e}"),
         _ => {}
@@ -329,7 +322,7 @@ mod tests {
     use sea_orm::{ActiveModelTrait, EntityTrait, Set};
     use uuid::Uuid;
 
-    use crate::entity::{ip_risk_cache, unlock_event};
+    use crate::entity::{audit_log, ip_risk_cache, ping_record, security_event, unlock_event};
     use crate::test_utils::setup_test_db;
 
     use super::*;

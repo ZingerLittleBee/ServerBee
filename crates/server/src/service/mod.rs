@@ -8,6 +8,7 @@ pub mod audit;
 pub mod auth;
 pub mod capability_gate;
 pub mod checker;
+pub(crate) mod chunked_delete;
 pub mod config;
 pub mod cost;
 pub mod dashboard;

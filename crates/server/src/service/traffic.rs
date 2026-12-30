@@ -133,14 +133,14 @@ impl TrafficService {
         let cutoff = (Utc::now() - Duration::days(days as i64))
             .format("%Y-%m-%d %H:%M:%S")
             .to_string();
-        let result = db
-            .execute(Statement::from_sql_and_values(
-                db.get_database_backend(),
-                "DELETE FROM traffic_hourly WHERE hour < $1",
-                [cutoff.into()],
-            ))
-            .await?;
-        Ok(result.rows_affected())
+        let deleted = super::chunked_delete::delete_in_chunks(
+            db,
+            "traffic_hourly",
+            "hour < ?",
+            vec![cutoff.into()],
+        )
+        .await?;
+        Ok(deleted)
     }
 
     /// Clean up traffic_daily rows older than the given number of days.
@@ -150,14 +150,14 @@ impl TrafficService {
             .date()
             .format("%Y-%m-%d")
             .to_string();
-        let result = db
-            .execute(Statement::from_sql_and_values(
-                db.get_database_backend(),
-                "DELETE FROM traffic_daily WHERE date < $1",
-                [cutoff.into()],
-            ))
-            .await?;
-        Ok(result.rows_affected())
+        let deleted = super::chunked_delete::delete_in_chunks(
+            db,
+            "traffic_daily",
+            "date < ?",
+            vec![cutoff.into()],
+        )
+        .await?;
+        Ok(deleted)
     }
 
     /// Clean up task_results older than the given number of days.
@@ -165,14 +165,14 @@ impl TrafficService {
         // Use RFC3339 format to match sea-orm's DateTimeUtc storage format
         let cutoff = (Utc::now() - Duration::days(days as i64))
             .to_rfc3339_opts(SecondsFormat::AutoSi, false);
-        let result = db
-            .execute(Statement::from_sql_and_values(
-                db.get_database_backend(),
-                "DELETE FROM task_results WHERE finished_at < $1",
-                [cutoff.into()],
-            ))
-            .await?;
-        Ok(result.rows_affected())
+        let deleted = super::chunked_delete::delete_in_chunks(
+            db,
+            "task_results",
+            "finished_at < ?",
+            vec![cutoff.into()],
+        )
+        .await?;
+        Ok(deleted)
     }
 
     /// Query total traffic for a server within a date range, combining daily + hourly for today.

@@ -17,6 +17,12 @@ use serverbee_common::types::NetworkProbeResultData;
 
 const CONFIG_KEY: &str = "network_probe_setting";
 
+/// Lower bound baked into the SQLite partial index `idx_npr_anomalies_partial`
+/// (`WHERE packet_loss > 0.1 OR avg_latency > 100.0`). Any anomaly query with a
+/// `high_latency_ms >= 100.0` threshold can include this literal conjunct so
+/// SQLite proves partial-index implication and avoids full range scans.
+const PARTIAL_ANOMALY_INDEX_LATENCY_FLOOR: f64 = 100.0;
+
 pub struct NetworkProbeService;
 
 // ---------------------------------------------------------------------------
@@ -348,17 +354,24 @@ impl NetworkProbeService {
             .exec(db)
             .await?;
 
-        // Cascade delete raw records
-        network_probe_record::Entity::delete_many()
-            .filter(network_probe_record::Column::TargetId.eq(id))
-            .exec(db)
-            .await?;
+        // Cascade delete raw records in bounded chunks to avoid multi-second
+        // SQLite write-lock stalls on large deployments.
+        super::chunked_delete::delete_in_chunks(
+            db,
+            "network_probe_record",
+            "target_id = ?",
+            vec![id.into()],
+        )
+        .await?;
 
-        // Cascade delete hourly records
-        network_probe_record_hourly::Entity::delete_many()
-            .filter(network_probe_record_hourly::Column::TargetId.eq(id))
-            .exec(db)
-            .await?;
+        // Cascade delete hourly records in bounded chunks
+        super::chunked_delete::delete_in_chunks(
+            db,
+            "network_probe_record_hourly",
+            "target_id = ?",
+            vec![id.into()],
+        )
+        .await?;
 
         // Remove from default_target_ids in setting
         let mut setting = Self::get_setting(db).await?;
@@ -896,6 +909,18 @@ impl NetworkProbeService {
         // silently drop matching rows just because they're not the earliest in
         // the window. Order by newest first so a wider window still surfaces
         // the recent spikes that operators actually care about.
+        let mut query = network_probe_record::Entity::find()
+            .filter(network_probe_record::Column::ServerId.eq(server_id))
+            .filter(network_probe_record::Column::Timestamp.gte(from))
+            .filter(network_probe_record::Column::Timestamp.lte(to));
+
+        if config.high_latency_ms >= PARTIAL_ANOMALY_INDEX_LATENCY_FLOOR {
+            // Raw SQL literal conjunct so SQLite proves implication for the
+            // partial index `idx_npr_anomalies_partial` (typed SeaORM filters
+            // bind numeric literals as `?` parameters, preventing matching).
+            query = query.filter(Expr::cust("(packet_loss > 0.1 OR avg_latency > 100.0)"));
+        }
+
         let anomaly_predicate = Condition::any()
             .add(Expr::col(network_probe_record::Column::PacketLoss).gt(0.1))
             .add(
@@ -907,10 +932,7 @@ impl NetworkProbeService {
                     ),
             );
 
-        let records = network_probe_record::Entity::find()
-            .filter(network_probe_record::Column::ServerId.eq(server_id))
-            .filter(network_probe_record::Column::Timestamp.gte(from))
-            .filter(network_probe_record::Column::Timestamp.lte(to))
+        let records = query
             .filter(anomaly_predicate)
             .order_by_desc(network_probe_record::Column::Timestamp)
             .limit(500)
@@ -1154,13 +1176,24 @@ impl NetworkProbeService {
         }
         let from_str = from.to_rfc3339();
         let placeholders = vec!["?"; server_ids.len()].join(", ");
-        let sql = format!(
-            "SELECT server_id, COUNT(*) AS count \
-             FROM network_probe_record \
-             WHERE server_id IN ({placeholders}) AND timestamp >= ? AND \
-                   (packet_loss >= 1.0 OR (avg_latency IS NOT NULL AND avg_latency > ?) OR packet_loss > 0.1) \
-             GROUP BY server_id"
-        );
+        let sql = if high_latency_threshold >= PARTIAL_ANOMALY_INDEX_LATENCY_FLOOR {
+            format!(
+                "SELECT server_id, COUNT(*) AS count \
+                 FROM network_probe_record \
+                 WHERE server_id IN ({placeholders}) AND timestamp >= ? \
+                   AND (packet_loss > 0.1 OR avg_latency > 100.0) \
+                   AND (packet_loss > 0.1 OR avg_latency > ?) \
+                 GROUP BY server_id"
+            )
+        } else {
+            format!(
+                "SELECT server_id, COUNT(*) AS count \
+                 FROM network_probe_record \
+                 WHERE server_id IN ({placeholders}) AND timestamp >= ? AND \
+                       (packet_loss >= 1.0 OR (avg_latency IS NOT NULL AND avg_latency > ?) OR packet_loss > 0.1) \
+                 GROUP BY server_id"
+            )
+        };
         let mut values: Vec<Value> = server_ids.iter().cloned().map(Value::from).collect();
         values.push(from_str.into());
         values.push(high_latency_threshold.into());
@@ -1187,9 +1220,16 @@ impl NetworkProbeService {
         high_latency_threshold: f64,
     ) -> Result<i64, AppError> {
         let from_str = from.to_rfc3339();
-        let sql = "SELECT COUNT(*) as count FROM network_probe_record \
-                   WHERE server_id = ? AND timestamp >= ? AND \
-                   (packet_loss >= 1.0 OR (avg_latency IS NOT NULL AND avg_latency > ?) OR packet_loss > 0.1)";
+        let sql = if high_latency_threshold >= PARTIAL_ANOMALY_INDEX_LATENCY_FLOOR {
+            "SELECT COUNT(*) as count FROM network_probe_record \
+             WHERE server_id = ? AND timestamp >= ? \
+               AND (packet_loss > 0.1 OR avg_latency > 100.0) \
+               AND (packet_loss > 0.1 OR avg_latency > ?)"
+        } else {
+            "SELECT COUNT(*) as count FROM network_probe_record \
+             WHERE server_id = ? AND timestamp >= ? AND \
+             (packet_loss >= 1.0 OR (avg_latency IS NOT NULL AND avg_latency > ?) OR packet_loss > 0.1)"
+        };
         let stmt = Statement::from_sql_and_values(
             DatabaseBackend::Sqlite,
             sql,
@@ -1258,17 +1298,21 @@ impl NetworkProbeService {
         let raw_cutoff = Utc::now() - Duration::days(retention.network_probe_days as i64);
         let hourly_cutoff = Utc::now() - Duration::days(retention.network_probe_hourly_days as i64);
 
-        let raw_deleted = network_probe_record::Entity::delete_many()
-            .filter(network_probe_record::Column::Timestamp.lt(raw_cutoff))
-            .exec(db)
-            .await?
-            .rows_affected;
+        let raw_deleted = super::chunked_delete::delete_in_chunks(
+            db,
+            "network_probe_record",
+            "timestamp < ?",
+            vec![raw_cutoff.into()],
+        )
+        .await?;
 
-        let hourly_deleted = network_probe_record_hourly::Entity::delete_many()
-            .filter(network_probe_record_hourly::Column::Hour.lt(hourly_cutoff))
-            .exec(db)
-            .await?
-            .rows_affected;
+        let hourly_deleted = super::chunked_delete::delete_in_chunks(
+            db,
+            "network_probe_record_hourly",
+            "hour < ?",
+            vec![hourly_cutoff.into()],
+        )
+        .await?;
 
         Ok((raw_deleted, hourly_deleted))
     }
@@ -2737,11 +2781,214 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Additional coverage: count_anomalies private helper
+    // Additional coverage: partial anomaly index & threshold parity
     // -----------------------------------------------------------------------
 
-    // -----------------------------------------------------------------------
-    // Additional coverage: TargetDto mapping helpers
-    // -----------------------------------------------------------------------
+    #[tokio::test]
+    async fn anomaly_queries_use_partial_index_and_preserve_low_threshold_behavior() {
+        let (db, _tmp) = setup_test_db().await;
+        insert_test_server(&db, "srv-anom-1", "Anomaly Server").await;
+        let now = Utc::now();
+        let from = now - Duration::hours(2);
 
+        // Normal healthy sample (20ms, 0% loss)
+        seed_probe_record(&db, "srv-anom-1", "t1", now - Duration::minutes(30), Some(20.0), 0.0)
+            .await;
+        // Below 100ms floor (75ms, 0% loss): anomaly only when threshold < 75.0
+        seed_probe_record(&db, "srv-anom-1", "t1", now - Duration::minutes(20), Some(75.0), 0.0)
+            .await;
+        // Above 100ms floor and default 350ms (420ms, 0% loss)
+        seed_probe_record(
+            &db,
+            "srv-anom-1",
+            "t1",
+            now - Duration::minutes(10),
+            Some(420.0),
+            0.0,
+        )
+        .await;
+        // Packet loss > 0.1 with low latency (15ms, 25% loss)
+        seed_probe_record(
+            &db,
+            "srv-anom-1",
+            "t1",
+            now - Duration::minutes(5),
+            Some(15.0),
+            0.25,
+        )
+        .await;
+
+        // 1. Standard threshold (>= 100.0): matches 420ms + 25% loss = 2 rows.
+        let std_cfg = NetworkProbeConfig {
+            high_latency_ms: 350.0,
+            very_high_latency_ms: 600.0,
+        };
+        let batch_std = NetworkProbeService::count_anomalies_batch(
+            &db,
+            &["srv-anom-1".to_string()],
+            from,
+            std_cfg.high_latency_ms,
+        )
+        .await
+        .unwrap();
+        assert_eq!(batch_std.get("srv-anom-1").copied(), Some(2));
+
+        let single_std = NetworkProbeService::count_anomalies(
+            &db,
+            "srv-anom-1",
+            from,
+            std_cfg.high_latency_ms,
+        )
+        .await
+        .unwrap();
+        assert_eq!(single_std, 2);
+
+        let list_std =
+            NetworkProbeService::get_anomalies(&db, "srv-anom-1", from, now + Duration::minutes(1), &std_cfg)
+                .await
+                .unwrap();
+        assert_eq!(list_std.len(), 2);
+
+        // 2. Low threshold (< 100.0): must ALSO match the 75ms row = 3 rows.
+        let low_cfg = NetworkProbeConfig {
+            high_latency_ms: 50.0,
+            very_high_latency_ms: 200.0,
+        };
+        let batch_low = NetworkProbeService::count_anomalies_batch(
+            &db,
+            &["srv-anom-1".to_string()],
+            from,
+            low_cfg.high_latency_ms,
+        )
+        .await
+        .unwrap();
+        assert_eq!(batch_low.get("srv-anom-1").copied(), Some(3));
+
+        let single_low = NetworkProbeService::count_anomalies(
+            &db,
+            "srv-anom-1",
+            from,
+            low_cfg.high_latency_ms,
+        )
+        .await
+        .unwrap();
+        assert_eq!(single_low, 3);
+
+        let list_low =
+            NetworkProbeService::get_anomalies(&db, "srv-anom-1", from, now + Duration::minutes(1), &low_cfg)
+                .await
+                .unwrap();
+        assert_eq!(list_low.len(), 3);
+
+        // 3. Verify EXPLAIN QUERY PLAN uses `idx_npr_anomalies_partial` for all three query shapes.
+        let from_str = from.to_rfc3339();
+        let to_str = (now + Duration::minutes(1)).to_rfc3339();
+        for (label, sql, values) in [
+            (
+                "count_anomalies_batch",
+                "EXPLAIN QUERY PLAN SELECT server_id, COUNT(*) AS count \
+                 FROM network_probe_record \
+                 WHERE server_id IN (?) AND timestamp >= ? \
+                   AND (packet_loss > 0.1 OR avg_latency > 100.0) \
+                   AND (packet_loss > 0.1 OR avg_latency > ?) \
+                 GROUP BY server_id",
+                vec![
+                    Value::from("srv-anom-1"),
+                    Value::from(from_str.clone()),
+                    Value::from(350.0_f64),
+                ],
+            ),
+            (
+                "count_anomalies",
+                "EXPLAIN QUERY PLAN SELECT COUNT(*) AS count \
+                 FROM network_probe_record \
+                 WHERE server_id = ? AND timestamp >= ? \
+                   AND (packet_loss > 0.1 OR avg_latency > 100.0) \
+                   AND (packet_loss > 0.1 OR avg_latency > ?)",
+                vec![
+                    Value::from("srv-anom-1"),
+                    Value::from(from_str.clone()),
+                    Value::from(350.0_f64),
+                ],
+            ),
+            (
+                "get_anomalies",
+                "EXPLAIN QUERY PLAN SELECT id, server_id, target_id, avg_latency, packet_loss, timestamp \
+                 FROM network_probe_record \
+                 WHERE server_id = ? AND timestamp >= ? AND timestamp <= ? \
+                   AND (packet_loss > 0.1 OR avg_latency > 100.0) \
+                   AND (packet_loss > 0.1 OR (avg_latency IS NOT NULL AND avg_latency > ?)) \
+                 ORDER BY timestamp DESC LIMIT 500",
+                vec![
+                    Value::from("srv-anom-1"),
+                    Value::from(from_str),
+                    Value::from(to_str),
+                    Value::from(350.0_f64),
+                ],
+            ),
+        ] {
+            let plan = db
+                .query_all(Statement::from_sql_and_values(
+                    DatabaseBackend::Sqlite,
+                    sql,
+                    values,
+                ))
+                .await
+                .expect("EXPLAIN QUERY PLAN should succeed");
+            let detail = plan
+                .iter()
+                .filter_map(|row| row.try_get::<String>("", "detail").ok())
+                .collect::<Vec<_>>()
+                .join(" | ");
+            assert!(
+                detail.contains("idx_npr_anomalies_partial"),
+                "{label} must use idx_npr_anomalies_partial, got: {detail}"
+            );
+        }
+
+        // Also verify the exact SeaORM query constructed by `get_anomalies` uses `idx_npr_anomalies_partial`.
+        {
+            use sea_orm::sea_query::{Condition, Expr};
+            use sea_orm::QueryTrait;
+
+            let sea_stmt = network_probe_record::Entity::find()
+                .filter(network_probe_record::Column::ServerId.eq("srv-anom-1"))
+                .filter(network_probe_record::Column::Timestamp.gte(from))
+                .filter(network_probe_record::Column::Timestamp.lte(now + Duration::minutes(1)))
+                .filter(Expr::cust("(packet_loss > 0.1 OR avg_latency > 100.0)"))
+                .filter(
+                    Condition::any()
+                        .add(Expr::col(network_probe_record::Column::PacketLoss).gt(0.1))
+                        .add(
+                            Condition::all()
+                                .add(network_probe_record::Column::AvgLatency.is_not_null())
+                                .add(
+                                    Expr::col(network_probe_record::Column::AvgLatency)
+                                        .gt(std_cfg.high_latency_ms),
+                                ),
+                        ),
+                )
+                .order_by_desc(network_probe_record::Column::Timestamp)
+                .limit(500)
+                .build(DatabaseBackend::Sqlite);
+
+            let plan = db
+                .query_all(Statement::from_sql_and_values(
+                    DatabaseBackend::Sqlite,
+                    format!("EXPLAIN QUERY PLAN {}", sea_stmt.sql),
+                    sea_stmt.values.map(|v| v.0).unwrap_or_default(),
+                ))
+                .await
+                .expect("EXPLAIN QUERY PLAN on SeaORM get_anomalies should succeed");
+            let detail = plan
+                .iter()
+                .filter_map(|row| row.try_get::<String>("", "detail").ok())
+                .collect::<Vec<_>>()
+                .join(" | ");
+            assert!(
+                detail.contains("idx_npr_anomalies_partial"),
+                "SeaORM get_anomalies must use idx_npr_anomalies_partial, got: {detail}"
+            );
+        }
+    }
 }

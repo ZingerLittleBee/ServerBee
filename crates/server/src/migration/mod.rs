@@ -59,6 +59,7 @@ mod m20261003_000085_security_event_admission;
 mod m20261005_000086_renewal_dates;
 mod m20261121_000087_tailscale_support;
 mod m20261128_000088_performance_indexes;
+mod m20261230_000089_hot_query_indexes;
 
 pub struct Migrator;
 
@@ -122,6 +123,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261005_000086_renewal_dates::Migration),
             Box::new(m20261121_000087_tailscale_support::Migration),
             Box::new(m20261128_000088_performance_indexes::Migration),
+            Box::new(m20261230_000089_hot_query_indexes::Migration),
         ]
     }
 }
@@ -390,5 +392,65 @@ mod tests {
                 "servers table must include column {expected}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn hot_query_indexes_migration_creates_expected_indexes_and_drops_duplicate() {
+        let db = migrated_db().await;
+        let rows = db
+            .query_all(Statement::from_string(
+                DatabaseBackend::Sqlite,
+                "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL"
+                    .to_string(),
+            ))
+            .await
+            .expect("inspect indexes");
+        let index_sql: std::collections::HashMap<String, String> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.try_get("", "name").expect("index name"),
+                    row.try_get("", "sql").expect("index sql"),
+                )
+            })
+            .collect();
+
+        for expected in [
+            "idx_npr_anomalies_partial",
+            "idx_audit_logs_action_created",
+            "idx_audit_logs_user_created",
+            "idx_uptime_daily_date",
+            "idx_alert_states_resolved_updated",
+            "idx_alert_states_server_id",
+            "idx_docker_event_timestamp",
+            "idx_traffic_daily_date",
+            "idx_ping_records_server_id",
+            "idx_ping_records_task_time",
+            "idx_task_results_server_id",
+            "idx_network_probe_record_target_id",
+            "idx_block_list_origin_created_id",
+            "idx_security_event_severity_created_id",
+        ] {
+            assert!(
+                index_sql.contains_key(expected),
+                "missing expected index {expected}"
+            );
+        }
+
+        let partial_sql = index_sql
+            .get("idx_npr_anomalies_partial")
+            .expect("partial anomaly index must exist");
+        assert!(
+            partial_sql.contains("WHERE"),
+            "idx_npr_anomalies_partial must remain a partial index, got: {partial_sql}"
+        );
+        assert!(
+            !index_sql.contains_key("idx_records_hourly_server_id_time"),
+            "redundant duplicate index idx_records_hourly_server_id_time must be dropped"
+        );
+        assert!(
+            index_sql.contains_key("idx_records_hourly_server_time"),
+            "unique index idx_records_hourly_server_time must remain"
+        );
     }
 }
