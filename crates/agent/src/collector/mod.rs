@@ -7,7 +7,7 @@ mod source;
 mod temperature;
 pub mod virtualization;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serverbee_common::types::{SystemInfo, SystemReport};
 
@@ -56,6 +56,10 @@ impl<S: MetricsSource> Collector<S> {
             enable_temperature,
             enable_gpu,
         }
+    }
+
+    pub fn elapsed_since_last_sample(&self) -> Duration {
+        self.prev_time.elapsed()
     }
 
     pub fn collect(&mut self) -> SystemReport {

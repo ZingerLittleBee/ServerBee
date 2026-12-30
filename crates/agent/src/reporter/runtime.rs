@@ -63,7 +63,8 @@ pub(super) struct ConnectionRuntime {
     pub(super) docker: DockerSubsystem,
     pub(super) tailscale: TailscaleSubsystem,
     upgrade_cfg: UpgradeConfig,
-    firewall_manager: Arc<FirewallManager>,
+    firewall_cmd_tx: mpsc::Sender<ServerMessage>,
+    firewall_task: tokio::task::JoinHandle<()>,
 }
 
 impl Drop for ConnectionRuntime {
@@ -74,8 +75,8 @@ impl Drop for ConnectionRuntime {
 
 impl ConnectionRuntime {
     /// Build the runtime and hand back the event receivers the select! loop
-    /// drains. Subsystems start absent; call [`Self::probe_subsystems`] before
-    /// advertising features.
+    /// drains. Subsystems start absent; call [`Self::start_initial_probes`]
+    /// after sending `SystemInfo` to advertise features asynchronously.
     pub(super) fn new(
         config: &AgentConfig,
         capabilities: Arc<CapabilityAuthority>,
@@ -102,7 +103,24 @@ impl ConnectionRuntime {
         let tailscale_probe = Arc::new(SystemTailscaleProbe::from_config(&config.tailscale));
         let tailscale = TailscaleSubsystem::new(tailscale_probe, Arc::clone(&capabilities));
 
-        let (cmd_result_tx, cmd_result_rx) = mpsc::channel::<AgentMessage>(32);
+        let (cmd_result_tx, cmd_result_rx) = mpsc::channel::<AgentMessage>(64);
+
+        // Serialize firewall mutations on a dedicated background task so slow
+        // `nft` operations never stall the main WebSocket select! loop (Ping/Pong
+        // and metric reports remain responsive), while preserving strict FIFO
+        // ordering between Sync/Add/Remove/Reset commands.
+        let (firewall_cmd_tx, mut firewall_cmd_rx) = mpsc::channel::<ServerMessage>(256);
+        let fw_reply_tx = cmd_result_tx.clone();
+        let firewall_task = tokio::spawn(async move {
+            while let Some(msg) = firewall_cmd_rx.recv().await {
+                if let Some(reply) = firewall_manager.handle(msg).await {
+                    if fw_reply_tx.send(reply).await.is_err() {
+                        break;
+                    }
+                    tracing::debug!("Queued firewall blocklist ack");
+                }
+            }
+        });
 
         let runtime = Self {
             capabilities,
@@ -116,7 +134,8 @@ impl ConnectionRuntime {
             docker,
             tailscale,
             upgrade_cfg: config.upgrade.clone(),
-            firewall_manager,
+            firewall_cmd_tx,
+            firewall_task,
         };
         let events = ConnectionEvents {
             ping_rx,
@@ -133,6 +152,7 @@ impl ConnectionRuntime {
     /// Tear down every in-flight resource this connection owns. Called on all
     /// connection-exit paths, including errors and cancellation, by Drop.
     pub(super) fn shutdown(&mut self) {
+        self.firewall_task.abort();
         self.ping_manager.stop_all();
         self.terminal_manager.close_all();
         self.network_prober.stop_all();
@@ -142,9 +162,46 @@ impl ConnectionRuntime {
         self.tailscale.cleanup();
     }
 
-    /// Probe all optional host subsystems concurrently before `SystemInfo` is sent.
-    pub(super) async fn probe_subsystems(&mut self) {
-        tokio::join!(self.docker.probe(), self.tailscale.probe());
+    /// Kick off asynchronous Docker and Tailscale probes concurrently with
+    /// host metadata collection (`system_info()` + interface IP scan).
+    pub(super) fn start_initial_probes(&mut self) {
+        self.docker.start_initial_probe();
+        self.tailscale.start_initial_probe();
+    }
+
+    /// Wait up to `grace` for in-flight initial subsystem probes to finish
+    /// before building `SystemInfo`. Any probe that completes within the grace
+    /// window updates `self.features()` immediately (avoiding `features = []`
+    /// flicker and preserving Docker viewer re-subscription on reconnect) and
+    /// returns follow-up status frames (e.g. initial `TailscaleStatus`) to send
+    /// right after `SystemInfo`. Probes still running when `grace` expires are
+    /// **not** aborted: they remain in flight and emit `FeaturesUpdate` (and
+    /// `TailscaleStatus`) asynchronously from the main `select!` loop.
+    pub(super) async fn await_initial_probes(&mut self, grace: Duration) -> Vec<AgentMessage> {
+        let deadline = tokio::time::Instant::now() + grace;
+        let mut post_sysinfo_messages = Vec::new();
+
+        while self.docker.has_pending_initial_probe() || self.tailscale.has_pending_initial_probe()
+        {
+            let docker_pending = self.docker.has_pending_initial_probe();
+            let tailscale_pending = self.tailscale.has_pending_initial_probe();
+
+            tokio::select! {
+                _ = tokio::time::sleep_until(deadline) => {
+                    break;
+                }
+                docker_res = self.docker.await_pending_initial_probe(), if docker_pending => {
+                    // Features will be advertised directly inside SystemInfo.
+                    let _ = self.docker.apply_background_result(docker_res);
+                }
+                (tick, ts_res) = self.tailscale.await_pending_initial_probe(), if tailscale_pending => {
+                    let step = self.tailscale.apply_probe_result(tick, ts_res);
+                    post_sysinfo_messages.extend(step.messages);
+                }
+            }
+        }
+
+        post_sysinfo_messages
     }
 
     /// Combined feature flags across all live subsystems (`docker` + `tailscale`).
@@ -154,12 +211,6 @@ impl ConnectionRuntime {
         let mut features = self.docker.features();
         features.extend(self.tailscale.features());
         features
-    }
-
-    /// Consume the startup-probed Tailscale status report, if available and
-    /// permitted by `CAP_TAILSCALE`.
-    pub(super) fn take_initial_tailscale_status(&mut self) -> Option<AgentMessage> {
-        self.tailscale.take_initial_status_message()
     }
 
     fn with_combined_features(&self, msg: AgentMessage) -> AgentMessage {
@@ -207,8 +258,8 @@ impl ConnectionRuntime {
     #[cfg(test)]
     pub(super) async fn on_tailscale_tick(&mut self, tick: TailscaleTick) -> Vec<AgentMessage> {
         let step = match tick {
+            TailscaleTick::InitialProbe | TailscaleTick::Retry => self.tailscale.retry().await,
             TailscaleTick::Refresh => self.tailscale.refresh().await,
-            TailscaleTick::Retry => self.tailscale.retry().await,
         };
         self.materialize_tailscale_step(step)
     }
@@ -478,9 +529,11 @@ impl ConnectionRuntime {
                     tracing::warn!(
                         "Firewall blocklist mutation denied: CAP_FIREWALL_BLOCK not effective — ignoring"
                     );
-                } else if let Some(reply) = self.firewall_manager.handle(msg).await {
-                    send_msg(write, &reply).await?;
-                    tracing::debug!("Sent firewall blocklist ack");
+                } else if let Err(err) = self.firewall_cmd_tx.try_send(msg) {
+                    tracing::warn!(
+                        error = %err,
+                        "Failed to enqueue firewall blocklist command onto background worker"
+                    );
                 }
             }
             ServerMessage::IpQualitySync {
@@ -684,7 +737,6 @@ mod tests {
         UpgradeConfig,
     };
     use crate::firewall::nft::CliNftExecutor;
-    
 
     // ----------------------------------------------------------------------
     // `execute_command` — pure-ish process helper. These shell out to `sh`,
@@ -1467,5 +1519,80 @@ mod tests {
             AgentMessage::FeaturesUpdate { features }
                 if features == &vec!["docker".to_string()]
         ));
+    }
+
+    #[tokio::test]
+    async fn test_slow_firewall_sync_does_not_block_ping_pong_dispatch() {
+        use crate::firewall::nft::{NftError, NftExecutor, NftOp};
+        use std::time::Instant;
+
+        struct SlowNftExec;
+
+        #[async_trait::async_trait]
+        impl NftExecutor for SlowNftExec {
+            async fn run(&self, _args: &[&str], _op: NftOp) -> Result<(), NftError> {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                Ok(())
+            }
+            async fn list_json(&self, _args: &[&str]) -> Result<String, NftError> {
+                Ok(r#"{"nftables":[]}"#.into())
+            }
+            fn supports_batch(&self) -> bool {
+                true
+            }
+            async fn run_batch(&self, _script: &str, _op: NftOp) -> Result<(), NftError> {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                Ok(())
+            }
+        }
+
+        let config = AgentConfig {
+            server_url: "http://127.0.0.1:9527".to_string(),
+            token: "t".to_string(),
+            enrollment_code: String::new(),
+            collector: CollectorConfig::default(),
+            log: LogConfig::default(),
+            file: FileConfig::default(),
+            ip_change: IpChangeConfig::default(),
+            upgrade: UpgradeConfig::default(),
+            security: SecurityConfig::default(),
+            capabilities: CapabilitiesConfig::default(),
+            tailscale: crate::config::TailscaleConfig::default(),
+        };
+        let capabilities = CapabilityAuthority::fixed(ALL_CAPS);
+        let firewall_manager = Arc::new(FirewallManager::new(Arc::new(SlowNftExec)));
+        let (mut runtime, mut events) =
+            ConnectionRuntime::new(&config, capabilities, firewall_manager);
+
+        let mut sink = RecordingSink::new();
+        let t0 = Instant::now();
+        runtime
+            .handle_server_message(
+                r#"{"type":"blocklist_sync","entries":[{"id":"b1","target":"198.51.100.1/32","family":4}]}"#,
+                &mut sink,
+            )
+            .await
+            .unwrap();
+        runtime
+            .handle_server_message(r#"{"type":"ping"}"#, &mut sink)
+            .await
+            .unwrap();
+        let dispatch_elapsed = t0.elapsed();
+
+        assert!(
+            dispatch_elapsed < Duration::from_millis(100),
+            "BlocklistSync + Ping dispatch must be non-blocking, took {dispatch_elapsed:?}"
+        );
+        assert!(matches!(
+            sink.agent_messages().as_slice(),
+            [AgentMessage::Pong]
+        ));
+
+        // The slow firewall ack still arrives cleanly on cmd_result_rx.
+        let ack = tokio::time::timeout(Duration::from_secs(3), events.cmd_result_rx.recv())
+            .await
+            .expect("firewall ack should complete")
+            .expect("cmd_result_rx open");
+        assert!(matches!(ack, AgentMessage::BlocklistAck { .. }));
     }
 }

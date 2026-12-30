@@ -8,7 +8,9 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
+#[cfg(test)]
+use futures_util::SinkExt;
+use futures_util::StreamExt;
 use rand::Rng;
 use serverbee_common::protocol::{AgentMessage, ServerMessage, UpgradeStage};
 use serverbee_common::types::NetworkInterface;
@@ -19,7 +21,7 @@ use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
 
 use runtime::ConnectionRuntime;
-use wire::send_msg;
+use wire::{send_frame_with_timeout, send_msg_with_timeout};
 
 use crate::capability_grants::CapabilityAuthority;
 use crate::collector::Collector;
@@ -35,11 +37,40 @@ const CLEAN_DISCONNECT_MIN_JITTER_SECS: f64 = 1.0;
 const CLEAN_DISCONNECT_MAX_JITTER_SECS: f64 = 8.0;
 const MAX_REREGISTER_ATTEMPTS: u32 = 3;
 
+const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const WS_WELCOME_TIMEOUT: Duration = Duration::from_secs(15);
+const WS_PING_INTERVAL: Duration = Duration::from_secs(10);
+const WS_READ_TIMEOUT: Duration = Duration::from_secs(25);
+const MIN_FIRST_REPORT_DELAY: Duration = Duration::from_millis(200);
+const INITIAL_PROBE_GRACE: Duration = Duration::from_millis(100);
+
+#[derive(Clone, Copy, Debug)]
+struct WsTimeouts {
+    connect: Duration,
+    welcome: Duration,
+    write: Duration,
+    ping_interval: Duration,
+    read_timeout: Duration,
+}
+
+impl Default for WsTimeouts {
+    fn default() -> Self {
+        Self {
+            connect: WS_CONNECT_TIMEOUT,
+            welcome: WS_WELCOME_TIMEOUT,
+            write: wire::WS_WRITE_TIMEOUT,
+            ping_interval: WS_PING_INTERVAL,
+            read_timeout: WS_READ_TIMEOUT,
+        }
+    }
+}
+
 pub struct Reporter {
     config: AgentConfig,
     capabilities: Arc<CapabilityAuthority>,
     firewall_manager: Arc<FirewallManager>,
     collector: Arc<Mutex<Collector>>,
+    ws_timeouts: WsTimeouts,
     #[cfg(test)]
     test_terminal_shell: Option<crate::terminal::TerminalTestShell>,
 }
@@ -57,6 +88,7 @@ impl Reporter {
             capabilities,
             firewall_manager,
             collector,
+            ws_timeouts: WsTimeouts::default(),
             #[cfg(test)]
             test_terminal_shell: None,
         }
@@ -145,16 +177,33 @@ impl Reporter {
         let effective_caps = capabilities.effective();
         let initial_temporary = capabilities.active_grants();
 
+        let ws_timeouts = self.ws_timeouts;
         let request = build_ws_request(&self.config)?;
-        let (ws_stream, _response) = connect_async(request).await?;
+        let (ws_stream, _response) =
+            tokio::time::timeout(ws_timeouts.connect, connect_async(request))
+                .await
+                .map_err(|_| {
+                    anyhow::anyhow!(
+                        "WebSocket connect timed out after {}ms",
+                        ws_timeouts.connect.as_millis()
+                    )
+                })??;
         tracing::info!("WebSocket connected");
 
         let (mut write, mut read) = ws_stream.split();
 
-        // Wait for Welcome message
+        // Wait for Welcome message (bounded so a silent server never hangs forever)
         let mut capability_event_ack = false;
         let mut capability_destination = None;
-        let report_interval = match read.next().await {
+        let welcome_frame = tokio::time::timeout(ws_timeouts.welcome, read.next())
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "Timed out waiting for Welcome message after {}ms",
+                    ws_timeouts.welcome.as_millis()
+                )
+            })?;
+        let report_interval = match welcome_frame {
             Some(Ok(Message::Text(text))) => {
                 let msg: ServerMessage = serde_json::from_str(&text)?;
                 match msg {
@@ -198,8 +247,13 @@ impl Reporter {
         };
 
         // Connection-scoped command runtime: owns every manager and channel
-        // the server-message dispatcher drives. Docker detection runs before
-        // SystemInfo so the advertised features list is accurate.
+        // the server-message dispatcher drives. Start optional host subsystem
+        // probes (Docker, Tailscale) immediately so they overlap with
+        // `system_info()` + interface IP scanning, then wait up to a short
+        // bounded grace window before sending `SystemInfo`. Healthy hosts
+        // advertise their features directly in `SystemInfo` (no `[]` flicker
+        // and no Docker viewer stream drop on reconnect), while slow/hanging
+        // sockets stay bounded and promote asynchronously via `FeaturesUpdate`.
         let (mut runtime, mut events) = ConnectionRuntime::new(
             &self.config,
             Arc::clone(&capabilities),
@@ -209,8 +263,7 @@ impl Reporter {
         if let Some(shell) = self.test_terminal_shell.clone() {
             runtime.terminal_manager.set_test_shell(shell);
         }
-        runtime.probe_subsystems().await;
-        let features = runtime.features();
+        runtime.start_initial_probes();
 
         let collector = Arc::clone(&self.collector);
         let info = {
@@ -234,6 +287,8 @@ impl Reporter {
         if let Some(ip) = primary_external_ip(initial_ipv4.as_deref(), initial_ipv6.as_deref()) {
             self.firewall_manager.set_external_ip(Some(ip)).await;
         }
+        let post_sysinfo_messages = runtime.await_initial_probes(INITIAL_PROBE_GRACE).await;
+        let features = runtime.features();
         let info_msg = AgentMessage::SystemInfo {
             msg_id: uuid::Uuid::new_v4().to_string(),
             info: serverbee_common::types::SystemInfo {
@@ -246,12 +301,12 @@ impl Reporter {
             agent_local_capabilities: Some(effective_caps),
             temporary: initial_temporary.clone(),
         };
-        send_msg(&mut write, &info_msg).await?;
+        send_msg_with_timeout(&mut write, &info_msg, ws_timeouts.write).await?;
         tracing::info!("Sent SystemInfo");
 
-        if let Some(ts_msg) = runtime.take_initial_tailscale_status() {
-            send_msg(&mut write, &ts_msg).await?;
-            tracing::debug!("Sent initial TailscaleStatus");
+        for msg in post_sysinfo_messages {
+            send_msg_with_timeout(&mut write, &msg, ws_timeouts.write).await?;
+            tracing::debug!("Sent post-SystemInfo subsystem status");
         }
 
         match crate::upgrade::commit_startup_trial() {
@@ -272,7 +327,7 @@ impl Reporter {
                     error: recovery.error,
                     backup_path: None,
                 };
-                send_msg(&mut write, &message).await?;
+                send_msg_with_timeout(&mut write, &message, ws_timeouts.write).await?;
                 crate::upgrade::acknowledge_recovery_report()?;
                 tracing::warn!("Reported automatic Agent upgrade rollback to the Server");
             }
@@ -328,15 +383,37 @@ impl Reporter {
             interval(Duration::from_secs(self.config.ip_change.interval_secs));
         ip_check_interval.tick().await; // consume immediate tick
         let mut cached_ips = if ip_change_enabled {
-            collect_interface_ips()
+            initial_ips
         } else {
             Vec::new()
         };
         let ip_external_urls = self.config.ip_change.external_ip_urls.clone();
 
-        // Main loop: send reports and handle server messages
-        let mut report_interval = interval(Duration::from_secs(report_interval as u64));
-        report_interval.tick().await; // consume first immediate tick
+        // Main loop: emit the first metric report as soon as >=200ms has elapsed
+        // since Collector's baseline sample (satisfying sysinfo's CPU delta window)
+        // instead of discarding tick 0 and idling for a full report_interval.
+        let report_period = Duration::from_secs(report_interval.max(1) as u64);
+        let elapsed_since_last_sample = collector
+            .lock()
+            .map(|guard| guard.elapsed_since_last_sample())
+            .unwrap_or(Duration::ZERO);
+        let initial_report_delay = MIN_FIRST_REPORT_DELAY.saturating_sub(elapsed_since_last_sample);
+        let mut report_interval = tokio::time::interval_at(
+            tokio::time::Instant::now() + initial_report_delay,
+            report_period,
+        );
+        report_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        // Periodic WebSocket client Ping + read-activity watchdog so blackholed
+        // or half-open server connections are detected and reconnected promptly.
+        let mut ws_ping_interval = tokio::time::interval_at(
+            tokio::time::Instant::now() + ws_timeouts.ping_interval,
+            ws_timeouts.ping_interval,
+        );
+        ws_ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let read_deadline =
+            tokio::time::sleep_until(tokio::time::Instant::now() + ws_timeouts.read_timeout);
+        tokio::pin!(read_deadline);
 
         let mut capability_retry = interval(Duration::from_secs(3));
         let mut capability_event_inflight = None;
@@ -345,6 +422,21 @@ impl Reporter {
         > = None;
         loop {
             tokio::select! {
+                _ = ws_ping_interval.tick() => {
+                    send_frame_with_timeout(
+                        &mut write,
+                        Message::Ping(Vec::new().into()),
+                        ws_timeouts.write,
+                    )
+                    .await?;
+                    tracing::debug!("Sent WebSocket heartbeat Ping");
+                }
+                _ = &mut read_deadline => {
+                    anyhow::bail!(
+                        "WebSocket read activity timed out after {}ms without server frames",
+                        ws_timeouts.read_timeout.as_millis()
+                    );
+                }
                 _ = capability_retry.tick() => {
                     let Some(destination) = capability_destination.as_deref() else { continue; };
                     if let Err(error) = capabilities.bind_destination(destination) {
@@ -370,7 +462,7 @@ impl Reporter {
                             capabilities: capabilities.effective(), temporary: capabilities.active_grants(),
                             changes: event.changes.clone(),
                         };
-                        send_msg(&mut write, &message).await?;
+                        send_msg_with_timeout(&mut write, &message, ws_timeouts.write).await?;
                         capability_event_inflight = Some(event.msg_id.clone());
                     }
                 }
@@ -392,7 +484,7 @@ impl Reporter {
                     match joined {
                         Ok(Some(report)) => {
                             let msg = AgentMessage::Report(report);
-                            send_msg(&mut write, &msg).await?;
+                            send_msg_with_timeout(&mut write, &msg, ws_timeouts.write).await?;
                             tracing::debug!("Sent report");
                         }
                         Ok(None) => {
@@ -405,7 +497,7 @@ impl Reporter {
                 }
                 Some(ping_result) = events.ping_rx.recv() => {
                     let msg = AgentMessage::PingResult(ping_result);
-                    send_msg(&mut write, &msg).await?;
+                    send_msg_with_timeout(&mut write, &msg, ws_timeouts.write).await?;
                     tracing::debug!("Sent PingResult");
                 }
                 Some(cmd_msg) = events.cmd_result_rx.recv() => {
@@ -418,7 +510,7 @@ impl Reporter {
                             runtime.unlock_checker.notify_ip_changed(new_ip);
                         }
                     }
-                    send_msg(&mut write, &cmd_msg).await?;
+                    send_msg_with_timeout(&mut write, &cmd_msg, ws_timeouts.write).await?;
                     tracing::debug!("Sent background command result");
                 }
                 transition = transition_rx.recv() => {
@@ -434,7 +526,7 @@ impl Reporter {
                                         session_id,
                                         error: "Terminal capability revoked or expired".to_string(),
                                     };
-                                    send_msg(&mut write, &msg).await?;
+                                    send_msg_with_timeout(&mut write, &msg, ws_timeouts.write).await?;
                                 }
                             }
                             if !has_capability(t.effective, CAP_FILE) {
@@ -444,14 +536,14 @@ impl Reporter {
                                         transfer_id,
                                         error: "File capability revoked or expired".to_string(),
                                     };
-                                    send_msg(&mut write, &msg).await?;
+                                    send_msg_with_timeout(&mut write, &msg, ws_timeouts.write).await?;
                                 }
                                 for transfer_id in cancelled.uploads {
                                     let msg = AgentMessage::FileUploadError {
                                         transfer_id,
                                         error: "File capability revoked or expired".to_string(),
                                     };
-                                    send_msg(&mut write, &msg).await?;
+                                    send_msg_with_timeout(&mut write, &msg, ws_timeouts.write).await?;
                                 }
                             }
                             if !capability_event_ack {
@@ -462,7 +554,7 @@ impl Reporter {
                                     temporary: t.temporary,
                                     changes: t.changes,
                                 };
-                                send_msg(&mut write, &msg).await?;
+                                send_msg_with_timeout(&mut write, &msg, ws_timeouts.write).await?;
                                 if let Err(error) = capabilities.discard_legacy_events() {
                                     tracing::warn!(error = %error, "Legacy capability journal cleanup remains pending");
                                 }
@@ -480,7 +572,7 @@ impl Reporter {
                                         session_id,
                                         error: "Terminal capability revoked or expired".to_string(),
                                     };
-                                    send_msg(&mut write, &msg).await?;
+                                    send_msg_with_timeout(&mut write, &msg, ws_timeouts.write).await?;
                                 }
                             }
                             if !has_capability(effective, CAP_FILE) {
@@ -490,14 +582,14 @@ impl Reporter {
                                         transfer_id,
                                         error: "File capability revoked or expired".to_string(),
                                     };
-                                    send_msg(&mut write, &msg).await?;
+                                    send_msg_with_timeout(&mut write, &msg, ws_timeouts.write).await?;
                                 }
                                 for transfer_id in cancelled.uploads {
                                     let msg = AgentMessage::FileUploadError {
                                         transfer_id,
                                         error: "File capability revoked or expired".to_string(),
                                     };
-                                    send_msg(&mut write, &msg).await?;
+                                    send_msg_with_timeout(&mut write, &msg, ws_timeouts.write).await?;
                                 }
                             }
                             let msg = AgentMessage::CapabilitiesChanged {
@@ -507,7 +599,7 @@ impl Reporter {
                                 temporary: capabilities.active_grants(),
                                 changes: Vec::new(),
                             };
-                            send_msg(&mut write, &msg).await?;
+                            send_msg_with_timeout(&mut write, &msg, ws_timeouts.write).await?;
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => {
                             // The authority lives as long as the process; a
@@ -522,7 +614,7 @@ impl Reporter {
                         results: run_result.results,
                         checked_at: run_result.checked_at,
                     };
-                    send_msg(&mut write, &msg).await?;
+                    send_msg_with_timeout(&mut write, &msg, ws_timeouts.write).await?;
                     tracing::debug!("Sent UnlockResults");
                 }
                 Some(external_msg) = async {
@@ -531,7 +623,7 @@ impl Reporter {
                         None => std::future::pending::<Option<AgentMessage>>().await,
                     }
                 } => {
-                    send_msg(&mut write, &external_msg).await?;
+                    send_msg_with_timeout(&mut write, &external_msg, ws_timeouts.write).await?;
                     tracing::debug!("Sent external agent message");
                 }
                 Some(term_event) = events.term_rx.recv() => {
@@ -553,7 +645,7 @@ impl Reporter {
                             }
                         }
                     };
-                    send_msg(&mut write, &msg).await?;
+                    send_msg_with_timeout(&mut write, &msg, ws_timeouts.write).await?;
                 }
                 Some(first_result) = events.network_probe_rx.recv() => {
                     let mut results = vec![first_result];
@@ -563,7 +655,7 @@ impl Reporter {
                     }
                     let count = results.len();
                     let msg = AgentMessage::NetworkProbeResults { results };
-                    send_msg(&mut write, &msg).await?;
+                    send_msg_with_timeout(&mut write, &msg, ws_timeouts.write).await?;
                     tracing::debug!("Sent NetworkProbeResults ({count} results)");
                 }
                 Some(file_event) = events.file_rx.recv() => {
@@ -578,12 +670,12 @@ impl Reporter {
                         continue;
                     }
                     let msg: AgentMessage = file_event.into();
-                    send_msg(&mut write, &msg).await?;
+                    send_msg_with_timeout(&mut write, &msg, ws_timeouts.write).await?;
                     tracing::debug!("Sent file event");
                 }
                 // Docker messages from DockerManager background tasks
                 Some(docker_msg) = events.docker_rx.recv() => {
-                    send_msg(&mut write, &docker_msg).await?;
+                    send_msg_with_timeout(&mut write, &docker_msg, ws_timeouts.write).await?;
                     tracing::debug!("Sent Docker message");
                 }
                 docker_event = runtime.docker.next_event() => {
@@ -593,7 +685,7 @@ impl Reporter {
                         }
                         docker_subsystem::DockerEvent::Background(docker_bg) => {
                             if let Some(msg) = runtime.on_docker_background_result(docker_bg) {
-                                send_msg(&mut write, &msg).await?;
+                                send_msg_with_timeout(&mut write, &msg, ws_timeouts.write).await?;
                             }
                         }
                     }
@@ -605,7 +697,7 @@ impl Reporter {
                         }
                         tailscale_subsystem::TailscaleEvent::ProbeResult(tick, ts_res) => {
                             for msg in runtime.on_tailscale_probe_result(tick, *ts_res) {
-                                send_msg(&mut write, &msg).await?;
+                                send_msg_with_timeout(&mut write, &msg, ws_timeouts.write).await?;
                             }
                         }
                     }
@@ -628,36 +720,48 @@ impl Reporter {
                 }
                 server_msg = read.next() => {
                     match server_msg {
-                        Some(Ok(Message::Text(text))) => {
-                            let msg: ServerMessage = match serde_json::from_str(&text) {
-                                Ok(m) => m,
-                                Err(e) => {
-                                    tracing::warn!("Failed to parse server message: {e}");
-                                    continue;
+                        Some(Ok(frame)) => {
+                            read_deadline
+                                .as_mut()
+                                .reset(tokio::time::Instant::now() + ws_timeouts.read_timeout);
+                            match frame {
+                                Message::Text(text) => {
+                                    let msg: ServerMessage = match serde_json::from_str(&text) {
+                                        Ok(m) => m,
+                                        Err(e) => {
+                                            tracing::warn!("Failed to parse server message: {e}");
+                                            continue;
+                                        }
+                                    };
+                                    if capability_event_ack
+                                        && let ServerMessage::Ack { ref msg_id } = msg
+                                        && capability_event_inflight.as_deref() == Some(msg_id.as_str())
+                                    {
+                                        match capabilities.acknowledge_event(msg_id) {
+                                            Ok(()) => capability_event_inflight = None,
+                                            Err(error) => tracing::warn!(
+                                                error = %error,
+                                                "Capability Ack persistence remains pending; retrying"
+                                            ),
+                                        }
+                                    }
+                                    runtime.handle_parsed_server_message(msg, &mut write).await?;
                                 }
-                            };
-                            if capability_event_ack
-                                && let ServerMessage::Ack { ref msg_id } = msg
-                                && capability_event_inflight.as_deref() == Some(msg_id.as_str())
-                            {
-                                match capabilities.acknowledge_event(msg_id) {
-                                    Ok(()) => capability_event_inflight = None,
-                                    Err(error) => tracing::warn!(
-                                        error = %error,
-                                        "Capability Ack persistence remains pending; retrying"
-                                    ),
+                                Message::Close(_) => {
+                                    tracing::info!("Server closed connection");
+                                    return Ok(());
                                 }
+                                Message::Ping(data) => {
+                                    send_frame_with_timeout(
+                                        &mut write,
+                                        Message::Pong(data),
+                                        ws_timeouts.write,
+                                    )
+                                    .await?;
+                                }
+                                _ => {}
                             }
-                            runtime.handle_parsed_server_message(msg, &mut write).await?;
                         }
-                        Some(Ok(Message::Close(_))) => {
-                            tracing::info!("Server closed connection");
-                            return Ok(());
-                        }
-                        Some(Ok(Message::Ping(data))) => {
-                            write.send(Message::Pong(data)).await?;
-                        }
-                        Some(Ok(_)) => {}
                         Some(Err(e)) => {
                             tracing::error!("WebSocket error: {e}");
                             return Err(e.into());
@@ -4371,7 +4475,8 @@ mod tests {
             let mut ws = accept_ws(&listener).await;
             send_welcome(&mut ws, 30).await;
 
-            // 1. SystemInfo must advertise "tailscale" in features.
+            // 1. Healthy fast probe completes inside the grace window so
+            //    SystemInfo advertises "tailscale" directly with no [] flicker.
             let sys_info = handshake_collect_system_info(&mut ws).await;
             match sys_info {
                 AgentMessage::SystemInfo { info, .. } => {
@@ -4561,5 +4666,223 @@ mod tests {
         server.await.unwrap();
         authority_loop.abort();
         let _ = authority_loop.await;
+    }
+
+    #[tokio::test]
+    async fn test_e2e_connect_timeout_fails_on_stalled_handshake() {
+        let (listener, addr) = bind_fake_server().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = e2e_config(&addr, tmp.path());
+        let mut reporter = Reporter::new(cfg, CapabilityAuthority::fixed(ALL_CAPS));
+        reporter.ws_timeouts = WsTimeouts {
+            connect: Duration::from_millis(120),
+            ..WsTimeouts::default()
+        };
+
+        // Accept TCP connection and stall without replying to HTTP Upgrade.
+        let server = tokio::spawn(async move {
+            let (_stream, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        });
+
+        let outcome = run_connect_once(&mut reporter, Duration::from_secs(3))
+            .await
+            .expect("connect_and_report must not hang past connect timeout");
+        let err = outcome.expect_err("stalled handshake must error");
+        assert!(
+            err.to_string().contains("connect timed out"),
+            "unexpected error: {err}"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_e2e_welcome_timeout_fails_when_server_stays_silent() {
+        let (listener, addr) = bind_fake_server().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = e2e_config(&addr, tmp.path());
+        let mut reporter = Reporter::new(cfg, CapabilityAuthority::fixed(ALL_CAPS));
+        reporter.ws_timeouts = WsTimeouts {
+            welcome: Duration::from_millis(150),
+            ..WsTimeouts::default()
+        };
+
+        let server = tokio::spawn(async move {
+            let _ws = accept_ws(&listener).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        });
+
+        let outcome = run_connect_once(&mut reporter, Duration::from_secs(3))
+            .await
+            .expect("connect_and_report must not hang past welcome timeout");
+        let err = outcome.expect_err("silent welcome must error");
+        assert!(
+            err.to_string().contains("Welcome"),
+            "unexpected error: {err}"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_e2e_read_watchdog_sends_ping_and_disconnects_on_blackhole() {
+        let (listener, addr) = bind_fake_server().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = e2e_config(&addr, tmp.path());
+        let mut reporter = Reporter::new(cfg, CapabilityAuthority::fixed(ALL_CAPS));
+        reporter.ws_timeouts = WsTimeouts {
+            ping_interval: Duration::from_millis(80),
+            read_timeout: Duration::from_millis(250),
+            ..WsTimeouts::default()
+        };
+
+        // Server upgrades WS, sends Welcome, then stops reading/responding (blackhole).
+        let server = tokio::spawn(async move {
+            let mut ws = accept_ws(&listener).await;
+            send_welcome(&mut ws, 30).await;
+            // Read SystemInfo then completely freeze the socket without answering pings.
+            let _ = handshake_collect_system_info(&mut ws).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        });
+
+        let outcome = run_connect_once(&mut reporter, Duration::from_secs(3))
+            .await
+            .expect("watchdog must break out of blackholed connection");
+        let err = outcome.expect_err("blackholed connection must return Err");
+        assert!(
+            err.to_string().contains("read activity timed out"),
+            "unexpected error: {err}"
+        );
+        server.abort();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_e2e_fast_first_report_and_async_probe_with_hanging_tailscale_socket() {
+        let (listener, addr) = bind_fake_server().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let hang_sock = tmp.path().join("hang.sock");
+        let hang_listener = tokio::net::UnixListener::bind(&hang_sock).unwrap();
+
+        // Accept and hold open forever without responding (simulating stuck tailscaled).
+        let hang_daemon = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = hang_listener.accept().await {
+                held.push(stream);
+            }
+        });
+
+        let mut cfg = e2e_config(&addr, tmp.path());
+        cfg.tailscale.socket_path = hang_sock.to_string_lossy().to_string();
+        let mut reporter = Reporter::new(cfg, CapabilityAuthority::fixed(ALL_CAPS));
+
+        let t0 = std::time::Instant::now();
+        let server = tokio::spawn(async move {
+            let mut ws = accept_ws(&listener).await;
+            // Large report_interval (30s) proves we don't wait a full interval for report #1.
+            send_welcome(&mut ws, 30).await;
+            let _ = handshake_collect_system_info(&mut ws).await;
+            let sysinfo_ms = t0.elapsed().as_millis();
+            let _ = read_agent_until(&mut ws, |m| matches!(m, AgentMessage::Report(_))).await;
+            let first_report_ms = t0.elapsed().as_millis();
+            ws.send(WsMessage::Close(None)).await.ok();
+            (sysinfo_ms, first_report_ms)
+        });
+
+        run_connect_once(&mut reporter, Duration::from_secs(5))
+            .await
+            .expect("connect finished")
+            .expect("clean exit");
+        let (sysinfo_ms, first_report_ms) = server.await.unwrap();
+        hang_daemon.abort();
+
+        assert!(
+            sysinfo_ms < 1_500,
+            "SystemInfo must not stall on hanging tailscaled socket (took {sysinfo_ms}ms)"
+        );
+        assert!(
+            first_report_ms < 2_000,
+            "First report must arrive promptly instead of waiting 30s report_interval (took {first_report_ms}ms)"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_e2e_slow_tailscale_socket_promotes_asynchronously_via_features_update() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (listener, addr) = bind_fake_server().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let slow_sock = tmp.path().join("slow-tailscaled.sock");
+        let ts_listener = tokio::net::UnixListener::bind(&slow_sock).unwrap();
+
+        // Delay response past INITIAL_PROBE_GRACE (100ms) so SystemInfo goes
+        // out first without stalling, and the still-running probe promotes
+        // asynchronously via FeaturesUpdate + TailscaleStatus.
+        let ts_daemon = tokio::spawn(async move {
+            let (mut stream, _) = ts_listener.accept().await.unwrap();
+            let mut req = [0u8; 512];
+            let _ = stream.read(&mut req).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let body = r#"{"Version":"1.78.1","BackendState":"Running","TailscaleIPs":["100.64.9.1"],"Self":{"HostName":"slow-node","DNSName":"slow-node.ts.net.","Online":true}}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let mut cfg = e2e_config(&addr, tmp.path());
+        cfg.tailscale.socket_path = slow_sock.to_string_lossy().to_string();
+        let mut reporter = Reporter::new(cfg, CapabilityAuthority::fixed(ALL_CAPS));
+
+        let server = tokio::spawn(async move {
+            let mut ws = accept_ws(&listener).await;
+            send_welcome(&mut ws, 30).await;
+
+            // SystemInfo is sent once grace expires (without tailscale yet).
+            let sys_info = handshake_collect_system_info(&mut ws).await;
+            match sys_info {
+                AgentMessage::SystemInfo { info, .. } => {
+                    assert!(
+                        !info.features.contains(&"tailscale".to_string()),
+                        "slow socket exceeding grace should not stall SystemInfo, got {:?}",
+                        info.features
+                    );
+                }
+                other => panic!("expected SystemInfo, got {other:?}"),
+            }
+
+            // Still-running probe must NOT have been aborted: it promotes via
+            // FeaturesUpdate and pushes initial TailscaleStatus shortly after.
+            let features_update = read_agent_until(&mut ws, |m| {
+                matches!(
+                    m,
+                    AgentMessage::FeaturesUpdate { features }
+                        if features.contains(&"tailscale".to_string())
+                )
+            })
+            .await;
+            assert!(matches!(
+                features_update,
+                AgentMessage::FeaturesUpdate { .. }
+            ));
+
+            let ts_status = read_agent_until(&mut ws, |m| {
+                matches!(m, AgentMessage::TailscaleStatus { msg_id: None, .. })
+            })
+            .await;
+            if let AgentMessage::TailscaleStatus { status, .. } = ts_status {
+                assert_eq!(status.summary.tailscale_ips, vec!["100.64.9.1"]);
+            }
+
+            ws.send(WsMessage::Close(None)).await.ok();
+        });
+
+        run_connect_once(&mut reporter, Duration::from_secs(5))
+            .await
+            .expect("connect finished")
+            .expect("clean exit");
+        server.await.unwrap();
+        ts_daemon.await.unwrap();
     }
 }

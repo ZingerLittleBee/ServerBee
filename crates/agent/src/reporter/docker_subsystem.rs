@@ -26,6 +26,7 @@ pub(super) enum DockerTick {
 
 pub(super) enum DockerBackgroundResult {
     Stats(anyhow::Result<()>),
+    InitialProbe(anyhow::Result<DockerManager>),
     Retry(anyhow::Result<DockerManager>),
 }
 
@@ -50,7 +51,8 @@ pub(super) struct DockerSubsystem {
     retry_backoff_idx: usize,
     stats_interval: Option<tokio::time::Interval>,
     retry_interval: tokio::time::Interval,
-    pending_retry: Option<tokio::task::JoinHandle<anyhow::Result<DockerManager>>>,
+    pending_retry: Option<tokio::task::JoinHandle<(bool, anyhow::Result<DockerManager>)>>,
+    pending_retry_is_initial: bool,
     pending_stats: Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
 }
 
@@ -71,6 +73,7 @@ impl DockerSubsystem {
             stats_interval: None,
             retry_interval,
             pending_retry: None,
+            pending_retry_is_initial: false,
             pending_stats: None,
         }
     }
@@ -83,25 +86,42 @@ impl DockerSubsystem {
         }
     }
 
-    pub(super) async fn probe(&mut self) {
-        if !self.capabilities.has(CAP_DOCKER) {
+    pub(super) fn start_initial_probe(&mut self) {
+        if !self.capabilities.has(CAP_DOCKER) || self.pending_retry.is_some() {
             return;
         }
-        match DockerManager::try_new(self.tx.clone(), Arc::clone(&self.capabilities)) {
-            Ok(dm) => match dm.verify_connection().await {
-                Ok(()) => {
-                    tracing::info!("Docker daemon connected");
-                    self.available = true;
-                    self.retry_backoff_idx = 0;
-                    self.manager = Some(dm);
-                }
-                Err(e) => {
-                    tracing::info!("Docker daemon not available: {e}");
-                }
-            },
-            Err(e) => {
-                tracing::info!("Docker not available: {e}");
-            }
+        let tx = self.tx.clone();
+        let caps = Arc::clone(&self.capabilities);
+        self.pending_retry_is_initial = true;
+        self.pending_retry = Some(tokio::spawn(async move {
+            let res = match DockerManager::try_new(tx, caps) {
+                Ok(dm) => dm.verify_connection().await.map(|()| dm),
+                Err(e) => Err(e),
+            };
+            (true, res)
+        }));
+    }
+
+    pub(super) fn has_pending_initial_probe(&self) -> bool {
+        self.pending_retry_is_initial && self.pending_retry.is_some()
+    }
+
+    /// Cancel-safely await the in-flight initial Docker probe. If dropped
+    /// before completion (e.g. grace timeout expires), the spawned task keeps
+    /// running and is collected later by [`Self::next_event`].
+    pub(super) async fn await_pending_initial_probe(&mut self) -> DockerBackgroundResult {
+        let joined = match self.pending_retry.as_mut() {
+            Some(h) => h.await,
+            None => return std::future::pending().await,
+        };
+        self.pending_retry = None;
+        self.pending_retry_is_initial = false;
+        match joined {
+            Ok((true, res)) => DockerBackgroundResult::InitialProbe(res),
+            Ok((false, res)) => DockerBackgroundResult::Retry(res),
+            Err(e) => DockerBackgroundResult::InitialProbe(Err(anyhow::anyhow!(
+                "Docker initial probe task failed: {e}"
+            ))),
         }
     }
 
@@ -156,8 +176,10 @@ impl DockerSubsystem {
                 }
             } => {
                 self.pending_retry = None;
+                self.pending_retry_is_initial = false;
                 let res = match joined {
-                    Ok(res) => DockerBackgroundResult::Retry(res),
+                    Ok((true, res)) => DockerBackgroundResult::InitialProbe(res),
+                    Ok((false, res)) => DockerBackgroundResult::Retry(res),
                     Err(e) => DockerBackgroundResult::Retry(Err(anyhow::anyhow!(
                         "Docker retry task failed: {e}"
                     ))),
@@ -183,10 +205,13 @@ impl DockerSubsystem {
                 }
                 let tx = self.tx.clone();
                 let caps = Arc::clone(&self.capabilities);
+                self.pending_retry_is_initial = false;
                 self.pending_retry = Some(tokio::spawn(async move {
-                    let dm = DockerManager::try_new(tx, caps)?;
-                    dm.verify_connection().await?;
-                    Ok(dm)
+                    let res = match DockerManager::try_new(tx, caps) {
+                        Ok(dm) => dm.verify_connection().await.map(|()| dm),
+                        Err(e) => Err(e),
+                    };
+                    (false, res)
                 }));
             }
         }
@@ -201,6 +226,19 @@ impl DockerSubsystem {
             DockerBackgroundResult::Stats(Err(e)) => {
                 tracing::warn!("Docker stats polling failed: {e}");
                 self.demote()
+            }
+            DockerBackgroundResult::InitialProbe(Ok(dm)) => {
+                tracing::info!("Docker daemon connected");
+                self.manager = Some(dm);
+                self.available = true;
+                self.retry_backoff_idx = 0;
+                Some(AgentMessage::FeaturesUpdate {
+                    features: vec!["docker".to_string()],
+                })
+            }
+            DockerBackgroundResult::InitialProbe(Err(e)) => {
+                tracing::info!("Docker daemon not available: {e}");
+                None
             }
             DockerBackgroundResult::Retry(Ok(dm)) => {
                 tracing::info!("Docker daemon now available");
@@ -312,6 +350,7 @@ impl DockerSubsystem {
     }
 
     pub(super) fn cleanup(&mut self) {
+        self.pending_retry_is_initial = false;
         if let Some(handle) = self.pending_retry.take() {
             handle.abort();
         }

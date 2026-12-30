@@ -154,6 +154,9 @@ impl NftExecutor for CliNftExecutor {
         if stderr.contains("Operation not permitted") {
             return Err(NftError::PermissionDenied);
         }
+        if stderr.contains("No such file or directory") {
+            return Err(NftError::KernelMissing);
+        }
         Err(NftError::Other(
             stderr
                 .lines()
@@ -164,53 +167,101 @@ impl NftExecutor for CliNftExecutor {
     }
 }
 
+const ENSURE_OBJECTS_BATCH_SCRIPT: &str = "\
+add table inet serverbee
+add set inet serverbee block_v4 { type ipv4_addr; flags interval; }
+add set inet serverbee block_v6 { type ipv6_addr; flags interval; }
+add chain inet serverbee input { type filter hook input priority -10; }
+";
+
 /// High-level operations the manager calls. Implemented as free functions
 /// taking `&dyn NftExecutor` so tests can swap.
 pub async fn ensure_resources(exec: &dyn NftExecutor) -> Result<(), NftError> {
-    exec.run(&["add", "table", "inet", "serverbee"], NftOp::AddTable)
+    let mut batched_objects = false;
+    if exec.supports_batch() {
+        match exec
+            .run_batch(ENSURE_OBJECTS_BATCH_SCRIPT, NftOp::AddTable)
+            .await
+        {
+            Ok(()) => batched_objects = true,
+            Err(
+                err @ (NftError::PermissionDenied
+                | NftError::BinaryMissing
+                | NftError::KernelMissing),
+            ) => return Err(err),
+            Err(NftError::Other(_)) => {}
+        }
+    }
+
+    if !batched_objects {
+        exec.run(&["add", "table", "inet", "serverbee"], NftOp::AddTable)
+            .await?;
+        exec.run(
+            &[
+                "add",
+                "set",
+                "inet",
+                "serverbee",
+                "block_v4",
+                "{ type ipv4_addr; flags interval; }",
+            ],
+            NftOp::AddSet,
+        )
         .await?;
-    exec.run(
-        &[
-            "add",
-            "set",
-            "inet",
-            "serverbee",
-            "block_v4",
-            "{ type ipv4_addr; flags interval; }",
-        ],
-        NftOp::AddSet,
-    )
-    .await?;
-    exec.run(
-        &[
-            "add",
-            "set",
-            "inet",
-            "serverbee",
-            "block_v6",
-            "{ type ipv6_addr; flags interval; }",
-        ],
-        NftOp::AddSet,
-    )
-    .await?;
-    exec.run(
-        &[
-            "add",
-            "chain",
-            "inet",
-            "serverbee",
-            "input",
-            "{ type filter hook input priority -10; }",
-        ],
-        NftOp::AddChain,
-    )
-    .await?;
+        exec.run(
+            &[
+                "add",
+                "set",
+                "inet",
+                "serverbee",
+                "block_v6",
+                "{ type ipv6_addr; flags interval; }",
+            ],
+            NftOp::AddSet,
+        )
+        .await?;
+        exec.run(
+            &[
+                "add",
+                "chain",
+                "inet",
+                "serverbee",
+                "input",
+                "{ type filter hook input priority -10; }",
+            ],
+            NftOp::AddChain,
+        )
+        .await?;
+    }
+
     // Add the two drop rules; `nft add rule` is not idempotent natively, so
     // detect them in the existing ruleset first.
     let listing = exec
         .list_json(&["chain", "inet", "serverbee", "input"])
         .await?;
-    if !chain_has_set_drop_rule(&listing, "block_v4") {
+    let need_v4 = !chain_has_set_drop_rule(&listing, "block_v4");
+    let need_v6 = !chain_has_set_drop_rule(&listing, "block_v6");
+
+    if (need_v4 || need_v6) && exec.supports_batch() {
+        let mut script = String::new();
+        if need_v4 {
+            script.push_str("add rule inet serverbee input ip saddr @block_v4 drop\n");
+        }
+        if need_v6 {
+            script.push_str("add rule inet serverbee input ip6 saddr @block_v6 drop\n");
+        }
+        match exec.run_batch(&script, NftOp::AddRule).await {
+            Ok(()) => return Ok(()),
+            Err(
+                err @ (NftError::PermissionDenied
+                | NftError::BinaryMissing
+                | NftError::KernelMissing),
+            ) => return Err(err),
+            Err(NftError::Other(_)) => {}
+        }
+    }
+
+    if need_v4 {
         exec.run(
             &[
                 "add",
@@ -227,7 +278,7 @@ pub async fn ensure_resources(exec: &dyn NftExecutor) -> Result<(), NftError> {
         )
         .await?;
     }
-    if !chain_has_set_drop_rule(&listing, "block_v6") {
+    if need_v6 {
         exec.run(
             &[
                 "add",
@@ -324,16 +375,26 @@ pub async fn delete_element(exec: &dyn NftExecutor, entry: &BlockEntry) -> Resul
     .await
 }
 
-fn build_element_batch_script(verb: &str, entries: &[&BlockEntry]) -> String {
+fn partition_unique_targets<'a>(entries: &[&'a BlockEntry]) -> (Vec<&'a str>, Vec<&'a str>) {
+    let mut seen_v4 = std::collections::HashSet::new();
+    let mut seen_v6 = std::collections::HashSet::new();
     let mut v4 = Vec::new();
     let mut v6 = Vec::new();
     for entry in entries {
+        let target = entry.target.as_str();
         if entry.family == 4 {
-            v4.push(entry.target.as_str());
-        } else {
-            v6.push(entry.target.as_str());
+            if seen_v4.insert(target) {
+                v4.push(target);
+            }
+        } else if seen_v6.insert(target) {
+            v6.push(target);
         }
     }
+    (v4, v6)
+}
+
+fn build_element_batch_script(verb: &str, entries: &[&BlockEntry]) -> String {
+    let (v4, v6) = partition_unique_targets(entries);
     let mut script = String::new();
     if !v4.is_empty() {
         script.push_str(verb);
@@ -350,14 +411,36 @@ fn build_element_batch_script(verb: &str, entries: &[&BlockEntry]) -> String {
     script
 }
 
-pub async fn add_elements_batch(
+/// Build an atomic, idempotent `nft -f -` script that replaces the full
+/// contents of both `block_v4` and `block_v6` sets.
+///
+/// Running `flush set` followed by `add element` inside a single `nft -f -`
+/// transaction is committed atomically by nf_tables: there is no unprotected
+/// window, already-present elements never trigger `EEXIST`, stale/orphan
+/// elements are removed in the same transaction, and any error rolls back the
+/// flush automatically.
+fn build_replace_elements_batch_script(entries: &[&BlockEntry]) -> String {
+    let (v4, v6) = partition_unique_targets(entries);
+    let mut script =
+        String::from("flush set inet serverbee block_v4\nflush set inet serverbee block_v6\n");
+    if !v4.is_empty() {
+        script.push_str("add element inet serverbee block_v4 { ");
+        script.push_str(&v4.join(", "));
+        script.push_str(" }\n");
+    }
+    if !v6.is_empty() {
+        script.push_str("add element inet serverbee block_v6 { ");
+        script.push_str(&v6.join(", "));
+        script.push_str(" }\n");
+    }
+    script
+}
+
+pub async fn replace_elements_batch(
     exec: &dyn NftExecutor,
     entries: &[&BlockEntry],
 ) -> Result<(), NftError> {
-    if entries.is_empty() {
-        return Ok(());
-    }
-    let script = build_element_batch_script("add", entries);
+    let script = build_replace_elements_batch_script(entries);
     exec.run_batch(&script, NftOp::AddElement).await
 }
 
@@ -690,5 +773,84 @@ mod tests {
             {"drop":null}
         ]}}]}"#;
         assert!(super::chain_has_set_drop_rule(with_counter, "block_v4"));
+    }
+
+    #[test]
+    fn replace_elements_batch_script_flushes_sets_and_deduplicates_targets() {
+        let e1 = BlockEntry {
+            id: "1".into(),
+            target: "198.51.100.1/32".into(),
+            family: 4,
+        };
+        let e2 = BlockEntry {
+            id: "2".into(),
+            target: "198.51.100.1/32".into(),
+            family: 4,
+        };
+        let e3 = BlockEntry {
+            id: "3".into(),
+            target: "2001:db8::1/128".into(),
+            family: 6,
+        };
+        let script = build_replace_elements_batch_script(&[&e1, &e2, &e3]);
+        assert_eq!(
+            script,
+            "flush set inet serverbee block_v4\n\
+             flush set inet serverbee block_v6\n\
+             add element inet serverbee block_v4 { 198.51.100.1/32 }\n\
+             add element inet serverbee block_v6 { 2001:db8::1/128 }\n"
+        );
+
+        let empty_script = build_replace_elements_batch_script(&[]);
+        assert_eq!(
+            empty_script,
+            "flush set inet serverbee block_v4\nflush set inet serverbee block_v6\n"
+        );
+    }
+
+    #[derive(Default)]
+    struct BatchMockExec {
+        batches: Mutex<Vec<String>>,
+        runs: Mutex<Vec<Vec<String>>>,
+    }
+
+    #[async_trait]
+    impl NftExecutor for BatchMockExec {
+        async fn run(&self, args: &[&str], _op: NftOp) -> Result<(), NftError> {
+            self.runs
+                .lock()
+                .await
+                .push(args.iter().map(|s| s.to_string()).collect());
+            Ok(())
+        }
+        async fn list_json(&self, _args: &[&str]) -> Result<String, NftError> {
+            Ok(r#"{"nftables":[]}"#.into())
+        }
+        fn supports_batch(&self) -> bool {
+            true
+        }
+        async fn run_batch(&self, script: &str, _op: NftOp) -> Result<(), NftError> {
+            self.batches.lock().await.push(script.to_string());
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn ensure_resources_batches_objects_and_drop_rules_when_supported() {
+        let exec = BatchMockExec::default();
+        ensure_resources(&exec).await.unwrap();
+        let batches = exec.batches.lock().await;
+        let runs = exec.runs.lock().await;
+        assert!(
+            runs.is_empty(),
+            "batch executor should avoid individual nft forks"
+        );
+        assert_eq!(batches.len(), 2);
+        assert!(batches[0].contains("add table inet serverbee"));
+        assert!(batches[0].contains("add set inet serverbee block_v4"));
+        assert!(batches[0].contains("add set inet serverbee block_v6"));
+        assert!(batches[0].contains("add chain inet serverbee input"));
+        assert!(batches[1].contains("add rule inet serverbee input ip saddr @block_v4 drop"));
+        assert!(batches[1].contains("add rule inet serverbee input ip6 saddr @block_v6 drop"));
     }
 }
