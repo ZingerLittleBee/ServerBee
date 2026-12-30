@@ -217,6 +217,33 @@ pub fn aggregate_hourly_sql() -> String {
     )
 }
 
+/// Build a covering-index bucket-downsampling query over `records` for wide raw
+/// ranges (`> RAW_WINDOW_MAX_HOURS`).
+///
+/// Streams `(id, time)` through `idx_records_server_id_time` via a `LAG()`
+/// coroutine (zero table-heap reads and zero temp B-tree over the full raw
+/// range), selects the first `id` in each time bucket, and fetches only those
+/// sampled rows by primary key.
+///
+/// Placeholders: `server_id`, `from`, `to`, `bucket_seconds`, `limit`.
+pub fn downsample_raw_sql() -> &'static str {
+    "SELECT r.* \
+     FROM records r \
+     WHERE r.id IN ( \
+         SELECT id FROM ( \
+             SELECT id, bucket, LAG(bucket) OVER (ORDER BY time) AS prev_bucket \
+             FROM ( \
+                 SELECT id, time, CAST(unixepoch(time) / ?4 AS INTEGER) AS bucket \
+                 FROM records \
+                 WHERE server_id = ?1 AND time >= ?2 AND time <= ?3 \
+             ) \
+         ) \
+         WHERE prev_bucket IS NULL OR bucket != prev_bucket \
+         LIMIT ?5 \
+     ) \
+     ORDER BY r.time ASC"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

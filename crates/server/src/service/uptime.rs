@@ -4,7 +4,7 @@ use chrono::{NaiveDate, SecondsFormat, Utc};
 use sea_orm::*;
 use serde::Serialize;
 
-use crate::entity::{server, uptime_daily};
+use crate::entity::uptime_daily;
 use crate::error::AppError;
 
 /// A single day's uptime data, with gap-filling for missing dates.
@@ -140,13 +140,47 @@ impl UptimeService {
         db: &DatabaseConnection,
         now: chrono::DateTime<Utc>,
     ) -> Result<u32, AppError> {
-        let servers = server::Entity::find().all(db).await?;
-        if servers.is_empty() {
+        let today = now.date_naive();
+        let yesterday = today - chrono::Duration::days(1);
+        let yesterday_date_str = yesterday.format("%Y-%m-%d").to_string();
+        let today_date_str = today.format("%Y-%m-%d").to_string();
+
+        // Fetch server IDs together with each server's yesterday total_minutes
+        // via idx_uptime_daily_unique(server_id, date) so we avoid a full
+        // `uptime_daily` scan and can skip already-finalized servers per-server.
+        let server_rows = db
+            .query_all(Statement::from_sql_and_values(
+                db.get_database_backend(),
+                "SELECT s.id, u.total_minutes \
+                 FROM servers s \
+                 LEFT JOIN uptime_daily u ON u.server_id = s.id AND u.date = $1",
+                [yesterday_date_str.clone().into()],
+            ))
+            .await?;
+
+        if server_rows.is_empty() {
             return Ok(0);
         }
 
-        let today = now.date_naive();
-        let yesterday = today - chrono::Duration::days(1);
+        let mut server_ids = Vec::with_capacity(server_rows.len());
+        let mut finalized_yesterday = HashSet::new();
+        let mut incomplete_yesterday = HashSet::new();
+        for row in server_rows {
+            let server_id: String = row
+                .try_get_by_index(0)
+                .map_err(|e| AppError::Internal(format!("Failed to read server_id: {e}")))?;
+            let total_minutes: Option<i32> = row
+                .try_get_by_index(1)
+                .map_err(|e| AppError::Internal(format!("Failed to read total_minutes: {e}")))?;
+            if let Some(mins) = total_minutes {
+                if mins >= 1440 {
+                    finalized_yesterday.insert(server_id.clone());
+                } else {
+                    incomplete_yesterday.insert(server_id.clone());
+                }
+            }
+            server_ids.push(server_id);
+        }
 
         let yesterday_start_dt = yesterday.and_hms_opt(0, 0, 0).unwrap().and_utc();
         let today_start_dt = today.and_hms_opt(0, 0, 0).unwrap().and_utc();
@@ -157,52 +191,36 @@ impl UptimeService {
 
         let today_total_minutes = (now - today_start_dt).num_minutes().max(1) as i32;
 
-        // Fetch existing yesterday rows in one query so we can:
-        // 1. Skip servers whose yesterday row is already finalized (>= 1440m), preventing
-        //    later ticks (after record retention prunes yesterday's records) from overwriting it.
-        // 2. Finalize servers with an incomplete yesterday row (< 1440m) even if offline at midnight.
-        let existing_yesterday = uptime_daily::Entity::find()
-            .filter(uptime_daily::Column::Date.eq(yesterday))
-            .all(db)
-            .await?;
-
-        let mut finalized_yesterday = HashSet::new();
-        let mut incomplete_yesterday = HashSet::new();
-        for row in existing_yesterday {
-            if row.total_minutes >= 1440 {
-                finalized_yesterday.insert(row.server_id);
-            } else {
-                incomplete_yesterday.insert(row.server_id);
-            }
-        }
-
-        // Also aggregate yesterday when at least one server is not yet finalized,
-        // so hourly ticks straddling UTC midnight capture yesterday's final partial
-        // hour instead of permanently dropping it.
-        let yesterday_stats = if servers
-            .iter()
-            .all(|srv| finalized_yesterday.contains(&srv.id))
-        {
+        // Only scan yesterday's records for servers whose yesterday row is not
+        // yet finalized (>= 1440m). Checking per-server in SQL ensures that
+        // adding a brand-new server today does not re-scan yesterday for all
+        // already-finalized servers on every hourly tick.
+        let yesterday_stats = if finalized_yesterday.len() == server_ids.len() {
             HashMap::new()
         } else {
-            Self::query_record_stats(db, &yesterday_start, &today_start).await?
+            Self::query_record_stats_filtered(
+                db,
+                &yesterday_start,
+                &today_start,
+                Some(&yesterday_date_str),
+            )
+            .await?
         };
         let today_stats = Self::query_record_stats(db, &today_start, &today_end).await?;
 
-        let yesterday_date_str = yesterday.format("%Y-%m-%d").to_string();
-        let today_date_str = today.format("%Y-%m-%d").to_string();
         let txn = db.begin().await?;
         let mut aggregated_servers = 0u32;
 
-        for srv in &servers {
-            if !finalized_yesterday.contains(&srv.id)
-                && (yesterday_stats.contains_key(&srv.id) || incomplete_yesterday.contains(&srv.id))
+        for server_id in &server_ids {
+            if !finalized_yesterday.contains(server_id)
+                && (yesterday_stats.contains_key(server_id)
+                    || incomplete_yesterday.contains(server_id))
             {
                 let (online_minutes, downtime_incidents) =
-                    yesterday_stats.get(&srv.id).copied().unwrap_or((0, 0));
+                    yesterday_stats.get(server_id).copied().unwrap_or((0, 0));
                 Self::upsert_uptime_row(
                     &txn,
-                    &srv.id,
+                    server_id,
                     &yesterday_date_str,
                     1440,
                     online_minutes,
@@ -212,10 +230,10 @@ impl UptimeService {
             }
 
             let (online_minutes, downtime_incidents) =
-                today_stats.get(&srv.id).copied().unwrap_or((0, 0));
+                today_stats.get(server_id).copied().unwrap_or((0, 0));
             Self::upsert_uptime_row(
                 &txn,
-                &srv.id,
+                server_id,
                 &today_date_str,
                 today_total_minutes,
                 online_minutes,
@@ -230,46 +248,116 @@ impl UptimeService {
         Ok(aggregated_servers)
     }
 
+    /// Build the SQLite in-SQL `LAG()` aggregation query for `query_record_stats`.
+    ///
+    /// Driving from `servers s` with a correlated scalar subquery forces SQLite
+    /// to use `COVERING INDEX idx_records_server_id_time (server_id=? AND time>? AND time<?)`
+    /// with zero temp B-tree sorts and zero table-heap lookups (even without `ANALYZE`),
+    /// returning one packed `(online_minutes << 32) | downtime_incidents` row per server.
+    ///
+    /// A gap is counted as a downtime incident when `(time - prev_time).num_seconds() > 120`,
+    /// which for non-negative durations is equivalent to `>= 121_000 ms`.
+    fn record_stats_sql(exclude_finalized_date: bool) -> &'static str {
+        if exclude_finalized_date {
+            "SELECT s.id, \
+                    ( \
+                        SELECT (COUNT(*) << 32) | COALESCE( \
+                            SUM( \
+                                CASE \
+                                    WHEN prev_ts IS NOT NULL \
+                                         AND CAST(round((ts - prev_ts) * 1000.0) AS INTEGER) >= 121000 \
+                                    THEN 1 \
+                                    ELSE 0 \
+                                END \
+                            ), \
+                            0 \
+                        ) \
+                        FROM ( \
+                            SELECT ts, LAG(ts) OVER (ORDER BY time) AS prev_ts \
+                            FROM ( \
+                                SELECT time, unixepoch(time, 'subsec') AS ts \
+                                FROM records \
+                                WHERE server_id = s.id AND time >= $1 AND time < $2 \
+                            ) \
+                        ) \
+                    ) AS packed_stats \
+             FROM servers s \
+             WHERE NOT EXISTS ( \
+                 SELECT 1 \
+                 FROM uptime_daily u \
+                 WHERE u.server_id = s.id AND u.date = $3 AND u.total_minutes >= 1440 \
+             )"
+        } else {
+            "SELECT s.id, \
+                    ( \
+                        SELECT (COUNT(*) << 32) | COALESCE( \
+                            SUM( \
+                                CASE \
+                                    WHEN prev_ts IS NOT NULL \
+                                         AND CAST(round((ts - prev_ts) * 1000.0) AS INTEGER) >= 121000 \
+                                    THEN 1 \
+                                    ELSE 0 \
+                                END \
+                            ), \
+                            0 \
+                        ) \
+                        FROM ( \
+                            SELECT ts, LAG(ts) OVER (ORDER BY time) AS prev_ts \
+                            FROM ( \
+                                SELECT time, unixepoch(time, 'subsec') AS ts \
+                                FROM records \
+                                WHERE server_id = s.id AND time >= $1 AND time < $2 \
+                            ) \
+                        ) \
+                    ) AS packed_stats \
+             FROM servers s"
+        }
+    }
+
     async fn query_record_stats(
         db: &DatabaseConnection,
         range_start: &str,
         range_end: &str,
     ) -> Result<HashMap<String, (i32, i32)>, AppError> {
-        let rows = db
-            .query_all(Statement::from_sql_and_values(
-                db.get_database_backend(),
-                "SELECT server_id, time FROM records WHERE time >= $1 AND time < $2 ORDER BY server_id, time",
-                [range_start.into(), range_end.into()],
-            ))
-            .await?;
+        Self::query_record_stats_filtered(db, range_start, range_end, None).await
+    }
 
-        let mut stats: HashMap<String, (i32, i32, chrono::DateTime<Utc>)> = HashMap::new();
-        for row in &rows {
+    async fn query_record_stats_filtered(
+        db: &DatabaseConnection,
+        range_start: &str,
+        range_end: &str,
+        exclude_finalized_date: Option<&str>,
+    ) -> Result<HashMap<String, (i32, i32)>, AppError> {
+        let stmt = match exclude_finalized_date {
+            Some(date_str) => Statement::from_sql_and_values(
+                db.get_database_backend(),
+                Self::record_stats_sql(true),
+                [range_start.into(), range_end.into(), date_str.into()],
+            ),
+            None => Statement::from_sql_and_values(
+                db.get_database_backend(),
+                Self::record_stats_sql(false),
+                [range_start.into(), range_end.into()],
+            ),
+        };
+
+        let rows = db.query_all(stmt).await?;
+        let mut stats = HashMap::with_capacity(rows.len());
+        for row in rows {
             let server_id: String = row
                 .try_get_by_index(0)
                 .map_err(|e| AppError::Internal(format!("Failed to read server_id: {e}")))?;
-            let time: chrono::DateTime<Utc> = row
+            let packed: i64 = row
                 .try_get_by_index(1)
-                .map_err(|e| AppError::Internal(format!("Failed to read record time: {e}")))?;
-
-            match stats.get_mut(&server_id) {
-                Some((count, incidents, prev_time)) => {
-                    *count += 1;
-                    if (time - *prev_time).num_seconds() > 120 {
-                        *incidents += 1;
-                    }
-                    *prev_time = time;
-                }
-                None => {
-                    stats.insert(server_id, (1, 0, time));
-                }
+                .map_err(|e| AppError::Internal(format!("Failed to read packed_stats: {e}")))?;
+            let count = (packed >> 32) as i32;
+            let incidents = (packed & 0xFFFF_FFFF) as i32;
+            if count > 0 {
+                stats.insert(server_id, (count, incidents));
             }
         }
 
-        Ok(stats
-            .into_iter()
-            .map(|(server_id, (count, incidents, _))| (server_id, (count, incidents)))
-            .collect())
+        Ok(stats)
     }
 
     async fn upsert_uptime_row<C: ConnectionTrait>(
@@ -716,5 +804,241 @@ mod tests {
             .expect("June 2 row must exist");
         assert_eq!(today_row.total_minutes, 23 * 60);
         assert_eq!(today_row.online_minutes, 1);
+    }
+
+    #[tokio::test]
+    async fn test_query_record_stats_plan_uses_covering_index_without_temp_btree() {
+        let (db, _tmp) = setup_test_db().await;
+
+        for (exclude_finalized, values) in [
+            (
+                false,
+                vec![
+                    "2026-06-01T00:00:00+00:00".into(),
+                    "2026-06-02T00:00:00+00:00".into(),
+                ],
+            ),
+            (
+                true,
+                vec![
+                    "2026-06-01T00:00:00+00:00".into(),
+                    "2026-06-02T00:00:00+00:00".into(),
+                    "2026-06-01".into(),
+                ],
+            ),
+        ] {
+            let plan = db
+                .query_all(Statement::from_sql_and_values(
+                    db.get_database_backend(),
+                    format!("EXPLAIN QUERY PLAN {}", UptimeService::record_stats_sql(exclude_finalized)),
+                    values,
+                ))
+                .await
+                .expect("EXPLAIN QUERY PLAN should succeed");
+
+            let detail = plan
+                .iter()
+                .filter_map(|row| row.try_get::<String>("", "detail").ok())
+                .collect::<Vec<_>>()
+                .join(" | ");
+
+            assert!(
+                detail.contains("COVERING INDEX idx_records_server_id_time"),
+                "expected covering index idx_records_server_id_time (exclude_finalized={exclude_finalized}), got: {detail}"
+            );
+            assert!(
+                !detail.contains("TEMP B-TREE"),
+                "expected no TEMP B-TREE sort/group (exclude_finalized={exclude_finalized}), got: {detail}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_query_record_stats_edge_cases_and_parity() {
+        let (db, _tmp) = setup_test_db().await;
+        let created = "2026-06-01T00:00:00+00:00";
+
+        let servers = [
+            "srv-empty",
+            "srv-single",
+            "srv-exact-120s",
+            "srv-subsec-120s",
+            "srv-mixed-rfc3339-outages",
+            "srv-midnight-bounds",
+        ];
+        for sid in servers {
+            db.execute(Statement::from_sql_and_values(
+                db.get_database_backend(),
+                "INSERT INTO servers (id, token_hash, token_prefix, name, weight, hidden, capabilities, protocol_version, features, created_at, updated_at) \
+                 VALUES ($1, 'h', 'p', $1, 0, 0, 0, 1, '[]', $2, $2)",
+                [sid.into(), created.into()],
+            ))
+            .await
+            .unwrap();
+        }
+
+        let insert_raw = |sid: &'static str, ts: &'static str| {
+            let db = db.clone();
+            async move {
+                db.execute(Statement::from_sql_and_values(
+                    db.get_database_backend(),
+                    "INSERT INTO records (server_id, time, cpu, mem_used, swap_used, disk_used, \
+                     net_in_speed, net_out_speed, net_in_transfer, net_out_transfer, \
+                     load1, load5, load15, tcp_conn, udp_conn, process_count) \
+                     VALUES ($1, $2, 0.5, 100, 0, 200, 0, 0, 0, 0, 0.1, 0.1, 0.1, 10, 5, 50)",
+                    [sid.into(), ts.into()],
+                ))
+                .await
+                .unwrap();
+            }
+        };
+
+        // 1 record -> (1, 0)
+        insert_raw("srv-single", "2026-06-01T12:00:00+00:00").await;
+
+        // Exact 120s gap -> 0 incidents; 121s gap -> 1 incident
+        insert_raw("srv-exact-120s", "2026-06-01T10:00:00+00:00").await;
+        insert_raw("srv-exact-120s", "2026-06-01T10:02:00+00:00").await; // +120s => NOT an incident
+        insert_raw("srv-exact-120s", "2026-06-01T10:04:01+00:00").await; // +121s => 1 incident
+
+        // Sub-second 120.2s gap -> chrono num_seconds() == 120 -> 0 incidents
+        // Followed by 120.9s gap -> num_seconds() == 120 -> 0 incidents
+        insert_raw("srv-subsec-120s", "2026-06-01T10:00:00.900+00:00").await;
+        insert_raw("srv-subsec-120s", "2026-06-01T10:02:01.100+00:00").await; // +120.2s => 0
+        insert_raw("srv-subsec-120s", "2026-06-01T10:04:02.000Z").await; // +120.9s => 0
+
+        // Mixed Z, +00:00, fractional seconds, multiple outages
+        insert_raw("srv-mixed-rfc3339-outages", "2026-06-01T01:00:00.100Z").await;
+        insert_raw("srv-mixed-rfc3339-outages", "2026-06-01T01:02:01.100+00:00").await; // +121.0s => 1
+        insert_raw("srv-mixed-rfc3339-outages", "2026-06-01T01:03:00Z").await; // +58.9s => 0
+        insert_raw("srv-mixed-rfc3339-outages", "2026-06-01T01:10:00.500+00:00").await; // +420.5s => 1
+        insert_raw("srv-mixed-rfc3339-outages", "2026-06-01T01:15:00.500Z").await; // +300.0s => 1
+
+        // Midnight boundaries: [2026-06-01T00:00:00+00:00, 2026-06-02T00:00:00+00:00)
+        insert_raw("srv-midnight-bounds", "2026-05-31T23:59:59+00:00").await; // excluded
+        insert_raw("srv-midnight-bounds", "2026-06-01T00:00:00+00:00").await; // included
+        insert_raw("srv-midnight-bounds", "2026-06-01T23:59:59+00:00").await; // included (+86399s => 1)
+        insert_raw("srv-midnight-bounds", "2026-06-02T00:00:00+00:00").await; // excluded
+
+        let stats = UptimeService::query_record_stats(
+            &db,
+            "2026-06-01T00:00:00+00:00",
+            "2026-06-02T00:00:00+00:00",
+        )
+        .await
+        .expect("query_record_stats should succeed");
+
+        assert!(!stats.contains_key("srv-empty"));
+        assert_eq!(stats.get("srv-single"), Some(&(1, 0)));
+        assert_eq!(stats.get("srv-exact-120s"), Some(&(3, 1)));
+        assert_eq!(stats.get("srv-subsec-120s"), Some(&(3, 0)));
+        assert_eq!(stats.get("srv-mixed-rfc3339-outages"), Some(&(5, 3)));
+        assert_eq!(stats.get("srv-midnight-bounds"), Some(&(2, 1)));
+    }
+
+    #[tokio::test]
+    async fn test_per_server_yesterday_finalization_skips_finalized_servers() {
+        use chrono::TimeZone;
+
+        let (db, _tmp) = setup_test_db().await;
+        let created = "2026-06-01T00:00:00+00:00";
+
+        for sid in ["srv-finalized", "srv-unfinalized", "srv-new-today"] {
+            db.execute(Statement::from_sql_and_values(
+                db.get_database_backend(),
+                "INSERT INTO servers (id, token_hash, token_prefix, name, weight, hidden, capabilities, protocol_version, features, created_at, updated_at) \
+                 VALUES ($1, 'h', 'p', $1, 0, 0, 0, 1, '[]', $2, $2)",
+                [sid.into(), created.into()],
+            ))
+            .await
+            .unwrap();
+        }
+
+        // Seed yesterday records for both srv-finalized and srv-unfinalized.
+        for (sid, ts) in [
+            ("srv-finalized", "2026-06-01T10:00:00+00:00"),
+            ("srv-finalized", "2026-06-01T10:01:00+00:00"),
+            ("srv-unfinalized", "2026-06-01T10:00:00+00:00"),
+            ("srv-unfinalized", "2026-06-01T10:05:00+00:00"),
+        ] {
+            db.execute(Statement::from_sql_and_values(
+                db.get_database_backend(),
+                "INSERT INTO records (server_id, time, cpu, mem_used, swap_used, disk_used, \
+                 net_in_speed, net_out_speed, net_in_transfer, net_out_transfer, \
+                 load1, load5, load15, tcp_conn, udp_conn, process_count) \
+                 VALUES ($1, $2, 0.5, 100, 0, 200, 0, 0, 0, 0, 0.1, 0.1, 0.1, 10, 5, 50)",
+                [sid.into(), ts.into()],
+            ))
+            .await
+            .unwrap();
+        }
+
+        // Mark srv-finalized as already finalized for 2026-06-01 with preserved stats (999, 7).
+        db.execute(Statement::from_sql_and_values(
+            db.get_database_backend(),
+            "INSERT INTO uptime_daily (server_id, date, total_minutes, online_minutes, downtime_incidents) \
+             VALUES ('srv-finalized', '2026-06-01', 1440, 999, 7)",
+            [],
+        ))
+        .await
+        .unwrap();
+
+        // Filtered stats must exclude srv-finalized and include only srv-unfinalized.
+        let filtered = UptimeService::query_record_stats_filtered(
+            &db,
+            "2026-06-01T00:00:00+00:00",
+            "2026-06-02T00:00:00+00:00",
+            Some("2026-06-01"),
+        )
+        .await
+        .unwrap();
+        assert!(!filtered.contains_key("srv-finalized"));
+        assert!(!filtered.contains_key("srv-new-today"));
+        assert_eq!(filtered.get("srv-unfinalized"), Some(&(2, 1)));
+
+        // Running aggregate_daily_at on June 2 finalizes srv-unfinalized, keeps srv-finalized untouched,
+        // and creates no fake June 1 row for srv-new-today.
+        UptimeService::aggregate_daily_at(&db, Utc.with_ymd_and_hms(2026, 6, 2, 1, 0, 0).unwrap())
+            .await
+            .unwrap();
+
+        let june_1 = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
+        let fin = uptime_daily::Entity::find()
+            .filter(uptime_daily::Column::ServerId.eq("srv-finalized"))
+            .filter(uptime_daily::Column::Date.eq(june_1))
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((fin.total_minutes, fin.online_minutes, fin.downtime_incidents), (1440, 999, 7));
+
+        let unfin = uptime_daily::Entity::find()
+            .filter(uptime_daily::Column::ServerId.eq("srv-unfinalized"))
+            .filter(uptime_daily::Column::Date.eq(june_1))
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((unfin.total_minutes, unfin.online_minutes, unfin.downtime_incidents), (1440, 2, 1));
+
+        let brand_new = uptime_daily::Entity::find()
+            .filter(uptime_daily::Column::ServerId.eq("srv-new-today"))
+            .filter(uptime_daily::Column::Date.eq(june_1))
+            .one(&db)
+            .await
+            .unwrap();
+        assert!(brand_new.is_none());
+
+        // On the next tick, even though srv-new-today still has no June 1 row,
+        // filtered yesterday query returns empty (zero work for the 2 finalized servers).
+        let filtered_after = UptimeService::query_record_stats_filtered(
+            &db,
+            "2026-06-01T00:00:00+00:00",
+            "2026-06-02T00:00:00+00:00",
+            Some("2026-06-01"),
+        )
+        .await
+        .unwrap();
+        assert!(filtered_after.is_empty());
     }
 }

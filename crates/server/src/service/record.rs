@@ -1,11 +1,29 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Duration, DurationRound, SecondsFormat, Utc};
+use futures_util::TryStreamExt;
 use sea_orm::{Statement, *};
+use serde::Serialize;
 
 use crate::entity::{gpu_record, record, record_hourly};
 use crate::error::AppError;
 use serverbee_common::types::{DiskIo, GpuReport, SystemReport};
+
+/// Maximum number of raw `records` rows returned by a single `query_history` call.
+/// Comfortably covers a full 24h window at 1 sample/min (1,440 rows) while
+/// protecting against unbounded high-frequency floods.
+const MAX_RAW_HISTORY_ROWS: u64 = 2_000;
+
+/// Target point budget when downsampling `interval=raw` queries wider than
+/// `rollup::RAW_WINDOW_MAX_HOURS` (e.g. 7d/30d raw bursts).
+const TARGET_DOWNSAMPLED_POINTS: i64 = 720;
+
+/// Maximum number of `records_hourly` rows returned by a single `query_history` call
+/// (1 full year of hourly points).
+const MAX_HOURLY_HISTORY_ROWS: u64 = 8_760;
+
+/// Maximum number of `gpu_records` rows returned by a single `query_gpu_history` call.
+const MAX_GPU_HISTORY_ROWS: u64 = 8_000;
 
 pub struct RecordService;
 
@@ -14,6 +32,50 @@ struct DiskIoAccumulator {
     read_total: u64,
     write_total: u64,
     samples: u64,
+}
+
+#[derive(Default)]
+struct ServerDiskIoAccumulator {
+    devices: HashMap<String, DiskIoAccumulator>,
+}
+
+impl ServerDiskIoAccumulator {
+    fn fold_json(&mut self, record_id: i64, server_id: &str, raw: &str) {
+        let parsed = match serde_json::from_str::<Vec<DiskIo>>(raw) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                tracing::warn!(record_id, server_id = %server_id, "Failed to parse disk_io_json: {error}");
+                return;
+            }
+        };
+
+        for entry in parsed {
+            let accumulator = self.devices.entry(entry.name).or_default();
+            accumulator.read_total += entry.read_bytes_per_sec;
+            accumulator.write_total += entry.write_bytes_per_sec;
+            accumulator.samples += 1;
+        }
+    }
+
+    fn finish(self) -> Result<String, AppError> {
+        if self.devices.is_empty() {
+            return Ok("[]".to_string());
+        }
+
+        let mut aggregated = self
+            .devices
+            .into_iter()
+            .map(|(name, accumulator)| DiskIo {
+                name,
+                read_bytes_per_sec: accumulator.read_total / accumulator.samples,
+                write_bytes_per_sec: accumulator.write_total / accumulator.samples,
+            })
+            .collect::<Vec<_>>();
+        aggregated.sort_by(|left, right| left.name.cmp(&right.name));
+
+        serde_json::to_string(&aggregated)
+            .map_err(|e| AppError::Internal(format!("Disk I/O serialization error: {e}")))
+    }
 }
 
 fn serialize_disk_io(disk_io: Option<&Vec<DiskIo>>) -> Result<Option<String>, AppError> {
@@ -25,64 +87,25 @@ fn serialize_disk_io(disk_io: Option<&Vec<DiskIo>>) -> Result<Option<String>, Ap
         .transpose()
 }
 
-fn aggregate_disk_io_raw<'a>(
-    entries: impl IntoIterator<Item = (i64, &'a str, Option<&'a str>)>,
-) -> Result<Option<String>, AppError> {
-    let mut saw_non_null = false;
-    let mut grouped: HashMap<String, DiskIoAccumulator> = HashMap::new();
-
-    for (record_id, server_id, disk_io_json) in entries {
-        let Some(raw) = disk_io_json else {
-            continue;
-        };
-        saw_non_null = true;
-
-        let parsed = match serde_json::from_str::<Vec<DiskIo>>(raw) {
-            Ok(parsed) => parsed,
-            Err(error) => {
-                tracing::warn!(record_id, server_id = %server_id, "Failed to parse disk_io_json: {error}");
-                continue;
-            }
-        };
-
-        for entry in parsed {
-            let accumulator = grouped.entry(entry.name).or_default();
-            accumulator.read_total += entry.read_bytes_per_sec;
-            accumulator.write_total += entry.write_bytes_per_sec;
-            accumulator.samples += 1;
-        }
-    }
-
-    if !saw_non_null {
-        return Ok(None);
-    }
-
-    if grouped.is_empty() {
-        return Ok(Some("[]".to_string()));
-    }
-
-    let mut aggregated = grouped
-        .into_iter()
-        .map(|(name, accumulator)| DiskIo {
-            name,
-            read_bytes_per_sec: accumulator.read_total / accumulator.samples,
-            write_bytes_per_sec: accumulator.write_total / accumulator.samples,
-        })
-        .collect::<Vec<_>>();
-    aggregated.sort_by(|left, right| left.name.cmp(&right.name));
-
-    Ok(Some(serde_json::to_string(&aggregated).map_err(|e| {
-        AppError::Internal(format!("Disk I/O serialization error: {e}"))
-    })?))
+fn downsample_bucket_seconds(from: DateTime<Utc>, to: DateTime<Utc>) -> i64 {
+    let span_secs = (to - from).num_seconds().max(1) as u64;
+    (span_secs.div_ceil(TARGET_DOWNSAMPLED_POINTS as u64) as i64).max(60)
 }
 
 #[cfg(test)]
 fn aggregate_disk_io(records: &[&record::Model]) -> Result<Option<String>, AppError> {
-    aggregate_disk_io_raw(
-        records
-            .iter()
-            .map(|r| (r.id, r.server_id.as_str(), r.disk_io_json.as_deref())),
-    )
+    let mut saw_non_null = false;
+    let mut acc = ServerDiskIoAccumulator::default();
+    for r in records {
+        if let Some(raw) = r.disk_io_json.as_deref() {
+            saw_non_null = true;
+            acc.fold_json(r.id, &r.server_id, raw);
+        }
+    }
+    if !saw_non_null {
+        return Ok(None);
+    }
+    Ok(Some(acc.finish()?))
 }
 
 impl RecordService {
@@ -155,6 +178,9 @@ impl RecordService {
     /// Query historical records for a server.
     /// Interval: "raw" uses records table, "hourly" uses records_hourly,
     /// "auto" picks based on time range (<=24h = raw, >24h = hourly).
+    ///
+    /// Wide `interval = "raw"` spans (>24h) are downsampled in SQL into time
+    /// buckets so multi-week raw queries cannot blow memory under concurrency.
     pub async fn query_history(
         db: &DatabaseConnection,
         server_id: &str,
@@ -164,21 +190,48 @@ impl RecordService {
     ) -> Result<QueryHistoryResult, AppError> {
         let table = super::rollup::select_history_table(interval, from, to);
 
+        if from > to {
+            return Ok(match table {
+                super::rollup::HistoryTable::Hourly => QueryHistoryResult::Hourly(Vec::new()),
+                super::rollup::HistoryTable::Raw => QueryHistoryResult::Raw(Vec::new()),
+            });
+        }
+
         if table == super::rollup::HistoryTable::Hourly {
             let records = record_hourly::Entity::find()
                 .filter(record_hourly::Column::ServerId.eq(server_id))
                 .filter(record_hourly::Column::Time.gte(from))
                 .filter(record_hourly::Column::Time.lte(to))
                 .order_by_asc(record_hourly::Column::Time)
+                .limit(MAX_HOURLY_HISTORY_ROWS)
                 .all(db)
                 .await?;
             Ok(QueryHistoryResult::Hourly(records))
+        } else if to - from > Duration::hours(super::rollup::RAW_WINDOW_MAX_HOURS) {
+            let bucket_secs = downsample_bucket_seconds(from, to);
+            let sql = super::rollup::downsample_raw_sql();
+            let records = record::Entity::find()
+                .from_raw_sql(Statement::from_sql_and_values(
+                    db.get_database_backend(),
+                    sql,
+                    [
+                        server_id.into(),
+                        from.into(),
+                        to.into(),
+                        bucket_secs.into(),
+                        (MAX_RAW_HISTORY_ROWS as i64).into(),
+                    ],
+                ))
+                .all(db)
+                .await?;
+            Ok(QueryHistoryResult::Raw(records))
         } else {
             let records = record::Entity::find()
                 .filter(record::Column::ServerId.eq(server_id))
                 .filter(record::Column::Time.gte(from))
                 .filter(record::Column::Time.lte(to))
                 .order_by_asc(record::Column::Time)
+                .limit(MAX_RAW_HISTORY_ROWS)
                 .all(db)
                 .await?;
             Ok(QueryHistoryResult::Raw(records))
@@ -233,17 +286,52 @@ impl RecordService {
     }
 
     /// Query GPU history records for a server within a time range.
+    /// Wide spans (>24h) are downsampled per device in SQL to bound memory usage.
     pub async fn query_gpu_history(
         db: &DatabaseConnection,
         server_id: &str,
         from: DateTime<Utc>,
         to: DateTime<Utc>,
     ) -> Result<Vec<gpu_record::Model>, AppError> {
+        if from > to {
+            return Ok(Vec::new());
+        }
+
+        if to - from > Duration::hours(super::rollup::RAW_WINDOW_MAX_HOURS) {
+            let bucket_secs = downsample_bucket_seconds(from, to);
+            let records = gpu_record::Entity::find()
+                .from_raw_sql(Statement::from_sql_and_values(
+                    db.get_database_backend(),
+                    "SELECT MIN(id) AS id, server_id, MIN(time) AS time, \
+                            device_index, device_name, \
+                            CAST(MAX(mem_total) AS INTEGER) AS mem_total, \
+                            CAST(AVG(mem_used) AS INTEGER) AS mem_used, \
+                            AVG(utilization) AS utilization, \
+                            AVG(temperature) AS temperature \
+                     FROM gpu_records \
+                     WHERE server_id = ? AND time >= ? AND time <= ? \
+                     GROUP BY device_index, CAST(unixepoch(time) / ? AS INTEGER) \
+                     ORDER BY MIN(time) ASC, device_index ASC \
+                     LIMIT ?",
+                    [
+                        server_id.into(),
+                        from.into(),
+                        to.into(),
+                        bucket_secs.into(),
+                        (MAX_GPU_HISTORY_ROWS as i64).into(),
+                    ],
+                ))
+                .all(db)
+                .await?;
+            return Ok(records);
+        }
+
         let records = gpu_record::Entity::find()
             .filter(gpu_record::Column::ServerId.eq(server_id))
             .filter(gpu_record::Column::Time.gte(from))
             .filter(gpu_record::Column::Time.lte(to))
             .order_by_asc(gpu_record::Column::Time)
+            .limit(MAX_GPU_HISTORY_ROWS)
             .all(db)
             .await?;
         Ok(records)
@@ -288,45 +376,45 @@ impl RecordService {
             return Ok(0);
         }
 
-        let disk_io_rows = db
-            .query_all(Statement::from_sql_and_values(
-                db.get_database_backend(),
-                "SELECT id, server_id, disk_io_json FROM records WHERE time >= ? AND time < ? AND disk_io_json IS NOT NULL",
-                [hour_start_str.clone().into(), hour_end_str.into()],
-            ))
-            .await?;
+        // Stream disk_io_json rows and fold directly into per-server device
+        // accumulators instead of buffering all raw JSON strings in RAM.
+        let mut by_server: HashMap<String, ServerDiskIoAccumulator> = HashMap::new();
+        {
+            let mut stream = db
+                .stream(Statement::from_sql_and_values(
+                    db.get_database_backend(),
+                    "SELECT id, server_id, disk_io_json FROM records WHERE time >= ? AND time < ? AND disk_io_json IS NOT NULL",
+                    [hour_start_str.clone().into(), hour_end_str.into()],
+                ))
+                .await?;
 
-        if disk_io_rows.is_empty() {
+            while let Some(row) = stream.try_next().await? {
+                let id: i64 = row.try_get_by_index(0)?;
+                let server_id: String = row.try_get_by_index(1)?;
+                let disk_io_json: String = row.try_get_by_index(2)?;
+                if let Some(acc) = by_server.get_mut(&server_id) {
+                    acc.fold_json(id, &server_id, &disk_io_json);
+                } else {
+                    let mut acc = ServerDiskIoAccumulator::default();
+                    acc.fold_json(id, &server_id, &disk_io_json);
+                    by_server.insert(server_id, acc);
+                }
+            }
+        }
+
+        if by_server.is_empty() {
             return Ok(rows_affected);
         }
 
-        let mut grouped: HashMap<String, Vec<(i64, String)>> = HashMap::new();
-        for row in disk_io_rows {
-            let id: i64 = row.try_get_by_index(0)?;
-            let server_id: String = row.try_get_by_index(1)?;
-            let disk_io_json: String = row.try_get_by_index(2)?;
-            grouped
-                .entry(server_id)
-                .or_default()
-                .push((id, disk_io_json));
-        }
-
         let txn = db.begin().await?;
-        for (server_id, server_rows) in &grouped {
-            let disk_io_json = aggregate_disk_io_raw(
-                server_rows
-                    .iter()
-                    .map(|(id, raw)| (*id, server_id.as_str(), Some(raw.as_str()))),
-            )?;
-            let Some(json_str) = disk_io_json else {
-                continue;
-            };
+        for (server_id, acc) in by_server {
+            let json_str = acc.finish()?;
             txn.execute(Statement::from_sql_and_values(
                 db.get_database_backend(),
                 "UPDATE records_hourly SET disk_io_json = ? WHERE server_id = ? AND time = ?",
                 [
                     json_str.into(),
-                    server_id.clone().into(),
+                    server_id.into(),
                     hour_start_str.clone().into(),
                 ],
             ))
@@ -375,7 +463,10 @@ impl RecordService {
 }
 
 /// Result type for query_history to handle both raw and hourly records.
-#[derive(Debug)]
+/// Serializes directly as the underlying record array without allocating an
+/// intermediate `serde_json::Value` DOM.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
 pub enum QueryHistoryResult {
     Raw(Vec<record::Model>),
     Hourly(Vec<record_hourly::Model>),
@@ -1161,5 +1252,161 @@ mod tests {
             QueryHistoryResult::Raw(records) => assert_eq!(records.len(), 1, "record retained"),
             QueryHistoryResult::Hourly(_) => panic!("Expected Raw result"),
         }
+    }
+
+    #[test]
+    fn test_query_history_result_serializes_untagged_array() {
+        let now = Utc::now();
+        let raw_model = record::Model {
+            id: 7,
+            server_id: "srv-wire".to_string(),
+            time: now,
+            cpu: 25.5,
+            mem_used: 1024,
+            swap_used: 0,
+            disk_used: 2048,
+            net_in_speed: 100,
+            net_out_speed: 200,
+            net_in_transfer: 300,
+            net_out_transfer: 400,
+            load1: 0.5,
+            load5: 0.4,
+            load15: 0.3,
+            tcp_conn: 10,
+            udp_conn: 2,
+            process_count: 50,
+            temperature: Some(45.0),
+            gpu_usage: Some(12.5),
+            disk_io_json: Some("[]".to_string()),
+        };
+        let expected_raw = serde_json::to_string(&vec![raw_model.clone()]).unwrap();
+        let actual_raw = serde_json::to_string(&QueryHistoryResult::Raw(vec![raw_model])).unwrap();
+        assert_eq!(actual_raw, expected_raw);
+
+        let hourly_model = record_hourly::Model {
+            id: 8,
+            server_id: "srv-wire".to_string(),
+            time: now,
+            cpu: 30.0,
+            mem_used: 2048,
+            swap_used: 0,
+            disk_used: 4096,
+            net_in_speed: 150,
+            net_out_speed: 250,
+            net_in_transfer: 500,
+            net_out_transfer: 600,
+            load1: 0.6,
+            load5: 0.5,
+            load15: 0.4,
+            tcp_conn: 12,
+            udp_conn: 3,
+            process_count: 60,
+            temperature: None,
+            gpu_usage: None,
+            disk_io_json: None,
+        };
+        let expected_hourly = serde_json::to_string(&vec![hourly_model.clone()]).unwrap();
+        let actual_hourly =
+            serde_json::to_string(&QueryHistoryResult::Hourly(vec![hourly_model])).unwrap();
+        assert_eq!(actual_hourly, expected_hourly);
+    }
+
+    #[tokio::test]
+    async fn test_query_history_wide_raw_span_downsamples_in_sql() {
+        let (db, _tmp) = setup_test_db().await;
+        insert_test_server(&db, "srv-wide-raw").await;
+
+        let now = Utc::now();
+        let start = now - Duration::days(7);
+        // Seed 2,000 raw points across 7 days (every 5 minutes) via a transaction.
+        let txn = db.begin().await.unwrap();
+        for i in 0..2_000i64 {
+            let ts = start + Duration::minutes(i * 5);
+            record::ActiveModel {
+                id: NotSet,
+                server_id: Set("srv-wide-raw".to_string()),
+                time: Set(ts),
+                cpu: Set(50.0),
+                mem_used: Set(4096),
+                swap_used: Set(0),
+                disk_used: Set(8192),
+                net_in_speed: Set(100),
+                net_out_speed: Set(200),
+                net_in_transfer: Set(i * 10),
+                net_out_transfer: Set(i * 20),
+                load1: Set(1.0),
+                load5: Set(0.8),
+                load15: Set(0.6),
+                tcp_conn: Set(20),
+                udp_conn: Set(5),
+                process_count: Set(100),
+                temperature: Set(Some(55.0)),
+                gpu_usage: Set(None),
+                disk_io_json: Set(Some("[]".to_string())),
+            }
+            .insert(&txn)
+            .await
+            .unwrap();
+        }
+        txn.commit().await.unwrap();
+
+        let result = RecordService::query_history(&db, "srv-wide-raw", start, now, "raw")
+            .await
+            .expect("wide raw query should succeed");
+
+        match result {
+            QueryHistoryResult::Raw(records) => {
+                assert!(
+                    !records.is_empty() && records.len() <= (TARGET_DOWNSAMPLED_POINTS as usize) + 2,
+                    "expected downsampled count <= {}, got {}",
+                    TARGET_DOWNSAMPLED_POINTS + 2,
+                    records.len()
+                );
+                assert!((records[0].cpu - 50.0).abs() < f64::EPSILON);
+                assert_eq!(records[0].disk_io_json.as_deref(), Some("[]"));
+                for w in records.windows(2) {
+                    assert!(w[0].time <= w[1].time, "downsampled rows must be time-ascending");
+                }
+            }
+            QueryHistoryResult::Hourly(_) => panic!("explicit raw interval returns Raw variant"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_query_gpu_history_wide_span_downsamples_per_device() {
+        let (db, _tmp) = setup_test_db().await;
+        insert_test_server(&db, "srv-wide-gpu").await;
+
+        let now = Utc::now();
+        let start = now - Duration::days(7);
+        let txn = db.begin().await.unwrap();
+        for i in 0..100i64 {
+            let ts = start + Duration::minutes(i);
+            for dev in 0..2 {
+                gpu_record::ActiveModel {
+                    id: NotSet,
+                    server_id: Set("srv-wide-gpu".to_string()),
+                    time: Set(ts),
+                    device_index: Set(dev),
+                    device_name: Set(format!("GPU{dev}")),
+                    mem_total: Set(16_000),
+                    mem_used: Set(4_000 + i64::from(dev) * 1_000),
+                    utilization: Set(40.0 + f64::from(dev) * 10.0),
+                    temperature: Set(60.0),
+                }
+                .insert(&txn)
+                .await
+                .unwrap();
+            }
+        }
+        txn.commit().await.unwrap();
+
+        let records = RecordService::query_gpu_history(&db, "srv-wide-gpu", start, now)
+            .await
+            .expect("wide gpu query should succeed");
+        // 100 minutes over a 7-day span (bucket = 840s = 14 min) => ~8 buckets x 2 devices (~16 rows) vs 200 raw rows
+        assert!(!records.is_empty() && records.len() < 50, "got {} rows", records.len());
+        assert!(records.iter().any(|r| r.device_index == 0 && r.device_name == "GPU0"));
+        assert!(records.iter().any(|r| r.device_index == 1 && r.device_name == "GPU1"));
     }
 }

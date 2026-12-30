@@ -1198,19 +1198,12 @@ async fn get_records(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Query(params): Query<RecordQueryParams>,
-) -> Result<Json<ApiResponse<serde_json::Value>>, AppError> {
+) -> Result<Json<ApiResponse<QueryHistoryResult>>, AppError> {
     let result =
         RecordService::query_history(&state.db, &id, params.from, params.to, &params.interval)
             .await?;
 
-    let data = match result {
-        QueryHistoryResult::Raw(records) => serde_json::to_value(records)
-            .map_err(|e| AppError::Internal(format!("Serialization error: {e}")))?,
-        QueryHistoryResult::Hourly(records) => serde_json::to_value(records)
-            .map_err(|e| AppError::Internal(format!("Serialization error: {e}")))?,
-    };
-
-    ok(data)
+    ok(result)
 }
 
 #[utoipa::path(

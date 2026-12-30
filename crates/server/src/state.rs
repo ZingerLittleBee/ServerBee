@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Duration;
 
 use axum::extract::ws::Utf8Bytes;
@@ -99,16 +99,20 @@ pub struct AppState {
     pub asn_downloading: AtomicBool,
     /// In-flight OAuth login flows, keyed by the CSRF `state` token.
     pub oauth_states: DashMap<String, OAuthFlowState>,
+    pub(crate) oauth_states_guard: BoundedMapGuard,
     /// Pending TOTP secrets for 2FA setup, keyed by user_id.
     pub pending_totp: DashMap<String, PendingTotp>,
     /// Rate limiter for login attempts, keyed by IP.
     pub login_rate_limit: DashMap<String, RateLimitEntry>,
+    pub(crate) login_rate_limit_guard: BoundedMapGuard,
     /// Rate limiter for agent registration attempts, keyed by IP.
     pub register_rate_limit: DashMap<String, RateLimitEntry>,
+    pub(crate) register_rate_limit_guard: BoundedMapGuard,
     /// Rate limiter for the public status surface (`/api/status/*`),
     /// keyed by IP. Budget: 60 req / 60s, enforced by
     /// `router::api::status::public_status_rate_limit`.
     pub public_rate_limit: DashMap<String, RateLimitEntry>,
+    pub(crate) public_rate_limit_guard: BoundedMapGuard,
     /// Manages file download/upload transfers between browser and agent.
     pub file_transfers: Arc<FileTransferManager>,
     /// Tracks browser connections subscribed to Docker updates per server.
@@ -147,12 +151,120 @@ pub struct AppState {
     pub tailscale_ssh_deploy: Arc<TailscaleSshDeployService>,
 }
 
-static RATE_CHECK_COUNTER: AtomicU64 = AtomicU64::new(0);
+/// Hard entry cap for per-IP rate-limit maps (`login`, `register`, `public`).
+pub(crate) const MAX_RATE_LIMIT_ENTRIES: usize = 10_000;
 
-/// Remove entries older than `window_minutes` from the DashMap.
-fn cleanup_expired_entries(map: &DashMap<String, RateLimitEntry>, window_minutes: i64) {
-    let cutoff = chrono::Utc::now() - chrono::Duration::minutes(window_minutes);
-    map.retain(|_, entry| entry.window_start > cutoff);
+/// Hard entry cap for in-flight OAuth login states.
+pub(crate) const MAX_OAUTH_STATES: usize = 10_000;
+
+/// Minimum allocated capacity before periodic sweeps shrink a `DashMap`.
+const DASHMAP_SHRINK_MIN_CAPACITY: usize = 1_024;
+
+const AUTH_RATE_SWEEP_INTERVAL_MS: i64 = 30_000;
+const PUBLIC_RATE_SWEEP_INTERVAL_MS: i64 = 15_000;
+const OAUTH_STATE_SWEEP_INTERVAL_MS: i64 = 30_000;
+
+/// Shrinks a `DashMap`'s shard tables when allocated capacity greatly exceeds
+/// live entries (4× headroom), reclaiming memory after floods without thrashing.
+pub(crate) fn maybe_shrink_dashmap<K, V>(map: &DashMap<K, V>)
+where
+    K: Eq + std::hash::Hash,
+{
+    let cap = map.capacity();
+    let len = map.len();
+    if cap >= DASHMAP_SHRINK_MIN_CAPACITY && cap > len.saturating_mul(4) {
+        map.shrink_to_fit();
+    }
+}
+
+/// Tracks periodic sweep timing and serializes slow-path cap eviction for a
+/// bounded `DashMap` without adding locking overhead to the fast path.
+#[derive(Default)]
+pub(crate) struct BoundedMapGuard {
+    last_sweep_ms: AtomicI64,
+    evict_lock: std::sync::Mutex<()>,
+}
+
+impl BoundedMapGuard {
+    /// Amortized periodic sweep: runs at most once per `interval_ms` (and on
+    /// the very first call when `last_sweep_ms == 0`).
+    pub(crate) fn sweep_if_due<V, F>(
+        &self,
+        map: &DashMap<String, V>,
+        interval_ms: i64,
+        cutoff: chrono::DateTime<chrono::Utc>,
+        timestamp: F,
+    ) where
+        F: Fn(&V) -> chrono::DateTime<chrono::Utc>,
+    {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let last = self.last_sweep_ms.load(Ordering::Relaxed);
+        if last != 0 && now_ms.saturating_sub(last) < interval_ms {
+            return;
+        }
+        if self
+            .last_sweep_ms
+            .compare_exchange(last, now_ms, Ordering::AcqRel, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        if let Ok(_guard) = self.evict_lock.try_lock() {
+            map.retain(|_, entry| timestamp(entry) > cutoff);
+            maybe_shrink_dashmap(map);
+        }
+    }
+
+    /// Enforces `map.len() < max_entries` before inserting a new key.
+    ///
+    /// First removes expired entries; if the map is still at capacity, evicts
+    /// the oldest 25% batch via O(N) `select_nth_unstable_by_key` so sustained
+    /// unique-key floods stay amortized O(1) and strictly memory-bounded.
+    pub(crate) fn enforce_cap<V, F>(
+        &self,
+        map: &DashMap<String, V>,
+        max_entries: usize,
+        cutoff: chrono::DateTime<chrono::Utc>,
+        timestamp: F,
+    ) where
+        F: Fn(&V) -> chrono::DateTime<chrono::Utc>,
+    {
+        if map.len() < max_entries {
+            return;
+        }
+
+        let _guard = self.evict_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() < max_entries {
+            return;
+        }
+
+        map.retain(|_, entry| timestamp(entry) > cutoff);
+        self.last_sweep_ms
+            .store(chrono::Utc::now().timestamp_millis(), Ordering::Release);
+
+        let len = map.len();
+        if len >= max_entries {
+            let evict_batch = (max_entries / 4).max(1);
+            let target = max_entries.saturating_sub(evict_batch);
+            let to_evict = len.saturating_sub(target).max(1);
+
+            let mut entries: Vec<(chrono::DateTime<chrono::Utc>, String)> =
+                Vec::with_capacity(len);
+            for item in map.iter() {
+                entries.push((timestamp(item.value()), item.key().clone()));
+            }
+            if to_evict < entries.len() {
+                entries.select_nth_unstable_by_key(to_evict, |(ts, _)| *ts);
+                for (_, key) in entries.into_iter().take(to_evict) {
+                    map.remove(&key);
+                }
+            } else {
+                map.clear();
+            }
+        }
+
+        maybe_shrink_dashmap(map);
+    }
 }
 
 const BROWSER_BROADCAST_CAPACITY: usize = 1024;
@@ -217,16 +329,52 @@ fn spawn_browser_frame_coalescer(
     });
 }
 
+#[derive(Clone, Copy)]
+struct RateLimitPolicy {
+    max: u32,
+    window: chrono::Duration,
+    sweep_cutoff_window: chrono::Duration,
+    sweep_interval_ms: i64,
+    max_entries: usize,
+}
+
 impl AppState {
-    /// Check rate limit against a given DashMap. Returns true if allowed.
-    fn check_rate(map: &DashMap<String, RateLimitEntry>, ip: &str, max: u32) -> bool {
-        let count = RATE_CHECK_COUNTER.fetch_add(1, Ordering::Relaxed);
-        if count.is_multiple_of(100) {
-            cleanup_expired_entries(map, 15);
+    /// Check rate limit against a bounded `DashMap`. Returns `true` if allowed.
+    fn check_rate_bounded(
+        map: &DashMap<String, RateLimitEntry>,
+        guard: &BoundedMapGuard,
+        ip: &str,
+        policy: RateLimitPolicy,
+    ) -> bool {
+        let now = chrono::Utc::now();
+        guard.sweep_if_due(
+            map,
+            policy.sweep_interval_ms,
+            now - policy.sweep_cutoff_window,
+            |e| e.window_start,
+        );
+
+        // Fast path for existing IPs: avoids allocating a String key or checking cap.
+        if let Some(mut entry) = map.get_mut(ip) {
+            if now - entry.window_start > policy.window {
+                entry.count = 1;
+                entry.window_start = now;
+                return true;
+            }
+            if entry.count >= policy.max {
+                return false;
+            }
+            entry.count += 1;
+            return true;
         }
 
-        let now = chrono::Utc::now();
-        let window = chrono::Duration::minutes(15);
+        // New IP: enforce hard entry cap before inserting.
+        guard.enforce_cap(
+            map,
+            policy.max_entries,
+            now - policy.sweep_cutoff_window,
+            |e| e.window_start,
+        );
 
         let mut entry = map.entry(ip.to_string()).or_insert_with(|| RateLimitEntry {
             count: 0,
@@ -234,14 +382,14 @@ impl AppState {
         });
 
         // Reset window if expired
-        if now - entry.window_start > window {
+        if now - entry.window_start > policy.window {
             entry.count = 1;
             entry.window_start = now;
             return true;
         }
 
         // Check before incrementing so denied requests don't grow the counter
-        if entry.count >= max {
+        if entry.count >= policy.max {
             return false;
         }
 
@@ -252,17 +400,73 @@ impl AppState {
     /// Check if an IP has exceeded the login rate limit.
     /// Returns true if allowed, false if rate-limited.
     pub fn check_login_rate(&self, ip: &str) -> bool {
-        Self::check_rate(&self.login_rate_limit, ip, self.config.rate_limit.login_max)
+        let window = chrono::Duration::minutes(15);
+        Self::check_rate_bounded(
+            &self.login_rate_limit,
+            &self.login_rate_limit_guard,
+            ip,
+            RateLimitPolicy {
+                max: self.config.rate_limit.login_max,
+                window,
+                sweep_cutoff_window: window,
+                sweep_interval_ms: AUTH_RATE_SWEEP_INTERVAL_MS,
+                max_entries: MAX_RATE_LIMIT_ENTRIES,
+            },
+        )
     }
 
     /// Check if an IP has exceeded the registration rate limit.
     /// Returns true if allowed, false if rate-limited.
     pub fn check_register_rate(&self, ip: &str) -> bool {
-        Self::check_rate(
+        let window = chrono::Duration::minutes(15);
+        Self::check_rate_bounded(
             &self.register_rate_limit,
+            &self.register_rate_limit_guard,
             ip,
-            self.config.rate_limit.register_max,
+            RateLimitPolicy {
+                max: self.config.rate_limit.register_max,
+                window,
+                sweep_cutoff_window: window,
+                sweep_interval_ms: AUTH_RATE_SWEEP_INTERVAL_MS,
+                max_entries: MAX_RATE_LIMIT_ENTRIES,
+            },
         )
+    }
+
+    /// Check if an IP has exceeded the public status surface rate limit.
+    /// Returns true if allowed, false if rate-limited.
+    pub fn check_public_rate(&self, ip: &str, max: u32, window_seconds: i64) -> bool {
+        Self::check_rate_bounded(
+            &self.public_rate_limit,
+            &self.public_rate_limit_guard,
+            ip,
+            RateLimitPolicy {
+                max,
+                window: chrono::Duration::seconds(window_seconds),
+                sweep_cutoff_window: chrono::Duration::seconds(window_seconds * 2),
+                sweep_interval_ms: PUBLIC_RATE_SWEEP_INTERVAL_MS,
+                max_entries: MAX_RATE_LIMIT_ENTRIES,
+            },
+        )
+    }
+
+    /// Insert an OAuth login flow state with amortized periodic cleanup and
+    /// hard entry cap eviction (avoiding O(N) `retain()` on every request).
+    pub(crate) fn insert_oauth_state(&self, key: String, flow: OAuthFlowState) {
+        let cutoff = chrono::Utc::now() - chrono::Duration::minutes(10);
+        self.oauth_states_guard.sweep_if_due(
+            &self.oauth_states,
+            OAUTH_STATE_SWEEP_INTERVAL_MS,
+            cutoff,
+            |f| f.created_at,
+        );
+        self.oauth_states_guard.enforce_cap(
+            &self.oauth_states,
+            MAX_OAUTH_STATES,
+            cutoff,
+            |f| f.created_at,
+        );
+        self.oauth_states.insert(key, flow);
     }
 
     pub async fn new(db: DatabaseConnection, config: AppConfig) -> Result<Arc<Self>, AppError> {
@@ -379,10 +583,14 @@ impl AppState {
             asn: asn_arc,
             asn_downloading: AtomicBool::new(false),
             oauth_states: DashMap::new(),
+            oauth_states_guard: BoundedMapGuard::default(),
             pending_totp: DashMap::new(),
             login_rate_limit: DashMap::new(),
+            login_rate_limit_guard: BoundedMapGuard::default(),
             register_rate_limit: DashMap::new(),
+            register_rate_limit_guard: BoundedMapGuard::default(),
             public_rate_limit: DashMap::new(),
+            public_rate_limit_guard: BoundedMapGuard::default(),
             file_transfers,
             docker_viewers: DockerViewerTracker::new(),
             task_scheduler,
@@ -406,6 +614,102 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
-    
+    use super::*;
 
+    #[test]
+    fn bounded_map_guard_evicts_expired_then_oldest_batch() {
+        let map: DashMap<String, chrono::DateTime<chrono::Utc>> = DashMap::new();
+        let guard = BoundedMapGuard::default();
+        let now = chrono::Utc::now();
+
+        // Insert 20 fresh entries with strictly increasing timestamps.
+        for i in 0..20i64 {
+            map.insert(format!("k-{i:02}"), now - chrono::Duration::seconds(100 - i));
+        }
+
+        // Cap at 20 -> should evict oldest 25% (5 entries: k-00..k-04), leaving 15 newest.
+        guard.enforce_cap(&map, 20, now - chrono::Duration::minutes(10), |ts| *ts);
+        assert_eq!(map.len(), 15);
+        for i in 0..5 {
+            assert!(map.get(&format!("k-{i:02}")).is_none(), "oldest k-{i:02} should be evicted");
+        }
+        for i in 5..20 {
+            assert!(map.get(&format!("k-{i:02}")).is_some(), "newer k-{i:02} should remain");
+        }
+    }
+
+    #[test]
+    fn bounded_map_guard_sweep_if_due_runs_first_call_then_amortizes() {
+        let map: DashMap<String, chrono::DateTime<chrono::Utc>> = DashMap::new();
+        let guard = BoundedMapGuard::default();
+        let now = chrono::Utc::now();
+        let cutoff = now - chrono::Duration::minutes(10);
+
+        map.insert("expired-1".to_string(), now - chrono::Duration::minutes(20));
+        map.insert("fresh-1".to_string(), now);
+
+        // First call (last_sweep_ms == 0) must sweep expired entries.
+        guard.sweep_if_due(&map, 30_000, cutoff, |ts| *ts);
+        assert!(map.get("expired-1").is_none());
+        assert!(map.get("fresh-1").is_some());
+
+        // Second call immediately within 30s must NOT scan again (amortized O(1)).
+        map.insert("expired-2".to_string(), now - chrono::Duration::minutes(20));
+        guard.sweep_if_due(&map, 30_000, cutoff, |ts| *ts);
+        assert!(
+            map.get("expired-2").is_some(),
+            "sweep within interval must be skipped for O(1) amortization"
+        );
+    }
+
+    #[test]
+    fn check_rate_bounded_enforces_cap_and_per_ip_limit() {
+        let map: DashMap<String, RateLimitEntry> = DashMap::new();
+        let guard = BoundedMapGuard::default();
+        let window = chrono::Duration::seconds(60);
+        let strict = RateLimitPolicy {
+            max: 3,
+            window,
+            sweep_cutoff_window: window,
+            sweep_interval_ms: 60_000,
+            max_entries: 100,
+        };
+
+        // Same IP respects max = 3
+        assert!(AppState::check_rate_bounded(&map, &guard, "1.2.3.4", strict));
+        assert!(AppState::check_rate_bounded(&map, &guard, "1.2.3.4", strict));
+        assert!(AppState::check_rate_bounded(&map, &guard, "1.2.3.4", strict));
+        assert!(!AppState::check_rate_bounded(&map, &guard, "1.2.3.4", strict));
+
+        // Flood 500 unique IPs with cap = 100 -> map never exceeds 100
+        let flood = RateLimitPolicy { max: 60, ..strict };
+        for i in 0..500 {
+            assert!(AppState::check_rate_bounded(
+                &map,
+                &guard,
+                &format!("10.0.{}.{}", i / 256, i % 256),
+                flood,
+            ));
+            assert!(map.len() <= 100, "map len {} exceeded cap 100", map.len());
+        }
+    }
+
+    #[test]
+    fn maybe_shrink_dashmap_reclaims_excess_capacity() {
+        let map: DashMap<String, usize> = DashMap::new();
+        for i in 0..4_000 {
+            map.insert(format!("k-{i}"), i);
+        }
+        let peak_cap = map.capacity();
+        assert!(peak_cap >= 4_000);
+
+        map.clear();
+        maybe_shrink_dashmap(&map);
+        assert!(
+            map.capacity() < peak_cap,
+            "expected capacity {} < peak {}",
+            map.capacity(),
+            peak_cap
+        );
+    }
 }
