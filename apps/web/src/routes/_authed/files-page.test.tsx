@@ -9,14 +9,12 @@ const mockUseServer = vi.fn()
 const mockUseFileList = vi.fn()
 
 vi.mock('@tanstack/react-router', () => ({
-  createFileRoute: () => (config: Record<string, unknown>) => ({
-    ...config,
-    fullPath: '/_authed/files/$serverId',
+  getRouteApi: () => ({
+    useNavigate: () => vi.fn(),
     useParams: () => ({ serverId: 'srv-12345678' }),
     useSearch: () => ({ path: '/' })
   }),
-  Link: ({ children }: { children?: ReactNode }) => <a href="/servers/srv-12345678">{children}</a>,
-  useNavigate: () => vi.fn()
+  Link: ({ children }: { children?: ReactNode }) => <a href="/servers/srv-12345678">{children}</a>
 }))
 
 vi.mock('react-i18next', () => ({
@@ -95,7 +93,7 @@ vi.mock('@/hooks/use-file-api', () => ({
   useStartDownloadMutation: () => ({ isPending: false, mutate: vi.fn() })
 }))
 
-const { FilesPage } = await import('./files.$serverId')
+const { FilesPage } = await import('./files-page')
 
 function renderPage() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })

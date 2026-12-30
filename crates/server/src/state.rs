@@ -147,6 +147,8 @@ pub struct AppState {
     pub tailscale_ssh_deploy: Arc<TailscaleSshDeployService>,
     /// Bounded in-memory cache for extracted widget module assets.
     pub widget_asset_cache: crate::service::widget_module::service::WidgetAssetCache,
+    /// Short-TTL pre-serialized snapshot cache for `GET /api/status`.
+    pub public_status_cache: crate::service::public_status::PublicStatusSnapshotCache,
 }
 
 static RATE_CHECK_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -403,6 +405,7 @@ impl AppState {
             tailscale_discovery,
             tailscale_ssh_deploy,
             widget_asset_cache: crate::service::widget_module::service::WidgetAssetCache::new(),
+            public_status_cache: crate::service::public_status::PublicStatusSnapshotCache::new(),
         }))
     }
 }

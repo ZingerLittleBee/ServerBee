@@ -1,4 +1,4 @@
-import i18next from 'i18next'
+import i18next, { type BackendModule } from 'i18next'
 import LanguageDetector from 'i18next-browser-languagedetector'
 import { initReactI18next } from 'react-i18next'
 
@@ -19,29 +19,58 @@ import enStatus from '@/locales/en/status.json'
 import enTailscale from '@/locales/en/tailscale.json'
 import enTerminal from '@/locales/en/terminal.json'
 
-import zhCommon from '@/locales/zh/common.json'
-import zhDashboard from '@/locales/zh/dashboard.json'
-import zhDocker from '@/locales/zh/docker.json'
-import zhFile from '@/locales/zh/file.json'
-import zhFirewall from '@/locales/zh/firewall.json'
-import zhIpQuality from '@/locales/zh/ip-quality.json'
-import zhLogin from '@/locales/zh/login.json'
-import zhNetwork from '@/locales/zh/network.json'
-import zhOnboarding from '@/locales/zh/onboarding.json'
-import zhSecurity from '@/locales/zh/security.json'
-import zhServers from '@/locales/zh/servers.json'
-import zhServiceMonitors from '@/locales/zh/service-monitors.json'
-import zhSettings from '@/locales/zh/settings.json'
-import zhStatus from '@/locales/zh/status.json'
-import zhTailscale from '@/locales/zh/tailscale.json'
-import zhTerminal from '@/locales/zh/terminal.json'
-
 // i18next resource keys are bare language codes; `<html lang>` wants a BCP-47
 // tag so screen readers pick the right voice and the browser the right
 // hyphenation/font rules.
 const HTML_LANG_TAGS: Record<string, string> = {
   en: 'en',
   zh: 'zh-CN'
+}
+
+type LocaleBundleMap = Record<string, Record<string, unknown>>
+
+let zhBundlePromise: Promise<LocaleBundleMap> | null = null
+
+function loadLocaleBundle(language: string): Promise<LocaleBundleMap | null> {
+  const base = language.split('-')[0]
+  if (base === 'zh') {
+    zhBundlePromise ??= import('./locales-zh')
+      .then((m) => m.zhResources as LocaleBundleMap)
+      .catch((error: unknown) => {
+        zhBundlePromise = null
+        throw error
+      })
+    return zhBundlePromise
+  }
+  return Promise.resolve(null)
+}
+
+const lazyLocaleBackend: BackendModule = {
+  type: 'backend',
+  init() {
+    // No external backend options needed.
+  },
+  read(language, namespace, callback) {
+    loadLocaleBundle(language)
+      .then((bundle) => {
+        if (!bundle) {
+          callback(null, null)
+          return
+        }
+        // Populate all namespaces from the single locale chunk so subsequent
+        // synchronous `i18next.t('ns:key')` calls and `await changeLanguage()`
+        // resolve with every namespace immediately available.
+        for (const [ns, data] of Object.entries(bundle)) {
+          if (ns !== namespace && !i18next.hasResourceBundle(language, ns)) {
+            i18next.addResourceBundle(language, ns, data, true, true)
+          }
+        }
+        callback(null, bundle[namespace] ?? {})
+      })
+      .catch((error: unknown) => {
+        callback(error instanceof Error ? error : new Error(String(error)), false)
+      })
+  }
 }
 
 function syncDocumentLang() {
@@ -54,6 +83,7 @@ function syncDocumentLang() {
 i18next.on('languageChanged', syncDocumentLang)
 
 i18next
+  .use(lazyLocaleBackend)
   .use(LanguageDetector)
   .use(initReactI18next)
   .init({
@@ -75,26 +105,11 @@ i18next
         status: enStatus,
         tailscale: enTailscale,
         terminal: enTerminal
-      },
-      zh: {
-        common: zhCommon,
-        dashboard: zhDashboard,
-        docker: zhDocker,
-        file: zhFile,
-        firewall: zhFirewall,
-        'ip-quality': zhIpQuality,
-        login: zhLogin,
-        network: zhNetwork,
-        onboarding: zhOnboarding,
-        security: zhSecurity,
-        servers: zhServers,
-        'service-monitors': zhServiceMonitors,
-        settings: zhSettings,
-        status: zhStatus,
-        tailscale: zhTailscale,
-        terminal: zhTerminal
       }
     },
+    partialBundledLanguages: true,
+    supportedLngs: ['en', 'zh'],
+    load: 'languageOnly',
     fallbackLng: 'en',
     defaultNS: 'common',
     detection: {
@@ -102,6 +117,11 @@ i18next
     },
     interpolation: {
       escapeValue: false
+    },
+    react: {
+      useSuspense: false,
+      bindI18n: 'languageChanged loaded',
+      bindI18nStore: 'added'
     },
     showSupportNotice: false
   })

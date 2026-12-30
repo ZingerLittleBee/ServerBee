@@ -10261,7 +10261,10 @@ export interface operations {
     };
     public_list_servers: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Include 90-day uptime_daily history per server (default: true) */
+                include_uptime?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -10276,6 +10279,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["PublicServerSummary"][];
                 };
+            };
+            /** @description Snapshot unchanged (If-None-Match matched) */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Public status page disabled */
             403: {

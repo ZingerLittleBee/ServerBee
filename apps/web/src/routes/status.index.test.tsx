@@ -8,6 +8,10 @@ const serversState = vi.hoisted(() => ({
   error: null as Error | null,
   isLoading: false
 }))
+const lastQueryOptions = vi.hoisted(() => ({
+  current: undefined as { queryFn?: () => unknown; queryKey?: unknown[] } | undefined
+}))
+const mockApiGet = vi.hoisted(() => vi.fn())
 const configState = vi.hoisted(() => ({ defaultLayout: 'grid' as 'grid' | 'list' }))
 
 vi.mock('@tanstack/react-router', () => ({
@@ -22,7 +26,10 @@ vi.mock('@tanstack/react-router', () => ({
 }))
 
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: () => serversState
+  useQuery: (options: { queryFn?: () => unknown; queryKey?: unknown[] }) => {
+    lastQueryOptions.current = options
+    return serversState
+  }
 }))
 
 vi.mock('react-i18next', () => ({
@@ -30,7 +37,7 @@ vi.mock('react-i18next', () => ({
 }))
 
 vi.mock('@/lib/api-client', () => ({
-  api: { get: vi.fn() }
+  api: { get: mockApiGet }
 }))
 
 vi.mock('@/hooks/use-public-status', () => ({
@@ -158,5 +165,19 @@ describe('PublicStatusIndex', () => {
 
     expect(screen.getByText('no_servers')).toBeInTheDocument()
     expect(container.querySelector('[data-boneyard]')).toBeNull()
+  })
+
+  it('requests include_uptime=false in grid layout and include_uptime=true in list layout', async () => {
+    mockApiGet.mockClear()
+    serversState.data = [{ id: 'srv-1' }]
+    await renderPage()
+    lastQueryOptions.current?.queryFn?.()
+    expect(mockApiGet).toHaveBeenLastCalledWith('/api/status?include_uptime=false')
+
+    cleanup()
+    localStorage.setItem(STATUS_LAYOUT_STORAGE_KEY, 'list')
+    await renderPage()
+    lastQueryOptions.current?.queryFn?.()
+    expect(mockApiGet).toHaveBeenLastCalledWith('/api/status?include_uptime=true')
   })
 })

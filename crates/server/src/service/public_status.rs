@@ -9,10 +9,20 @@
 //! any future refactor.
 
 use std::collections::HashSet;
+use std::io::Write as _;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, RwLock as StdRwLock};
+use std::time::{Duration as StdDuration, Instant};
 
+use axum::body::Bytes;
+use axum::http::HeaderValue;
 use chrono::{Duration, Utc};
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use sea_orm::*;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tokio::sync::Mutex;
 use utoipa::ToSchema;
 
 use crate::entity::{
@@ -363,6 +373,19 @@ pub(crate) async fn resolve_scope_with_servers(
     AppError,
 > {
     let config = load_config(db).await?;
+    resolve_scope_with_config_and_servers(db, config).await
+}
+
+pub(crate) async fn resolve_scope_with_config_and_servers(
+    db: &DatabaseConnection,
+    config: status_page::Model,
+) -> Result<
+    (
+        PublicScope,
+        std::collections::HashMap<String, server::Model>,
+    ),
+    AppError,
+> {
     let selected: Vec<String> = if config.server_ids_json.trim().is_empty() {
         Vec::new()
     } else {
@@ -379,7 +402,14 @@ pub(crate) async fn resolve_scope_with_servers(
         .collect();
 
     let server_ids = if selected.is_empty() {
-        live_servers.keys().cloned().collect()
+        // Sort deterministically so `GET /api/status` produces a stable JSON
+        // order and matching strong ETag across snapshot refreshes.
+        let mut ordered: Vec<(&str, i32)> = live_servers
+            .values()
+            .map(|s| (s.id.as_str(), s.weight))
+            .collect();
+        ordered.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(b.0)));
+        ordered.into_iter().map(|(id, _)| id.to_string()).collect()
     } else {
         selected
             .into_iter()
@@ -388,6 +418,191 @@ pub(crate) async fn resolve_scope_with_servers(
     };
 
     Ok((PublicScope { config, server_ids }, live_servers))
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot cache for `GET /api/status`
+// ---------------------------------------------------------------------------
+
+/// TTL for cached `GET /api/status` snapshots. Short enough that live metrics
+/// stay fresh for public status visitors while collapsing concurrent polling
+/// bursts into one DB query and JSON serialization per window.
+pub const PUBLIC_STATUS_SNAPSHOT_TTL: StdDuration = StdDuration::from_secs(5);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicStatusConfigFingerprint {
+    pub updated_at_micros: i64,
+    pub server_ids_json: String,
+}
+
+impl PublicStatusConfigFingerprint {
+    pub fn from_config(config: &status_page::Model) -> Self {
+        Self {
+            updated_at_micros: config.updated_at.timestamp_micros(),
+            server_ids_json: config.server_ids_json.clone(),
+        }
+    }
+}
+
+pub struct CachedPublicStatusSnapshot {
+    pub json_body: Bytes,
+    gzip_body: OnceLock<Bytes>,
+    pub etag: HeaderValue,
+    pub fingerprint: PublicStatusConfigFingerprint,
+    pub created_at: Instant,
+}
+
+impl CachedPublicStatusSnapshot {
+    pub fn new(json_bytes: Vec<u8>, fingerprint: PublicStatusConfigFingerprint) -> Self {
+        let digest = Sha256::digest(&json_bytes);
+        let mut hex_etag = String::with_capacity(66);
+        hex_etag.push('"');
+        for byte in digest {
+            use std::fmt::Write as _;
+            let _ = write!(&mut hex_etag, "{byte:02x}");
+        }
+        hex_etag.push('"');
+        let etag = HeaderValue::from_str(&hex_etag)
+            .expect("hex-quoted SHA-256 ETag is valid ASCII header value");
+        Self {
+            json_body: Bytes::from(json_bytes),
+            gzip_body: OnceLock::new(),
+            etag,
+            fingerprint,
+            created_at: Instant::now(),
+        }
+    }
+
+    pub fn is_fresh(&self, fingerprint: &PublicStatusConfigFingerprint) -> bool {
+        self.created_at.elapsed() < PUBLIC_STATUS_SNAPSHOT_TTL && &self.fingerprint == fingerprint
+    }
+
+    /// Lazily gzip-compresses the cached JSON snapshot once per snapshot and
+    /// reuses the compressed bytes for subsequent gzip-capable callers.
+    pub fn gzip_body(&self) -> Option<Bytes> {
+        if let Some(cached) = self.gzip_body.get() {
+            return Some(cached.clone());
+        }
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(&self.json_body).ok()?;
+        let compressed = Bytes::from(encoder.finish().ok()?);
+        let _ = self.gzip_body.set(compressed.clone());
+        Some(compressed)
+    }
+}
+
+struct SnapshotSlot {
+    entry: StdRwLock<Option<Arc<CachedPublicStatusSnapshot>>>,
+    refresh_lock: Mutex<()>,
+}
+
+impl SnapshotSlot {
+    fn new() -> Self {
+        Self {
+            entry: StdRwLock::new(None),
+            refresh_lock: Mutex::new(()),
+        }
+    }
+
+    fn get_fresh(
+        &self,
+        fingerprint: &PublicStatusConfigFingerprint,
+    ) -> Option<Arc<CachedPublicStatusSnapshot>> {
+        let guard = self.entry.read().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().filter(|s| s.is_fresh(fingerprint)).cloned()
+    }
+
+    fn set_if_generation(
+        &self,
+        snapshot: Arc<CachedPublicStatusSnapshot>,
+        generation: &AtomicU64,
+        expected_gen: u64,
+    ) {
+        let mut guard = self.entry.write().unwrap_or_else(|e| e.into_inner());
+        if generation.load(Ordering::SeqCst) == expected_gen {
+            *guard = Some(snapshot);
+        }
+    }
+
+    fn clear(&self) {
+        let mut guard = self.entry.write().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+    }
+}
+
+/// In-memory snapshot cache for `GET /api/status` (full vs `include_uptime=false`).
+///
+/// Each variant has its own lock and single-flight refresh mutex so concurrent
+/// visitors hitting an expired cache coalesce into a single DB query. A
+/// monotonic `generation` counter prevents an in-flight refresh that started
+/// before `invalidate()` from writing its stale snapshot back into the cache.
+pub struct PublicStatusSnapshotCache {
+    with_uptime: SnapshotSlot,
+    without_uptime: SnapshotSlot,
+    generation: AtomicU64,
+}
+
+impl Default for PublicStatusSnapshotCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PublicStatusSnapshotCache {
+    pub fn new() -> Self {
+        Self {
+            with_uptime: SnapshotSlot::new(),
+            without_uptime: SnapshotSlot::new(),
+            generation: AtomicU64::new(0),
+        }
+    }
+
+    fn slot(&self, include_uptime: bool) -> &SnapshotSlot {
+        if include_uptime {
+            &self.with_uptime
+        } else {
+            &self.without_uptime
+        }
+    }
+
+    pub fn invalidate(&self) {
+        // Bump generation before clearing slots so any in-flight refresh either
+        // observes the bumped generation inside `set_if_generation` and skips
+        // storing, or stores first and is immediately cleared here.
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.with_uptime.clear();
+        self.without_uptime.clear();
+    }
+
+    pub async fn get_or_refresh<F, Fut>(
+        &self,
+        include_uptime: bool,
+        fingerprint: &PublicStatusConfigFingerprint,
+        build: F,
+    ) -> Result<Arc<CachedPublicStatusSnapshot>, AppError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<Vec<u8>, AppError>>,
+    {
+        let slot = self.slot(include_uptime);
+        if let Some(cached) = slot.get_fresh(fingerprint) {
+            return Ok(cached);
+        }
+
+        let _refresh_guard = slot.refresh_lock.lock().await;
+        if let Some(cached) = slot.get_fresh(fingerprint) {
+            return Ok(cached);
+        }
+
+        let start_gen = self.generation.load(Ordering::SeqCst);
+        let json_bytes = build().await?;
+        let snapshot = Arc::new(CachedPublicStatusSnapshot::new(
+            json_bytes,
+            fingerprint.clone(),
+        ));
+        slot.set_if_generation(snapshot.clone(), &self.generation, start_gen);
+        Ok(snapshot)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -490,11 +705,22 @@ fn unlock_to_public(r: &crate::service::ip_quality::UnlockResultDto) -> PublicUn
 // Per-endpoint queries
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 pub(crate) async fn list_servers_with_resolved(
     db: &DatabaseConnection,
     agent_manager: &crate::service::agent_manager::AgentManager,
     scope: &PublicScope,
+    servers: std::collections::HashMap<String, server::Model>,
+) -> Result<Vec<PublicServerSummary>, AppError> {
+    list_servers_with_resolved_options(db, agent_manager, scope, servers, true).await
+}
+
+pub(crate) async fn list_servers_with_resolved_options(
+    db: &DatabaseConnection,
+    agent_manager: &crate::service::agent_manager::AgentManager,
+    scope: &PublicScope,
     mut servers: std::collections::HashMap<String, server::Model>,
+    include_uptime: bool,
 ) -> Result<Vec<PublicServerSummary>, AppError> {
     if scope.server_ids.is_empty() {
         return Ok(Vec::new());
@@ -525,9 +751,13 @@ pub(crate) async fn list_servers_with_resolved(
     .await
     .unwrap_or_default();
 
-    let mut uptime_map = UptimeService::get_daily_filled_batch(db, &scope.server_ids, 90)
-        .await
-        .unwrap_or_default();
+    let mut uptime_map = if include_uptime {
+        UptimeService::get_daily_filled_batch(db, &scope.server_ids, 90)
+            .await
+            .unwrap_or_default()
+    } else {
+        std::collections::HashMap::new()
+    };
 
     let mut out = Vec::with_capacity(scope.server_ids.len());
     for id in &scope.server_ids {
@@ -550,7 +780,11 @@ pub(crate) async fn list_servers_with_resolved(
             )
         });
 
-        let uptime_daily = uptime_map.remove(&srv.id).unwrap_or_default();
+        let uptime_daily = if include_uptime {
+            uptime_map.remove(&srv.id).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
 
         out.push(build_summary(
             &srv,
@@ -1501,4 +1735,58 @@ mod db_tests {
         assert_eq!(out[0].description.as_deref(), Some("desc"));
     }
 
+    #[tokio::test]
+    async fn snapshot_cache_invalidate_during_inflight_build_does_not_cache_stale_snapshot() {
+        let cache = Arc::new(PublicStatusSnapshotCache::new());
+        let fp = PublicStatusConfigFingerprint {
+            updated_at_micros: 12345,
+            server_ids_json: "[]".to_string(),
+        };
+
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+
+        let cache_bg = cache.clone();
+        let fp_bg = fp.clone();
+        let entered_bg = entered.clone();
+        let release_bg = release.clone();
+        let inflight = tokio::spawn(async move {
+            cache_bg
+                .get_or_refresh(false, &fp_bg, || async move {
+                    entered_bg.notify_one();
+                    release_bg.notified().await;
+                    Ok(br#"{"data":["stale"]}"#.to_vec())
+                })
+                .await
+                .unwrap()
+        });
+
+        // Wait until the refresh task is inside `build()`, then invalidate
+        // (simulating an admin hiding or deleting a server mid-query).
+        entered.notified().await;
+        cache.invalidate();
+        release.notify_one();
+
+        let first = inflight.await.unwrap();
+        assert_eq!(first.json_body.as_ref(), br#"{"data":["stale"]}"#);
+
+        // Next caller must NOT receive the stale snapshot from the cache; it
+        // must rebuild fresh data.
+        let second = cache
+            .get_or_refresh(false, &fp, || async {
+                Ok(br#"{"data":["fresh"]}"#.to_vec())
+            })
+            .await
+            .unwrap();
+        assert_eq!(second.json_body.as_ref(), br#"{"data":["fresh"]}"#);
+
+        // And the fresh snapshot IS cached for subsequent callers.
+        let third = cache
+            .get_or_refresh(false, &fp, || async {
+                panic!("expected fresh snapshot cache hit")
+            })
+            .await
+            .unwrap();
+        assert_eq!(third.json_body.as_ref(), br#"{"data":["fresh"]}"#);
+    }
 }

@@ -25,18 +25,19 @@ function PublicStatusIndex() {
   const { data: config } = usePublicStatusConfig()
   const enabled = config?.enabled !== false
 
+  const [layout, onLayoutChange] = useStatusLayout(config?.default_layout)
+  const includeUptime = layout === 'list'
+
   const {
     data: servers,
     isLoading,
     error
   } = useQuery({
-    queryKey: ['public-status', 'servers'],
-    queryFn: () => api.get<PublicServerSummary[]>('/api/status'),
+    queryKey: ['public-status', 'servers', { includeUptime }],
+    queryFn: () => api.get<PublicServerSummary[]>(`/api/status?include_uptime=${includeUptime ? 'true' : 'false'}`),
     refetchInterval: 30_000,
     enabled
   })
-
-  const [layout, onLayoutChange] = useStatusLayout(config?.default_layout)
 
   if (config?.enabled === false) {
     return (

@@ -37,7 +37,7 @@ export const Route = createFileRoute('/_authed/settings/ip-quality')({
   component: IpQualitySettingsPage
 })
 
-export function IpQualitySettingsPage() {
+function IpQualitySettingsPage() {
   const { t } = useTranslation('ip-quality')
   const { tab: activeTab } = Route.useSearch()
   const navigate = Route.useNavigate()

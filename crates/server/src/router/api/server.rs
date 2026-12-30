@@ -544,12 +544,15 @@ async fn create_server(
         OnboardingResult::Created {
             server_id,
             enrollment,
-        } => ok(CreateServerResponse {
-            server_id: server_id.into_inner(),
-            replayed: false,
-            enrollment: Some(enrollment_issue_response(enrollment)),
-            outstanding_offer: None,
-        }),
+        } => {
+            state.public_status_cache.invalidate();
+            ok(CreateServerResponse {
+                server_id: server_id.into_inner(),
+                replayed: false,
+                enrollment: Some(enrollment_issue_response(enrollment)),
+                outstanding_offer: None,
+            })
+        }
         OnboardingResult::Replayed {
             server_id,
             outstanding_offer,
@@ -1066,6 +1069,7 @@ async fn update_server(
             server_ids: vec![id.clone()],
         },
     );
+    state.public_status_cache.invalidate();
 
     let authority = state
         .agent_authority
@@ -1120,6 +1124,7 @@ pub async fn delete_server(
         .into_iter()
         .next()
         .ok_or_else(|| AppError::NotFound("server not found".to_string()))?;
+    state.public_status_cache.invalidate();
     let _ = AuditService::log(
         &state.db,
         &current_user.user_id,
@@ -1169,6 +1174,9 @@ pub async fn batch_delete(
         )
         .await?
         .len() as u64;
+    if deleted > 0 {
+        state.public_status_cache.invalidate();
+    }
     let _ = AuditService::log(
         &state.db,
         &current_user.user_id,
@@ -1419,6 +1427,7 @@ async fn cleanup_orphaned_servers(
     cleanup_json_array_tables(&txn, &deleted_ids).await?;
 
     txn.commit().await?;
+    state.public_status_cache.invalidate();
     task_cleanup.apply_after_commit(&state).await;
 
     let deleted_count = deleted_rows.len() as u64;

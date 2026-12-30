@@ -56,8 +56,7 @@ vi.mock('@tanstack/react-query', () => ({
 }))
 
 vi.mock('@tanstack/react-router', () => ({
-  createFileRoute: () => (config: Record<string, unknown>) => ({
-    ...config,
+  getRouteApi: () => ({
     useNavigate: () => mockNavigate,
     useSearch: () => ({ q: '' })
   })
@@ -113,7 +112,7 @@ vi.mock('@/components/ui/skeleton', () => ({
   Skeleton: () => <div />
 }))
 
-const { CapabilitiesPage } = await import('./capabilities')
+const { CapabilitiesPage } = await import('./capabilities-page')
 
 describe('CapabilitiesPage', () => {
   beforeEach(() => {

@@ -227,7 +227,7 @@ vi.mock('@/lib/api-client', () => ({
   }
 }))
 
-const { ServiceMonitorsPage } = await import('./service-monitors')
+const { ServiceMonitorsPage } = await import('./service-monitors-page')
 
 describe('ServiceMonitorsPage', () => {
   beforeEach(() => {

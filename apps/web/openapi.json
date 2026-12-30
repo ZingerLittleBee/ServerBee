@@ -7130,6 +7130,17 @@
           "public-status"
         ],
         "operationId": "public_list_servers",
+        "parameters": [
+          {
+            "name": "include_uptime",
+            "in": "query",
+            "description": "Include 90-day uptime_daily history per server (default: true)",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Scoped server summaries",
@@ -7143,6 +7154,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "Snapshot unchanged (If-None-Match matched)"
           },
           "403": {
             "description": "Public status page disabled"
