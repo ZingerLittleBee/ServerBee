@@ -21,7 +21,7 @@ vi.mock('@/lib/api-client', () => ({
   }
 }))
 
-const { AppearancePage } = await import('./appearance')
+const { AppearancePage } = await import('./appearance-page')
 
 function wrap(node: ReactNode) {
   const queryClient = new QueryClient({

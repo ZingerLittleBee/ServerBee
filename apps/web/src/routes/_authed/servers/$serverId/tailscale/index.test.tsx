@@ -10,8 +10,7 @@ const mockCapEnabled = vi.fn<(_eff?: unknown, _cfg?: unknown, _bit?: unknown) =>
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children, to }: { children?: ReactNode; to?: string }) => <a href={to ?? '/'}>{children}</a>,
-  createFileRoute: () => (config: Record<string, unknown>) => ({
-    ...config,
+  getRouteApi: () => ({
     useParams: () => ({ serverId: 'srv-1' })
   })
 }))
@@ -46,7 +45,7 @@ vi.mock('@/lib/server-catalog', () => ({
   useServerDetail: (id: string) => mockUseServerDetail(id)
 }))
 
-const { ServerTailscalePage } = await import('./index')
+const { ServerTailscalePage } = await import('./index-page')
 
 const SAMPLE_STATUS: ServerTailscaleStatusResponse = {
   available: true,

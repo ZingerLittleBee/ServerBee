@@ -1,8 +1,8 @@
-import { lazy, Suspense, useMemo } from 'react'
+import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
+import { MetricAreaPlot } from '@/components/charts/metric-area-plot'
 import { DashboardCard } from '@/components/dashboard/dashboard-card'
 import { WIDGET_PADDING_CLASS_NAME, WidgetHeader, WidgetSkeleton } from '@/components/dashboard/widget-chrome'
-import { Skeleton } from '@/components/ui/skeleton'
 import { useServerRecords } from '@/hooks/use-api'
 import type { ServerMetrics } from '@/lib/server-catalog'
 import { cn, formatBytes } from '@/lib/utils'
@@ -25,12 +25,6 @@ interface LineChartWidgetProps {
 
 const DEFAULT_HOURS = 24
 const DEFAULT_INTERVAL = 'raw'
-
-const LazyMetricAreaPlot = lazy(() =>
-  import('@/components/charts/metric-area-plot').then((module) => ({
-    default: module.MetricAreaPlot
-  }))
-)
 
 export function LineChartWidget({ config, servers, title }: LineChartWidgetProps) {
   const { t } = useTranslation('dashboard')
@@ -67,20 +61,18 @@ export function LineChartWidget({ config, servers, title }: LineChartWidgetProps
     <DashboardCard className={cn('flex h-full flex-col gap-3 bg-card', WIDGET_PADDING_CLASS_NAME)}>
       <WidgetHeader aside={widgetRangeLabel(hours, t)} context={serverName} title={title ?? label} />
       <div className="min-h-0 min-w-0 flex-1">
-        <Suspense fallback={<Skeleton className="h-full min-h-0 w-full" />}>
-          <LazyMetricAreaPlot
-            ariaLabel={title ?? label}
-            className="h-full min-h-0 w-full"
-            data={chartData}
-            formatTime={formatChartTime}
-            formatTooltipLabel={formatChartTime}
-            formatValue={(value) => (isNetwork ? `${formatBytes(value)}/s` : `${value.toFixed(1)}${unit}`)}
-            formatYAxisValue={isNetwork ? formatBytes : (value) => String(value)}
-            series={[{ dataKey: 'value', label, color: seriesColor }]}
-            timeLabel={t('chart_time')}
-            yMarginLeft={isNetwork ? 68 : 52}
-          />
-        </Suspense>
+        <MetricAreaPlot
+          ariaLabel={title ?? label}
+          className="h-full min-h-0 w-full"
+          data={chartData}
+          formatTime={formatChartTime}
+          formatTooltipLabel={formatChartTime}
+          formatValue={(value) => (isNetwork ? `${formatBytes(value)}/s` : `${value.toFixed(1)}${unit}`)}
+          formatYAxisValue={isNetwork ? formatBytes : (value) => String(value)}
+          series={[{ dataKey: 'value', label, color: seriesColor }]}
+          timeLabel={t('chart_time')}
+          yMarginLeft={isNetwork ? 68 : 52}
+        />
       </div>
     </DashboardCard>
   )

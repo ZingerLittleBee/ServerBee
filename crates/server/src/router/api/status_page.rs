@@ -63,5 +63,6 @@ pub async fn update_status_page(
     Json(input): Json<UpdateStatusPage>,
 ) -> Result<Json<ApiResponse<status_page::Model>>, AppError> {
     let page = StatusPageService::update_singleton(&state.db, input).await?;
+    state.public_status_cache.invalidate();
     ok(page)
 }

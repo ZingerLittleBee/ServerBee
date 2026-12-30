@@ -15,19 +15,85 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::Json;
+use axum::body::Body;
 use axum::extract::{ConnectInfo, Path, Query, Request, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Router, middleware};
+use serde::Deserialize;
 
 use crate::entity::status_page;
 use crate::error::{ApiResponse, AppError, ok};
 use crate::router::utils::extract_client_ip;
-use crate::service::public_status::{self as svc, PublicScope};
+use crate::service::public_status::{self as svc, PublicScope, PublicStatusConfigFingerprint};
 use crate::service::uptime::UptimeDailyEntry;
 use crate::state::{AppState, RateLimitEntry};
+
+const PUBLIC_STATUS_CACHE_CONTROL: HeaderValue = HeaderValue::from_static("public, max-age=5");
+const VARY_ACCEPT_ENCODING: HeaderValue = HeaderValue::from_static("Accept-Encoding");
+const CONTENT_TYPE_JSON: HeaderValue = HeaderValue::from_static("application/json");
+const CONTENT_ENCODING_GZIP: HeaderValue = HeaderValue::from_static("gzip");
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PublicStatusListQuery {
+    /// Include the 90-day `uptime_daily` breakdown per server. Defaults to
+    /// `true` for backwards compatibility; grid layouts can pass `false` to
+    /// omit the 90-day array and cut payload size by ~30x.
+    #[serde(default = "default_include_uptime")]
+    pub include_uptime: bool,
+}
+
+fn default_include_uptime() -> bool {
+    true
+}
+
+/// RFC 9110 §13.1.2 `If-None-Match` matcher for `GET` (weak comparison).
+fn matches_if_none_match(headers: &HeaderMap, etag: &str) -> bool {
+    let target = etag.strip_prefix("W/").unwrap_or(etag);
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|raw| raw.split(','))
+        .any(|candidate| {
+            let token = candidate.trim();
+            if token == "*" {
+                return true;
+            }
+            let normalized = token.strip_prefix("W/").unwrap_or(token);
+            normalized == target
+        })
+}
+
+/// Returns true if the caller advertises `gzip` with non-zero quality.
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|raw| raw.split(','))
+        .any(|part| {
+            let mut segments = part.split(';');
+            let coding = segments.next().map(str::trim).unwrap_or_default();
+            if !coding.eq_ignore_ascii_case("gzip") {
+                return false;
+            }
+            for param in segments {
+                let mut kv = param.splitn(2, '=');
+                let k = kv.next().map(str::trim).unwrap_or_default();
+                let v = kv.next().map(str::trim).unwrap_or_default();
+                if k.eq_ignore_ascii_case("q")
+                    && let Ok(q) = v.parse::<f32>()
+                    && q <= 0.0
+                {
+                    return false;
+                }
+            }
+            true
+        })
+}
 
 // ---------------------------------------------------------------------------
 // Router
@@ -223,19 +289,82 @@ async fn get_config(
     path = "/api/status",
     operation_id = "public_list_servers",
     tag = "public-status",
+    params(
+        ("include_uptime" = Option<bool>, Query, description = "Include 90-day uptime_daily history per server (default: true)"),
+    ),
     responses(
         (status = 200, description = "Scoped server summaries", body = Vec<svc::PublicServerSummary>),
+        (status = 304, description = "Snapshot unchanged (If-None-Match matched)"),
         (status = 403, description = "Public status page disabled"),
         (status = 429, description = "Rate limit exceeded"),
     )
 )]
 async fn list_servers(
     State(state): State<Arc<AppState>>,
-) -> Result<Json<ApiResponse<Vec<svc::PublicServerSummary>>>, AppError> {
-    let (scope, servers) = resolve_enabled_scope_with_servers(&state).await?;
-    let summaries =
-        svc::list_servers_with_resolved(&state.db, &state.agent_manager, &scope, servers).await?;
-    ok(summaries)
+    Query(query): Query<PublicStatusListQuery>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let config = svc::load_config(&state.db).await?;
+    if !config.enabled {
+        return Err(AppError::Forbidden("public_status_disabled".into()));
+    }
+
+    let fingerprint = PublicStatusConfigFingerprint::from_config(&config);
+    let include_uptime = query.include_uptime;
+    let snapshot = state
+        .public_status_cache
+        .get_or_refresh(include_uptime, &fingerprint, || {
+            let db = state.db.clone();
+            let agent_manager = state.agent_manager.clone();
+            async move {
+                let (scope, servers) =
+                    svc::resolve_scope_with_config_and_servers(&db, config).await?;
+                let summaries = svc::list_servers_with_resolved_options(
+                    &db,
+                    &agent_manager,
+                    &scope,
+                    servers,
+                    include_uptime,
+                )
+                .await?;
+                serde_json::to_vec(&ApiResponse { data: summaries }).map_err(|e| {
+                    AppError::Internal(format!("failed to serialize public status snapshot: {e}"))
+                })
+            }
+        })
+        .await?;
+
+    if let Ok(etag_str) = snapshot.etag.to_str()
+        && matches_if_none_match(&headers, etag_str)
+    {
+        return Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(header::ETAG, snapshot.etag.clone())
+            .header(header::CACHE_CONTROL, PUBLIC_STATUS_CACHE_CONTROL)
+            .header(header::VARY, VARY_ACCEPT_ENCODING)
+            .body(Body::empty())
+            .map_err(|e| AppError::Internal(format!("failed to build 304 response: {e}")));
+    }
+
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, CONTENT_TYPE_JSON)
+        .header(header::ETAG, snapshot.etag.clone())
+        .header(header::CACHE_CONTROL, PUBLIC_STATUS_CACHE_CONTROL)
+        .header(header::VARY, VARY_ACCEPT_ENCODING);
+
+    let body = if accepts_gzip(&headers)
+        && let Some(gzipped) = snapshot.gzip_body()
+    {
+        builder = builder.header(header::CONTENT_ENCODING, CONTENT_ENCODING_GZIP);
+        Body::from(gzipped)
+    } else {
+        Body::from(snapshot.json_body.clone())
+    };
+
+    builder
+        .body(body)
+        .map_err(|e| AppError::Internal(format!("failed to build status response: {e}")))
 }
 
 #[utoipa::path(
@@ -436,4 +565,73 @@ async fn list_maintenances(
     gate_subpage(&scope, |c| c.show_maintenance)?;
     let rows = svc::list_maintenances(&state.db).await?;
     ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn if_none_match_handles_exact_weak_list_and_wildcard() {
+        let etag = "\"abc123\"";
+
+        let mut h = HeaderMap::new();
+        assert!(!matches_if_none_match(&h, etag));
+
+        h.insert(header::IF_NONE_MATCH, HeaderValue::from_static("\"abc123\""));
+        assert!(matches_if_none_match(&h, etag));
+
+        h.insert(
+            header::IF_NONE_MATCH,
+            HeaderValue::from_static("W/\"abc123\""),
+        );
+        assert!(matches_if_none_match(&h, etag));
+
+        h.insert(
+            header::IF_NONE_MATCH,
+            HeaderValue::from_static("\"other\", \"abc123\""),
+        );
+        assert!(matches_if_none_match(&h, etag));
+
+        h.insert(header::IF_NONE_MATCH, HeaderValue::from_static("*"));
+        assert!(matches_if_none_match(&h, etag));
+
+        h.insert(header::IF_NONE_MATCH, HeaderValue::from_static("\"nope\""));
+        assert!(!matches_if_none_match(&h, etag));
+
+        h.append(header::IF_NONE_MATCH, HeaderValue::from_static("\"abc123\""));
+        assert!(matches_if_none_match(&h, etag));
+    }
+
+    #[test]
+    fn accepts_gzip_respects_quality_values() {
+        let mut h = HeaderMap::new();
+        assert!(!accepts_gzip(&h));
+
+        h.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("br"));
+        assert!(!accepts_gzip(&h));
+
+        h.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("gzip, deflate, br"),
+        );
+        assert!(accepts_gzip(&h));
+
+        h.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("gzip;q=0, br;q=1"),
+        );
+        assert!(!accepts_gzip(&h));
+
+        h.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("gzip;q=0.5"),
+        );
+        assert!(accepts_gzip(&h));
+
+        let mut multi = HeaderMap::new();
+        multi.append(header::ACCEPT_ENCODING, HeaderValue::from_static("br"));
+        multi.append(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+        assert!(accepts_gzip(&multi));
+    }
 }

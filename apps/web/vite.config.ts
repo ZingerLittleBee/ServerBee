@@ -9,6 +9,7 @@ import { createDevProxy } from './vite/dev-proxy'
 import { builtinWidgetsPlugin } from './vite-plugins/builtin-widgets'
 
 const apiRuntimePattern = /^\/api\//
+const hashedAssetsPattern = /^\/assets\/.*\.(?:js|css|woff2)$/
 const pwaRuntimePattern = /^\/pwa-/
 /** Bklit chart vendor deps, kept in their own chunk so app releases do not invalidate them. */
 const chartVendorPackages = [
@@ -24,6 +25,64 @@ const chartVendorPackages = [
 ]
 const routeFileIgnorePattern =
   'components|hooks|types\\.ts|\\.test\\.(ts|tsx)$|-page\\.tsx$|-(form|dialog|section|tab|list|chart|item|toggle|buttons|options|payloads|search|utils)\\.tsx?$'
+
+function createPwaPlugin() {
+  return VitePWA({
+    includeManifestIcons: false,
+    registerType: 'autoUpdate',
+    manifest: {
+      name: 'ServerBee',
+      short_name: 'ServerBee',
+      description: 'Server Monitoring Dashboard',
+      start_url: '/',
+      display: 'standalone',
+      background_color: '#0a0a0a',
+      theme_color: '#f59e0b',
+      icons: [
+        { src: '/pwa-192.png', sizes: '192x192', type: 'image/png' },
+        { src: '/pwa-512.png', sizes: '512x512', type: 'image/png' },
+        { src: '/pwa-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' }
+      ]
+    },
+    workbox: {
+      // Precache only the offline app shell (HTML, entry JS/CSS, router/query
+      // vendor chunk, Latin Inter font). Lazy route chunks, heavy xterm/charts
+      // bundles, non-Latin font subsets, and icons are cached on first use via
+      // runtimeCaching instead of downloading ~3.7 MB during initial install.
+      globPatterns: [
+        'index.html',
+        'assets/index-*.{js,css}',
+        'assets/tanstack-*.js',
+        'assets/inter-latin-wght-normal-*.woff2'
+      ],
+      navigateFallback: '/index.html',
+      runtimeCaching: [
+        { urlPattern: apiRuntimePattern, handler: 'NetworkOnly' },
+        {
+          urlPattern: hashedAssetsPattern,
+          handler: 'CacheFirst',
+          options: {
+            cacheName: 'hashed-assets',
+            expiration: { maxEntries: 120, maxAgeSeconds: 30 * 24 * 60 * 60 }
+          }
+        },
+        { urlPattern: pwaRuntimePattern, handler: 'CacheFirst', options: { cacheName: 'pwa-icons' } }
+      ]
+    }
+  })
+}
+
+const rollupOutputOptions = {
+  // Disambiguate lazy `index.tsx` route chunks from the entry `assets/index-*.js`
+  // bundle so the app-shell precache glob never matches lazy route chunks.
+  chunkFileNames: (chunkInfo: { name: string }) =>
+    chunkInfo.name === 'index' ? 'assets/route-index-[hash].js' : 'assets/[name]-[hash].js',
+  manualChunks: {
+    charts: chartVendorPackages,
+    tanstack: ['@tanstack/react-router', '@tanstack/react-query', '@tanstack/react-table'],
+    xterm: ['@xterm/xterm', '@xterm/addon-fit', '@xterm/addon-web-links']
+  }
+}
 
 function requireProdProxyEnv(env: Record<string, string>, name: string) {
   const value = env[name]?.trim()
@@ -71,31 +130,7 @@ export default defineConfig(({ mode }) => {
         react(),
         ...boneyardPlugins,
         tailwindcss(),
-        VitePWA({
-          registerType: 'autoUpdate',
-          manifest: {
-            name: 'ServerBee',
-            short_name: 'ServerBee',
-            description: 'Server Monitoring Dashboard',
-            start_url: '/',
-            display: 'standalone',
-            background_color: '#0a0a0a',
-            theme_color: '#f59e0b',
-            icons: [
-              { src: '/pwa-192.png', sizes: '192x192', type: 'image/png' },
-              { src: '/pwa-512.png', sizes: '512x512', type: 'image/png' },
-              { src: '/pwa-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' }
-            ]
-          },
-          workbox: {
-            globPatterns: ['**/*.{js,css,html,woff2,png,svg}'],
-            navigateFallback: '/index.html',
-            runtimeCaching: [
-              { urlPattern: apiRuntimePattern, handler: 'NetworkOnly' },
-              { urlPattern: pwaRuntimePattern, handler: 'CacheFirst', options: { cacheName: 'pwa-icons' } }
-            ]
-          }
-        })
+        createPwaPlugin()
       ],
       resolve: {
         alias: {
@@ -114,13 +149,7 @@ export default defineConfig(({ mode }) => {
       },
       build: {
         rollupOptions: {
-          output: {
-            manualChunks: {
-              charts: chartVendorPackages,
-              tanstack: ['@tanstack/react-router', '@tanstack/react-query', '@tanstack/react-table'],
-              xterm: ['@xterm/xterm', '@xterm/addon-fit', '@xterm/addon-web-links']
-            }
-          }
+          output: rollupOutputOptions
         }
       },
       define: {
@@ -149,31 +178,7 @@ export default defineConfig(({ mode }) => {
       ...boneyardPlugins,
       builtinWidgetsPlugin(),
       tailwindcss(),
-      VitePWA({
-        registerType: 'autoUpdate',
-        manifest: {
-          name: 'ServerBee',
-          short_name: 'ServerBee',
-          description: 'Server Monitoring Dashboard',
-          start_url: '/',
-          display: 'standalone',
-          background_color: '#0a0a0a',
-          theme_color: '#f59e0b',
-          icons: [
-            { src: '/pwa-192.png', sizes: '192x192', type: 'image/png' },
-            { src: '/pwa-512.png', sizes: '512x512', type: 'image/png' },
-            { src: '/pwa-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' }
-          ]
-        },
-        workbox: {
-          globPatterns: ['**/*.{js,css,html,woff2,png,svg}'],
-          navigateFallback: '/index.html',
-          runtimeCaching: [
-            { urlPattern: apiRuntimePattern, handler: 'NetworkOnly' },
-            { urlPattern: pwaRuntimePattern, handler: 'CacheFirst', options: { cacheName: 'pwa-icons' } }
-          ]
-        }
-      })
+      createPwaPlugin()
     ],
     resolve: {
       alias: {
@@ -192,13 +197,7 @@ export default defineConfig(({ mode }) => {
     },
     build: {
       rollupOptions: {
-        output: {
-          manualChunks: {
-            charts: chartVendorPackages,
-            tanstack: ['@tanstack/react-router', '@tanstack/react-query', '@tanstack/react-table'],
-            xterm: ['@xterm/xterm', '@xterm/addon-fit', '@xterm/addon-web-links']
-          }
-        }
+        output: rollupOutputOptions
       }
     },
     server: {

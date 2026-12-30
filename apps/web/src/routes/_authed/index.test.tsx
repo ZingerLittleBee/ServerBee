@@ -103,7 +103,7 @@ beforeEach(() => {
   }))
 })
 
-const { DashboardPage } = await import('./index')
+const { DashboardPage } = await import('./dashboard-page')
 
 describe('DashboardPage', () => {
   it('keeps the selected dashboard id while the next dashboard data is loading', () => {

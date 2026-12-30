@@ -137,8 +137,7 @@ const networkSetting = {
 }
 
 vi.mock('@tanstack/react-router', () => ({
-  createFileRoute: () => (config: Record<string, unknown>) => ({
-    ...config,
+  getRouteApi: () => ({
     useNavigate: () => mockNavigate,
     useSearch: () => ({ tab: 'targets' })
   })
@@ -273,7 +272,7 @@ vi.mock('@/components/ui/tabs', () => ({
   TabsTrigger: ({ children }: { children?: ReactNode }) => <button type="button">{children}</button>
 }))
 
-const { NetworkProbeSettingsPage } = await import('./network-probes')
+const { NetworkProbeSettingsPage } = await import('./network-probes-page')
 
 describe('NetworkProbeSettingsPage', () => {
   beforeEach(() => {

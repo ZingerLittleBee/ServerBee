@@ -193,7 +193,7 @@ function SortableHead({
 // Main Page
 // ---------------------------------------------------------------------------
 
-export function TrafficPage() {
+function TrafficPage() {
   const { t } = useTranslation('servers')
   const [sortField, setSortField] = useState<SortField>('total')
   const [sortDir, setSortDir] = useState<SortDir>('desc')

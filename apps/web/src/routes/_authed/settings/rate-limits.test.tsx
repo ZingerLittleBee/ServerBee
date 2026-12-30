@@ -126,7 +126,7 @@ vi.mock('@/lib/api-client', () => ({
   }
 }))
 
-const { RateLimitsPage } = await import('./rate-limits')
+const { RateLimitsPage } = await import('./rate-limits-page')
 
 describe('RateLimitsPage', () => {
   afterEach(() => {

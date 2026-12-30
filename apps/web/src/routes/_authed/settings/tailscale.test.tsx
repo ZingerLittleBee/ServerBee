@@ -74,7 +74,7 @@ vi.mock('@/lib/api-client', () => ({
   }
 }))
 
-const { TailscaleSettingsPage } = await import('./tailscale')
+const { TailscaleSettingsPage } = await import('./tailscale-page')
 
 const SAMPLE_CONFIG: TailscaleAdminConfigResponse = {
   enabled: true,

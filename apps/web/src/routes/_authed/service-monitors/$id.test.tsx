@@ -6,8 +6,7 @@ const monitorState = vi.hoisted(() => ({ detailJson: 'null', isLoading: false, n
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children }: { children?: ReactNode }) => <a href="/">{children}</a>,
-  createFileRoute: () => (config: Record<string, unknown>) => ({
-    ...config,
+  getRouteApi: () => ({
     useParams: () => ({ id: 'monitor-1' })
   })
 }))
@@ -135,7 +134,7 @@ vi.mock('@/lib/api-client', () => ({
   }
 }))
 
-const { ServiceMonitorDetailPage } = await import('./$id')
+const { ServiceMonitorDetailPage } = await import('./$id-page')
 
 describe('ServiceMonitorDetailPage', () => {
   beforeEach(() => {

@@ -306,3 +306,107 @@ async fn public_status_empty_selection_includes_every_server() {
         "explicit selection must exclude unselected servers"
     );
 }
+
+#[tokio::test]
+async fn public_status_supports_etag_304_cache_control_and_include_uptime_false() {
+    let (base_url, state, _tmp) = start_test_server().await;
+    insert_minimal_server(&state.db, "srv-cache-1").await;
+    set_all_on(&state.db, vec!["srv-cache-1".to_string()]).await;
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+
+    // 1. Default GET /api/status returns 90-day uptime_daily, strong ETag, and Cache-Control.
+    let full_resp = client
+        .get(format!("{base_url}/api/status"))
+        .send()
+        .await
+        .expect("full status request");
+    assert_eq!(full_resp.status(), 200);
+    let full_etag = full_resp
+        .headers()
+        .get("etag")
+        .expect("ETag header missing")
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        full_etag.starts_with('"') && full_etag.ends_with('"'),
+        "expected strong quoted ETag, got {full_etag}"
+    );
+    assert_eq!(
+        full_resp
+            .headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok()),
+        Some("public, max-age=5")
+    );
+    let full_body: serde_json::Value = full_resp.json().await.unwrap();
+    let full_daily = full_body["data"][0]["uptime_daily"]
+        .as_array()
+        .expect("uptime_daily array");
+    assert_eq!(full_daily.len(), 90, "default response must keep 90-day uptime_daily");
+
+    // 2. Conditional GET with matching If-None-Match returns 304 Not Modified and empty body.
+    let not_mod = client
+        .get(format!("{base_url}/api/status"))
+        .header("If-None-Match", &full_etag)
+        .send()
+        .await
+        .expect("conditional request");
+    assert_eq!(not_mod.status(), 304);
+    assert_eq!(
+        not_mod.headers().get("etag").and_then(|v| v.to_str().ok()),
+        Some(full_etag.as_str())
+    );
+    assert!(not_mod.bytes().await.unwrap().is_empty());
+
+    // 3. `?include_uptime=false` omits the 90-day uptime_daily entries and has a distinct ETag.
+    let compact_resp = client
+        .get(format!("{base_url}/api/status?include_uptime=false"))
+        .send()
+        .await
+        .expect("compact status request");
+    assert_eq!(compact_resp.status(), 200);
+    let compact_etag = compact_resp
+        .headers()
+        .get("etag")
+        .expect("compact ETag missing")
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(compact_etag, full_etag);
+    let compact_body: serde_json::Value = compact_resp.json().await.unwrap();
+    let compact_daily = compact_body["data"][0]["uptime_daily"]
+        .as_array()
+        .expect("compact uptime_daily should remain an array");
+    assert!(
+        compact_daily.is_empty(),
+        "include_uptime=false must omit 90-day uptime_daily rows"
+    );
+
+    // 4. Conditional GET on compact variant also returns 304.
+    let compact_304 = client
+        .get(format!("{base_url}/api/status?include_uptime=false"))
+        .header("If-None-Match", &compact_etag)
+        .send()
+        .await
+        .expect("compact conditional request");
+    assert_eq!(compact_304.status(), 304);
+
+    // 5. Disabling public status immediately returns 403 even with a warm cache and matching ETag.
+    patch_toggle(&state.db, "enabled", false).await;
+    let disabled_resp = client
+        .get(format!("{base_url}/api/status"))
+        .header("If-None-Match", &full_etag)
+        .send()
+        .await
+        .expect("disabled status request");
+    assert_eq!(
+        disabled_resp.status(),
+        403,
+        "disabled status page must return 403 even when cache is warm"
+    );
+}

@@ -60,7 +60,7 @@ vi.mock('@/lib/server-catalog', () => ({
   useServerList: () => mockUseServerList()
 }))
 
-const { OneshotTaskPanel } = await import('./tasks')
+const { OneshotTaskPanel } = await import('./tasks-page')
 
 function renderPanel() {
   const qc = new QueryClient({
